@@ -10,7 +10,7 @@ function LogLine({ d }: { d: Diagnostic }) {
   return (
     <div className="mb-2">
       <div className={`rounded-[5px] px-2 py-[5px] break-all ${isSoft(d) ? 'bg-warn-soft text-warn' : 'bg-err-soft text-err'}`}>
-        <span className="mr-1.5 opacity-70">Step {d.stepIndex}</span>{d.message}{d.kind === 'http' && d.durationMs !== undefined && ` (${d.durationMs}ms)`}{!d.firstParty && ' · 제3자'}
+        <span className="mr-1.5 font-semibold">Step {d.stepIndex}</span>{d.message}{d.kind === 'http' && d.durationMs !== undefined && ` (${d.durationMs}ms)`}{!d.firstParty && ' · 제3자'}
       </div>
       {d.requestBody && <div className="px-2 break-all text-dim">Request: {d.requestBody}</div>}
       {d.responseBody && <div className="px-2 break-all text-dim">Response: {d.responseBody}</div>}

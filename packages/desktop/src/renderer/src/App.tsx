@@ -31,7 +31,7 @@ export function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="주 메뉴" className={`flex w-[215px] shrink-0 flex-col justify-between overflow-y-auto border-r border-line bg-sidebar px-3 py-4 ${app.sites.length ? '' : 'opacity-55'}`}>
+        <nav aria-label="주 메뉴" className="flex w-[215px] shrink-0 flex-col justify-between overflow-y-auto border-r border-line bg-sidebar px-3 py-4">
           <div>
             <div className="nav-title !mt-0">개요</div>
             <button className={`nav-item ${screen === 'dashboard' ? 'active' : ''}`} onClick={() => s.go('dashboard')}><span>📊 통합 대시보드</span></button>

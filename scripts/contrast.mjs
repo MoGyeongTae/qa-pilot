@@ -6,7 +6,6 @@ const parse = (c) => (c.startsWith('#') ? [1, 3, 5].map((i) => parseInt(c.slice(
 const over = (top, base) => { const [t, b] = [parse(top), parse(base)]; return `rgba(${[0, 1, 2].map((i) => t[i] * t[3] + b[i] * (1 - t[3])).join()},1)`; };
 const lum = (c) => { const [r, g, b] = parse(c).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-const fade = (color, base, alpha) => over(color.startsWith('#') ? `rgba(${parse(color).slice(0, 3)},${alpha})` : color, base);
 
 function pairs(c) {
   const out = [];
@@ -19,11 +18,13 @@ function pairs(c) {
   // 배지가 놓이는 바탕: 화면(bg), 카드(surface), 타이틀바, 사이드바와 그 선택 항목(hover)
   const on = { ok: ['bg', 'surface', 'titlebar', 'sidebar', 'hover'], err: ['bg', 'surface', 'sidebar', 'hover'], warn: ['bg', 'surface', 'titlebar'], info: ['bg', 'surface', 'titlebar', 'sidebar', 'hover'] };
   for (const [s, bases] of Object.entries(on)) for (const b of bases) add('상태 배지', `${s} / ${s}-bg (${b} 위)`, c[s], over(c[`${s}-bg`], c[b]));
+  // 리포트의 실행 기록에서 선택한 행은 info-bg로 칠해지고 그 위에 통과 수 배지가 놓인다.
+  for (const s of ['ok', 'err']) add('상태 배지', `${s} / ${s}-bg (선택한 실행 기록 위)`, c[s], over(c[`${s}-bg`], over(c['info-bg'], c.bg)));
   for (const [s, b] of [['ok', 'surface'], ['ok', 'titlebar'], ['err', 'surface'], ['err', 'titlebar'], ['warn', 'surface'], ['info', 'surface'], ['info', 'bg']]) add('상태 글자', `${s} / ${b}`, c[s], c[b]);
-  for (const s of ['err', 'warn']) { const bg = over(c[`${s}-bg`], c.bg); add('투명도 적용', `${s} 70% / ${s}-bg (로그 "Step N")`, fade(c[s], bg, 0.7), bg); }
-  // 사이트가 없을 때 사이드바 전체가 55%로 흐려진다. 메뉴는 그때도 누를 수 있다.
-  add('투명도 적용', 'text 55% / sidebar (사이트 없을 때 메뉴)', fade(c.text, over(fade(c.sidebar, c.bg, 0.55), c.bg), 0.55), over(fade(c.sidebar, c.bg, 0.55), c.bg));
-  add('투명도 적용', 'muted 55% / sidebar (사이트 없을 때 제목)', fade(c.muted, over(fade(c.sidebar, c.bg, 0.55), c.bg), 0.55), over(fade(c.sidebar, c.bg, 0.55), c.bg));
+  // 예전에 opacity를 걸었던 곳. 지금은 토큰 색 그대로다.
+  for (const s of ['err', 'warn']) add('투명도 제거', `${s} / ${s}-bg (로그 "Step N")`, c[s], over(c[`${s}-bg`], c.bg));
+  add('투명도 제거', 'text / sidebar (사이트 없을 때 메뉴)', c.text, c.sidebar);
+  add('투명도 제거', 'muted / sidebar (사이트 없을 때 제목)', c.muted, c.sidebar);
   return out;
 }
 

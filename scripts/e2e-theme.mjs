@@ -1,5 +1,5 @@
 // 테마 6종의 기본값·전환·저장·복원과 QA 브라우저 격리를 실제 Electron 앱으로 확인한다. 픽스처와 모의 LLM만 사용한다.
-// QA_PILOT_SHOT_DIR을 지정하면 6종 × 5개 화면과 모달·토스트를 그 폴더에 모두 캡처한다. 저장소에는 3종의 주요 화면만 남긴다.
+// QA_PILOT_SHOT_DIR을 지정하면 6종 × 5개 화면과 모달·토스트를 그 폴더에 모두 캡처한다. 저장소에는 4종의 주요 화면만 남긴다.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -17,11 +17,11 @@ import { hiddenUserShot } from './hide-user.mjs';
 const KEYS = ['bg', 'surface', 'sidebar', 'titlebar', 'text', 'muted', 'border', 'hover', 'primary', 'primary-fg', 'ok', 'ok-bg', 'err', 'err-bg', 'warn', 'warn-bg', 'info', 'info-bg'];
 const PALETTE = {
   'github-light': ['light', '#FFFFFF #FFFFFF #F6F8FA #F6F8FA #1F2328 #656D76 #D0D7DE #EAECEF #1F883D #FFFFFF #1A7F37 #DAFBE1 #CF222E #FFEBE9 #9A6700 #FFF8C5 #0969DA #DDF4FF'],
-  'catppuccin-latte': ['light', '#EFF1F5 #FFFFFF #E6E9EF #DCE0E8 #4C4F69 #6C6F85 #CCD0DA #DCE0E8 #8839EF #FFFFFF #40A02B rgba(64,160,43,0.14) #D20F39 rgba(210,15,57,0.12) #DF8E1D rgba(223,142,29,0.16) #1E66F5 rgba(30,102,245,0.12)'],
-  'warm-sand': ['light', '#F7F4EE #FFFDF9 #EFEAE0 #E8E1D4 #292524 #78716C #E2D9C8 #E7E0D2 #B45309 #FFFBEB #15803D rgba(21,128,61,0.13) #B91C1C rgba(185,28,28,0.11) #A16207 rgba(161,98,7,0.14) #9A3412 rgba(154,52,18,0.11)'],
-  'github-dark': ['dark', '#0D1117 #161B22 #010409 #161B22 #E6EDF3 #8B949E #30363D #21262D #238636 #FFFFFF #3FB950 rgba(63,185,80,0.15) #F85149 rgba(248,81,73,0.16) #D29922 rgba(210,153,34,0.16) #58A6FF rgba(88,166,255,0.15)'],
-  monokai: ['dark', '#272822 #2D2E27 #1E1F1C #1E1F1C #F8F8F2 #90908A #414339 #383A30 #A6E22E #1E1F1C #A6E22E rgba(166,226,46,0.15) #F92672 rgba(249,38,114,0.17) #E6DB74 rgba(230,219,116,0.16) #66D9EF rgba(102,217,239,0.15)'],
-  'crimson-graphite': ['dark', '#0E0E10 #161619 #111114 #1A1A1E #F4F4F5 #9898A2 #27272D #222228 #F43F5E #FFFFFF #4ADE80 rgba(74,222,128,0.14) #FB7185 rgba(251,113,133,0.17) #FBBF24 rgba(251,191,36,0.15) #FDA4AF rgba(253,164,175,0.14)'],
+  'catppuccin-latte': ['light', '#EFF1F5 #FFFFFF #E6E9EF #DCE0E8 #4C4F69 #6C6F85 #CCD0DA #DCE0E8 #8839EF #FFFFFF #2A681C rgba(64,160,43,0.14) #AE0C2F rgba(210,15,57,0.12) #815211 rgba(223,142,29,0.16) #094DD5 rgba(30,102,245,0.12)'],
+  'warm-sand': ['light', '#F7F4EE #FFFDF9 #EFEAE0 #E8E1D4 #292524 #78716C #E2D9C8 #E7E0D2 #B45309 #FFFBEB #116731 rgba(21,128,61,0.13) #AE1A1A rgba(185,28,28,0.11) #814E06 rgba(161,98,7,0.14) #9A3412 rgba(154,52,18,0.11)'],
+  'github-dark': ['dark', '#0D1117 #161B22 #010409 #161B22 #E6EDF3 #8B949E #30363D #21262D #238636 #FFFFFF #3FB950 rgba(63,185,80,0.15) #F96F68 rgba(248,81,73,0.16) #D29922 rgba(210,153,34,0.16) #58A6FF rgba(88,166,255,0.15)'],
+  monokai: ['dark', '#272822 #2D2E27 #1E1F1C #1E1F1C #F8F8F2 #90908A #414339 #383A30 #A6E22E #1E1F1C #A6E22E rgba(166,226,46,0.15) #FC8EB5 rgba(249,38,114,0.17) #E6DB74 rgba(230,219,116,0.16) #66D9EF rgba(102,217,239,0.15)'],
+  'crimson-graphite': ['dark', '#0E0E10 #161619 #111114 #1A1A1E #F4F4F5 #9898A2 #27272D #222228 #F43F5E #FFFFFF #4ADE80 rgba(74,222,128,0.14) #FB7B8D rgba(251,113,133,0.17) #FBBF24 rgba(251,191,36,0.15) #FDA4AF rgba(253,164,175,0.14)'],
 };
 const IDS = Object.keys(PALETTE);
 const colorsOf = (id) => { const v = PALETTE[id][1].split(' '); assert.equal(v.length, KEYS.length); return Object.fromEntries(KEYS.map((k, i) => [k, v[i]])); };
@@ -191,7 +191,8 @@ try {
   const colors = { dashboard: [['실패 KPI', '.card .text-err', 'color', 'err'], ['주의 카드', '.border-l-err', 'borderLeftColor', 'err']], workspace: [['그룹 머리', 'section > div', 'backgroundColor', 'titlebar'], ['통과 배지', 'section .b-ok', 'color', 'ok'], ['통과 배지 배경', 'section .b-ok', 'backgroundColor', 'ok-bg']],
     report: [['경고 배지', '.b-warn', 'color', 'warn'], ['경고 배지 배경', '.b-warn', 'backgroundColor', 'warn-bg'], ['로그 줄', '[role=tabpanel] .bg-err-soft', 'backgroundColor', 'err-bg'], ['로그 글자', '[role=tabpanel] .bg-err-soft', 'color', 'err'], ['선택 탭', '[role=tab][aria-selected=true]', 'borderBottomColor', 'info'], ['선택 스텝', 'ol [aria-current=true]', 'backgroundColor', 'info-bg']],
     zero: [['단계 표시', '.card .text-info', 'color', 'info'], ['URL 입력창', 'form input', 'backgroundColor', 'bg']], settings: [] };
-  const keep = ['github-light', 'monokai', 'crimson-graphite'];
+  const main4 = ['settings', 'dashboard', 'workspace', 'report'];
+  const keep = { 'github-light': main4, 'catppuccin-latte': ['workspace', 'report'], monokai: main4, 'crimson-graphite': main4 };
   for (const id of IDS) {
     // 앞 테마의 오류 토스트(8초)를 기다리지 않고 새로고침으로 지운다.
     await page.reload();
@@ -199,9 +200,9 @@ try {
     await pickTheme(id);
     const dir = join(allShots, id);
     mkdirSync(dir, { recursive: true });
-    const shot = async (name, repo = false) => {
+    const shot = async (name) => {
       await hiddenUserShot(page, join(dir, `${name}.png`));
-      if (repo && keep.includes(id)) { mkdirSync(join(repoShots, id), { recursive: true }); copyFileSync(join(dir, `${name}.png`), join(repoShots, id, `${name}.png`)); }
+      if (keep[id]?.includes(name)) { mkdirSync(join(repoShots, id), { recursive: true }); copyFileSync(join(dir, `${name}.png`), join(repoShots, id, `${name}.png`)); }
     };
     const screens = {
       settings: async () => {}, dashboard: () => nav(/통합 대시보드/).click(), workspace: () => nav(/월간 가계부/).click(),
@@ -214,7 +215,7 @@ try {
       await page.evaluate(() => document.activeElement?.blur());
       await page.waitForTimeout(250);
       await expectColors(page, id, colors[name]);
-      await shot(name, name !== 'zero');
+      await shot(name);
     }
     await page.getByRole('button', { name: '+ 사이트 직접 등록' }).click();
     await page.getByRole('button', { name: '등록', exact: true }).click(); // 빈 주소라 오류 토스트가 뜬다
