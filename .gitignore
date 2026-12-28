@@ -6,3 +6,8 @@ out/
 storageState*.json
 .env*
 .tmp/
+*.db
+*.db-*
+secrets.json
+*.tmp
+coverage/
