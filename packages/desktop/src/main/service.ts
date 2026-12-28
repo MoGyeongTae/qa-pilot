@@ -1,0 +1,302 @@
+import { existsSync, rmSync, statSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  crawlSite, createProvider, DEFAULT_MODELS, generateChecklist, hostKey, inferEnvKind, launchBrowser, openLoginSession, parseQaSpec, parseSiteUrl, runCase, serializeQaSpec,
+  type EnvKind, type LlmProvider, type LoginSession,
+} from '@qa-pilot/core';
+import type { AppState, Events, ProviderKind, RunProgress, Settings, ViewportKind } from '../shared/api';
+import { Store, type EnvRow, type RunCaseRow } from './db';
+import { SecretStore } from './secrets';
+
+type Emit = <K extends keyof Events>(name: K, payload: Events[K]) => void;
+interface Job { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean }
+
+export class Service {
+  readonly store: Store;
+  private secrets: SecretStore;
+  private scanAbort: AbortController | null = null;
+  private runAbort: AbortController | null = null;
+  private runDone: Promise<void> = Promise.resolve();
+  private progress: RunProgress | null = null;
+  private login: { envId: number; session: LoginSession | null } | null = null;
+
+  constructor(private dataDir: string, private version: string, private emit: Emit) {
+    this.store = new Store(join(dataDir, 'qa-pilot.sqlite'), (siteId, kind) => {
+      const file = this.sessionFile(siteId, kind);
+      return existsSync(file) ? statSync(file).mtimeMs : null;
+    });
+    this.secrets = new SecretStore(join(dataDir, 'secrets.json'));
+  }
+
+  // 파일 경로는 정수 id와 고정된 kind로만 만들므로 경로 조작이 불가능하다.
+  private sessionFile(siteId: number, kind: EnvKind) { return join(this.dataDir, 'sessions', String(siteId), kind, 'storageState.json'); }
+  resultDir(runId: number, resultId: number) { return join(this.dataDir, 'runs', String(runId), String(resultId)); }
+
+  getState(): AppState {
+    const p: ProviderKind[] = ['anthropic', 'gemini', 'openai'];
+    const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(p.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
+    return {
+      version: this.version, sites: this.store.listSites(), failures: this.store.failures(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(),
+      hasKey: map((k) => this.secrets.has(k)), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
+      scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId } : null,
+    };
+  }
+
+  private async provider(purpose: 'run' | 'draft'): Promise<LlmProvider> {
+    const s = this.store.getSettings();
+    const models = s.models[s.provider];
+    return createProvider({
+      provider: s.provider,
+      model: purpose === 'draft' && s.draftMode === 'auto' ? models.draft : models.run,
+      apiKey: await this.secrets.get(s.provider),
+      ...(s.provider === 'openai' && s.openaiBaseUrl ? { baseUrl: s.openaiBaseUrl } : {}),
+      ...(s.openaiApi !== 'auto' ? { openaiApi: s.openaiApi } : {}),
+    });
+  }
+
+  // ── 스캔 ──
+  async scan(input: string, include: string[], exclude: string[]): Promise<{ siteId: number; draftError: string | null }> {
+    if (this.scanAbort) throw new Error('이미 스캔이 진행 중입니다.');
+    const url = parseSiteUrl(input);
+    const abort = (this.scanAbort = new AbortController());
+    try {
+      const s = this.store.getSettings();
+      const known = this.store.findEnvByHost(hostKey(url));
+      const result = await crawlSite({
+        url: url.toString(), maxDepth: s.crawlDepth, maxPages: s.crawlPages, include, exclude, signal: abort.signal,
+        ...(known ? { storageStatePath: this.sessionFile(known.site_id, known.kind) } : {}),
+        onProgress: (p) => this.emit('scan', {
+          stage: 'crawl', percent: Math.min(60, 8 + Math.round((p.visited / Math.max(1, Math.min(p.maxPages, p.visited + p.queued + 1))) * 52)),
+          message: 'Playwright 크롤러로 페이지 구조 수집 중... (토큰 0원)', detail: `${p.path} · ${p.visited}개 수집, ${p.queued}개 대기`,
+        }),
+      });
+      // 해시·쿼리를 뺀 진입 주소를 환경의 기준 URL로 삼는다.
+      const base = new URL(result.finalUrl);
+      base.search = '';
+      const siteId = this.store.upsertScan(result, base.toString(), inferEnvKind(base));
+      this.emit('changed', {});
+      let draftError: string | null = null;
+      if (this.store.nextNumber(siteId) === 1) {
+        this.emit('scan', { stage: 'draft', percent: 68, message: '인터랙션 요약본으로 LLM 1회 초안 생성 중...', detail: `${result.stats.pages}개 페이지 → ${result.stats.mapChars.toLocaleString()}자로 압축` });
+        try {
+          await this.draft(siteId, abort.signal);
+        } catch (e) {
+          if (abort.signal.aborted) throw e;
+          draftError = (e as Error).message;
+        }
+      }
+      this.emit('scan', { stage: 'done', percent: 100, message: '사이트 카테고리 자동 생성 완료! 워크스페이스로 이동합니다.', detail: '' });
+      this.emit('changed', {});
+      return { siteId, draftError };
+    } finally {
+      this.scanAbort = null;
+    }
+  }
+  cancelScan() { this.scanAbort?.abort(); }
+
+  async generateDraft(siteId: number): Promise<{ added: number }> {
+    if (this.scanAbort) throw new Error('스캔이 끝난 뒤 다시 시도해 주세요.');
+    const abort = (this.scanAbort = new AbortController());
+    try {
+      return { added: await this.draft(siteId, abort.signal) };
+    } finally {
+      this.scanAbort = null;
+      this.emit('changed', {});
+    }
+  }
+  private async draft(siteId: number, signal: AbortSignal): Promise<number> {
+    const map = this.store.getScanMap(siteId);
+    if (!map) throw new Error('먼저 URL 스캔을 실행해 주세요.');
+    const env = this.store.defaultEnv(siteId);
+    const { suites } = await generateChecklist(await this.provider('draft'), map, { signal, ...(env ? { env: env.kind } : {}) });
+    return this.store.addSuites(siteId, suites);
+  }
+
+  // ── 사이트 ──
+  private normalizeEnvs(envs: { kind: EnvKind; url: string }[]) {
+    const out = envs.map((e) => { const u = parseSiteUrl(e.url); u.hash = ''; u.search = ''; return { kind: e.kind, url: u.toString() }; });
+    if (!out.length) throw new Error('환경 URL을 하나 이상 입력해 주세요.');
+    if (new Set(out.map((e) => e.kind)).size !== out.length) throw new Error('같은 환경을 두 번 등록할 수 없습니다.');
+    return out;
+  }
+  createSite(name: string, envs: { kind: EnvKind; url: string }[]) {
+    const list = this.normalizeEnvs(envs);
+    const siteId = this.store.createSite(name || new URL(list[0]!.url).host, list);
+    this.emit('changed', {});
+    return { siteId };
+  }
+  updateSite(siteId: number, name: string, envs: { kind: EnvKind; url: string }[]) {
+    this.assertIdle();
+    for (const kind of this.store.updateSite(siteId, name, this.normalizeEnvs(envs))) this.removeSession(siteId, kind);
+    this.emit('changed', {});
+  }
+  deleteSite(siteId: number) {
+    this.assertIdle();
+    for (const runId of this.store.deleteSite(siteId)) rmSync(join(this.dataDir, 'runs', String(runId)), { recursive: true, force: true });
+    rmSync(join(this.dataDir, 'sessions', String(siteId)), { recursive: true, force: true });
+    this.emit('changed', {});
+  }
+  private assertIdle() {
+    if (this.runAbort) throw new Error('실행 중에는 변경할 수 없습니다. 실행을 중지한 뒤 다시 시도해 주세요.');
+    if (this.login) throw new Error('로그인 창을 먼저 닫아 주세요.');
+  }
+
+  // ── qa-spec.md ──
+  async importSpec(siteId: number, file: string) {
+    if (statSync(file).size > 1_000_000) throw new Error('파일이 너무 큽니다. (최대 1MB)');
+    const spec = parseQaSpec(await readFile(file, 'utf8'));
+    if (!spec.suites.length) throw new Error('파일에서 체크리스트를 찾지 못했습니다.');
+    const result = this.store.importSpec(siteId, spec);
+    this.emit('changed', {});
+    return result;
+  }
+  exportSpec(siteId: number, file: string) { return writeFile(file, serializeQaSpec(this.store.exportSpec(siteId)), 'utf8'); }
+
+  // ── 로그인 세션 ──
+  async startLogin(envId: number) {
+    this.assertIdle();
+    const env = this.store.getEnv(envId);
+    const entry: { envId: number; session: LoginSession | null } = { envId, session: null };
+    this.login = entry;
+    this.emit('changed', {});
+    try {
+      entry.session = await openLoginSession(env.base_url, this.sessionFile(env.site_id, env.kind));
+    } catch (e) {
+      this.login = null;
+      this.emit('changed', {});
+      throw e;
+    }
+    void entry.session.done.then((login) => {
+      this.login = null;
+      this.emit('changed', { login });
+    });
+  }
+  async finishLogin(save: boolean) {
+    if (!this.login?.session) throw new Error('열려 있는 로그인 창이 없습니다.');
+    await (save ? this.login.session.save() : this.login.session.cancel());
+  }
+  private removeSession(siteId: number, kind: EnvKind) { rmSync(this.sessionFile(siteId, kind), { force: true }); }
+  clearSession(envId: number) {
+    this.assertIdle();
+    const env = this.store.getEnv(envId);
+    this.removeSession(env.site_id, env.kind);
+    this.emit('changed', {});
+  }
+
+  // ── 실행 ──
+  async startRun(siteId: number, envId: number, caseIds: number[], viewports: ViewportKind[], headed: boolean) {
+    const env = this.store.getEnv(envId);
+    if (env.site_id !== siteId) throw new Error('환경이 이 사이트에 속하지 않습니다.');
+    const cases = this.store.casesForRun(siteId, caseIds);
+    if (!cases.length) throw new Error('실행할 케이스를 선택해 주세요.');
+    return this.launch([{ env, cases, viewports, headed }]);
+  }
+  async startBatch() {
+    const { defaultViewport } = this.store.getSettings();
+    const jobs = this.store.listSites().flatMap((s): Job[] => {
+      const env = this.store.defaultEnv(s.id);
+      const cases = this.store.casesForRun(s.id, null);
+      return env && cases.length ? [{ env, cases, viewports: [defaultViewport], headed: false }] : [];
+    });
+    if (!jobs.length) throw new Error('실행할 체크리스트가 있는 사이트가 없습니다.');
+    return this.launch(jobs);
+  }
+
+  private async launch(jobs: Job[]): Promise<{ runId: number }> {
+    this.assertIdle();
+    const abort = (this.runAbort = new AbortController());
+    let provider: LlmProvider;
+    let firstId: number;
+    try {
+      provider = await this.provider('run'); // 키가 없으면 실행 기록을 만들기 전에 알린다
+      firstId = this.store.createRun(jobs[0]!.env, jobs[0]!.headed, provider.model);
+    } catch (e) {
+      this.runAbort = null;
+      throw e;
+    }
+    this.runDone = this.execute(jobs, provider, firstId, abort.signal);
+    return { runId: firstId };
+  }
+
+  private async execute(jobs: Job[], provider: LlmProvider, firstId: number, signal: AbortSignal) {
+    const s = this.store.getSettings();
+    const total = jobs.reduce((n, j) => n + j.cases.length * j.viewports.length, 0);
+    let index = 0;
+    let runId = firstId;
+    let firstFailure: number | null = null;
+    let error: string | null = null;
+    try {
+      for (const [i, job] of jobs.entries()) {
+        if (signal.aborted) break;
+        if (i > 0) runId = this.store.createRun(job.env, job.headed, provider.model);
+        const site = this.store.listSites().find((x) => x.id === job.env.site_id)!;
+        const browser = await launchBrowser({ headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) });
+        try {
+          for (const testCase of job.cases) {
+            for (const viewport of job.viewports) {
+              if (signal.aborted) break;
+              const resultId = this.store.startResult(runId, testCase, viewport);
+              const base: RunProgress = {
+                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed,
+              };
+              const report = (stepTitle: string) => this.emit('run', (this.progress = { ...base, stepTitle }));
+              report(base.stepTitle);
+              const result = await runCase({
+                provider, testCase, browser, viewport, signal, baseUrl: job.env.base_url, env: job.env.kind, artifactsDir: this.resultDir(runId, resultId),
+                storageStatePath: this.sessionFile(site.id, job.env.kind), maxSteps: s.maxSteps, timeoutMs: s.timeoutSec * 1000, slowApiMs: s.slowApiMs,
+                failOnHardErrors: s.failOnHardErrors, onStep: (step) => report(`${step.index}. ${step.title}`),
+              });
+              this.store.finishResult(resultId, result);
+              if (!['passed', 'cancelled'].includes(result.status)) firstFailure ??= resultId;
+              this.emit('changed', {});
+            }
+          }
+        } finally {
+          await browser.close().catch(() => {});
+        }
+        this.store.finishRun(runId, signal.aborted ? 'cancelled' : 'done');
+      }
+    } catch (e) {
+      error = (e as Error).message;
+      this.store.finishRun(runId, 'cancelled');
+    } finally {
+      this.runAbort = null;
+      this.progress = null;
+      this.emit('run', { finished: true, runId, firstFailure, error });
+      this.emit('changed', {});
+    }
+  }
+  async cancelRun() {
+    this.runAbort?.abort();
+    await this.runDone;
+  }
+
+  // ── 설정 ──
+  async saveSettings(next: Settings): Promise<{ keyCleared: boolean }> {
+    const prev = this.store.getSettings();
+    const host = (u: string) => (u ? new URL(u).host : 'api.openai.com');
+    // 저장된 키가 새 서버로 전송되지 않도록, API 서버가 바뀌면 키를 지우고 다시 입력받는다.
+    const keyCleared = host(prev.openaiBaseUrl) !== host(next.openaiBaseUrl) && this.secrets.has('openai');
+    if (keyCleared) await this.secrets.set('openai', '');
+    this.store.saveSettings(next);
+    this.emit('changed', {});
+    return { keyCleared };
+  }
+  async setApiKey(provider: ProviderKind, key: string) {
+    await this.secrets.set(provider, key);
+    this.emit('changed', {});
+  }
+  async testProvider() {
+    const p = await this.provider('run');
+    await p.complete({ system: '연결 확인이다.', messages: [{ role: 'user', text: '"확인"이라고만 답하라.' }], maxTokens: 2000, signal: AbortSignal.timeout(60_000) });
+    return { message: `${p.model} 연결에 성공했습니다.` };
+  }
+
+  async dispose() {
+    this.scanAbort?.abort();
+    this.runAbort?.abort();
+    await Promise.race([Promise.allSettled([this.runDone, this.login?.session?.cancel()]), new Promise((r) => setTimeout(r, 5000))]);
+    this.store.close();
+  }
+}

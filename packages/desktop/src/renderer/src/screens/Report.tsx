@@ -1,0 +1,129 @@
+import { useEffect, useState } from 'react';
+import { shotUrl, type Diagnostic, type ResultDetail, type RunView } from '../../../shared/api';
+import { api, useStore } from '../store';
+import { ago, ENV_LABEL, Header, seconds, STATUS, VIEWPORT_LABEL } from '../util';
+
+const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
+const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty;
+
+function LogLine({ d }: { d: Diagnostic }) {
+  return (
+    <div className="mb-2">
+      <div className={`rounded-[5px] px-2 py-[5px] break-all ${isSoft(d) ? 'bg-warn-soft text-warn' : 'bg-err-soft text-err'}`}>
+        <span className="mr-1.5 opacity-70">Step {d.stepIndex}</span>{d.message}{d.kind === 'http' && d.durationMs !== undefined && ` (${d.durationMs}ms)`}{!d.firstParty && ' · 제3자'}
+      </div>
+      {d.requestBody && <div className="px-2 break-all text-dim">Request: {d.requestBody}</div>}
+      {d.responseBody && <div className="px-2 break-all text-dim">Response: {d.responseBody}</div>}
+      {d.location && <div className="px-2 break-all text-dim">위치: {d.location}</div>}
+    </div>
+  );
+}
+
+function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
+  const { openResult, openSite } = useStore();
+  const [tab, setTab] = useState<'network' | 'console' | 'replay'>('network');
+  const [index, setIndex] = useState(() => Math.max(0, result.steps.length - 1));
+  const step = result.steps[index];
+  const network = result.diagnostics.filter(isNetwork);
+  const consoles = result.diagnostics.filter((d) => !isNetwork(d));
+  const errorsAt = (n: number) => result.diagnostics.filter((d) => d.stepIndex === n && !isSoft(d)).length;
+  const st = STATUS[result.status];
+  const current = step ? result.diagnostics.find((d) => d.stepIndex === step.index && !isSoft(d)) : undefined;
+  const replay = JSON.stringify(result.steps.map(({ action }) => ({ action: action.type, ...(action.locator ? { locator: action.locator } : {}), ...(action.value !== undefined ? { value: action.value } : {}) })), null, 2);
+
+  return (
+    <>
+      <Header title={`실행 리포트 · ${result.caseCode} ${st.label}`}
+        sub={`${run.siteName} (${ENV_LABEL[run.envKind]} · ${VIEWPORT_LABEL[result.viewport]}) · ${ago(result.startedAt)} · 소요 ${seconds(result.durationMs)} · 콘솔 ${consoles.length}건 · 네트워크 ${network.length}건`}>
+        <span className={`badge ${st.cls}`}>{st.label}</span>
+        <span className="badge b-warn" title={`${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`}>AI 탐색 실행 ({result.steps.length}스텝 · LLM {result.llmCalls}회)</span>
+        <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
+      </Header>
+      {run.results.length > 1 && (
+        <div className="mb-3 flex flex-wrap gap-1.5" aria-label="이 실행의 다른 결과">
+          {run.results.map((r) => (
+            <button key={r.id} title={r.caseTitle} aria-current={r.id === result.id} className={`badge ${STATUS[r.status].cls} ${r.id === result.id ? 'ring-2 ring-info' : ''}`} onClick={() => void openResult(r.id)}>
+              {r.caseCode}{run.results.some((x) => x.viewport !== r.viewport) && (r.viewport === 'pc' ? ' PC' : ' 모바일')} {STATUS[r.status].label}
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="mb-3 text-xs select-text"><b>검증 내용:</b> {result.caseTitle}</p>
+
+      <div className="mb-3 grid grid-cols-[230px_minmax(0,1fr)] items-start gap-3">
+        <ol className="overflow-hidden rounded-lg border border-line" aria-label="스텝 타임라인">
+          {result.steps.length === 0 && <li className="p-3 text-xs text-dim">기록된 스텝이 없습니다.</li>}
+          {result.steps.map((s, i) => {
+            const errs = errorsAt(s.index);
+            return (
+              <li key={s.index} className="border-b border-line last:border-b-0">
+                <button aria-current={i === index} className={`flex w-full items-start gap-2 px-2.5 py-[9px] text-left text-xs ${i === index ? 'bg-info-soft font-semibold' : 'hover:bg-gray-100'}`} onClick={() => setIndex(i)}>
+                  <span>{s.status === 'error' ? '❌' : errs ? '⚠️' : '✅'}</span>
+                  <span className="min-w-0"><span className="block break-words">{s.index}. {s.title}</span>
+                    <span className="mt-0.5 block text-[10px] font-normal text-dim">{s.action.type} · {seconds(s.durationMs)}{errs > 0 && ` · 에러 ${errs}건`}</span></span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+        <div className="card flex flex-col gap-2.5 p-3.5">
+          <div className="flex items-center justify-between"><strong className="text-xs">{step ? `Step ${step.index} 스크린샷 · ${step.title}` : '스크린샷'}</strong><span className="text-[11px] text-dim">{VIEWPORT_LABEL[result.viewport]} · 자동 캡처</span></div>
+          {step && (
+            <div className="overflow-hidden rounded-[7px] border border-gray-300 bg-white">
+              <div className="flex justify-between gap-3 border-b border-line bg-bar px-2.5 py-1.5 font-mono text-[11px] text-dim">
+                <span className="truncate">{step.url}</span>
+                <span className={`max-w-[50%] shrink-0 truncate font-semibold ${current || step.status === 'error' ? 'text-err' : 'text-ok'}`}>{current ? current.message : step.status === 'error' ? '실패' : '정상'}</span>
+              </div>
+              {step.screenshot
+                ? <div className="max-h-[440px] overflow-auto"><img key={step.screenshot} src={shotUrl(result.runId, result.id, step.screenshot)} alt={`Step ${step.index} 화면`} className={result.viewport === 'mobile' ? 'mx-auto w-[300px]' : 'w-full'} /></div>
+                : <div className="p-10 text-center text-xs text-dim">이 스텝의 스크린샷을 남기지 못했습니다.</div>}
+            </div>
+          )}
+          {step?.error && step.error !== result.summary && <div className="text-[11px] text-err select-text">{step.error}</div>}
+          <div className="text-[11px] text-dim select-text"><strong>AI 요약:</strong> {result.summary}</div>
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-lg border border-line">
+        <div role="tablist" className="flex border-b border-line bg-bar">
+          {([['network', `Network 오류 (${network.length})`], ['console', `Console 에러 (${consoles.length})`], ['replay', '재현 스텝 (JSON)']] as const).map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={tab === k} className={`border-b-2 px-3 py-[7px] text-[11px] font-semibold ${tab === k ? 'border-info bg-white' : 'border-transparent text-dim'}`} onClick={() => setTab(k)}>{label}</button>
+          ))}
+        </div>
+        <div role="tabpanel" className="px-3 py-2.5 font-mono text-[11px] select-text">
+          {tab === 'replay' ? <pre className="font-mono whitespace-pre-wrap">{replay}</pre>
+            : (tab === 'network' ? network : consoles).map((d, i) => <LogLine key={i} d={d} />)}
+          {tab === 'network' && !network.length && <div className="rounded-[5px] bg-ok-soft px-2 py-[5px] text-ok">수집된 네트워크 오류가 없습니다.</div>}
+          {tab === 'console' && !consoles.length && <div className="rounded-[5px] bg-ok-soft px-2 py-[5px] text-ok">수집된 콘솔 에러가 없습니다.</div>}
+        </div>
+      </div>
+    </>
+  );
+}
+
+export function Report() {
+  const { result, resultRun, app, openResult } = useStore();
+  const [runs, setRuns] = useState<RunView[]>([]);
+  useEffect(() => { void api.listRuns().then(setRuns).catch(() => {}); }, [app?.latestResultId, result?.id]);
+  return (
+    <>
+      {result && resultRun ? <Detail key={result.id} result={result} run={resultRun} /> : <Header title="실행 리포트" sub="실행 기록을 선택해 주세요." />}
+      <h2 className="mt-5 mb-2 text-xs font-bold">실행 기록</h2>
+      {runs.length === 0 && <div className="card p-5 text-center text-xs text-dim">아직 실행 기록이 없습니다.</div>}
+      <ul>
+        {runs.map((r) => {
+          const passed = r.results.filter((x) => x.status === 'passed').length;
+          const target = r.results.find((x) => x.status !== 'passed') ?? r.results[0];
+          return (
+            <li key={r.id}>
+              <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-gray-100 ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
+                <span>{r.siteName} <span className="text-dim">· {ENV_LABEL[r.envKind]} · {new Date(r.startedAt).toLocaleString('ko-KR')}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
+                <span className={`badge ${r.results.length && passed === r.results.length ? 'b-ok' : 'b-err'}`}>{passed}/{r.results.length} 통과</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}

@@ -1,0 +1,194 @@
+import type { CaseStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
+
+export type { CaseStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
+export type ResultStatus = CaseStatus | 'running';
+
+export interface EnvView {
+  id: number;
+  kind: EnvKind;
+  url: string;
+  /** 저장된 로그인 세션의 시각(ms). 없으면 null. */
+  sessionAt: number | null;
+}
+export interface SiteSummary {
+  id: number;
+  name: string;
+  favicon: string | null;
+  envs: EnvView[];
+  caseCount: number;
+  /** 케이스별 가장 최근 결과 기준 */
+  passed: number;
+  executed: number;
+  lastRunAt: number | null;
+}
+export interface LatestResult {
+  id: number;
+  status: ResultStatus;
+  startedAt: number;
+}
+export interface CaseView {
+  id: number;
+  suiteId: number;
+  code: string;
+  title: string;
+  steps: string;
+  expected: string;
+  path: string;
+  enabled: boolean;
+  latest: LatestResult | null;
+}
+export interface SuiteView {
+  id: number;
+  name: string;
+  cases: CaseView[];
+}
+export interface SiteDetail extends SiteSummary {
+  lastEnvId: number | null;
+  scan: { at: number; pages: number; duplicatesSkipped: number; mapChars: number; failed: { path: string; reason: string }[] } | null;
+  suites: SuiteView[];
+}
+export interface FailureView {
+  resultId: number;
+  siteId: number;
+  siteName: string;
+  caseCode: string;
+  caseTitle: string;
+  status: ResultStatus;
+  summary: string;
+  startedAt: number;
+}
+export interface RunView {
+  id: number;
+  siteId: number;
+  siteName: string;
+  envKind: EnvKind;
+  baseUrl: string;
+  headed: boolean;
+  status: 'running' | 'done' | 'cancelled';
+  model: string;
+  startedAt: number;
+  finishedAt: number | null;
+  results: ResultRow[];
+}
+export interface ResultRow {
+  id: number;
+  caseCode: string;
+  caseTitle: string;
+  viewport: ViewportKind;
+  status: ResultStatus;
+  durationMs: number;
+}
+export interface ResultDetail extends ResultRow {
+  runId: number;
+  summary: string;
+  aiVerdict: string | null;
+  steps: StepRecord[];
+  diagnostics: Diagnostic[];
+  inputTokens: number;
+  outputTokens: number;
+  llmCalls: number;
+  startedAt: number;
+}
+export interface Settings {
+  provider: ProviderKind;
+  models: Record<ProviderKind, { run: string; draft: string }>;
+  /** auto: 초안은 경량 모델, 실행은 기본 모델. single: 모두 기본 모델 */
+  draftMode: 'auto' | 'single';
+  openaiBaseUrl: string;
+  openaiApi: 'auto' | OpenAiApiStyle;
+  maxSteps: number;
+  timeoutSec: number;
+  slowApiMs: number;
+  failOnHardErrors: boolean;
+  defaultViewport: ViewportKind;
+  headed: boolean;
+  crawlDepth: number;
+  crawlPages: number;
+}
+export interface AppState {
+  version: string;
+  sites: SiteSummary[];
+  failures: FailureView[];
+  latestResultId: number | null;
+  settings: Settings;
+  /** 키 자체는 절대 넘기지 않고 등록 여부만 알린다. */
+  hasKey: Record<ProviderKind, boolean>;
+  suggestions: Record<ProviderKind, string[]>;
+  dataDir: string;
+  scanning: boolean;
+  run: RunProgress | null;
+  login: { envId: number } | null;
+}
+export interface ScanProgress {
+  stage: 'crawl' | 'draft' | 'done';
+  percent: number;
+  message: string;
+  detail: string;
+}
+export interface RunProgress {
+  runId: number;
+  siteId: number;
+  siteName: string;
+  index: number;
+  total: number;
+  caseCode: string;
+  caseTitle: string;
+  viewport: ViewportKind;
+  stepTitle: string;
+  headed: boolean;
+}
+export interface CaseInput {
+  title: string;
+  steps: string;
+  expected: string;
+  path: string;
+}
+
+/** 요청/응답 IPC. 채널 이름은 `qa:<키>`이고 인자는 객체 하나다. */
+export interface Api {
+  getState(): Promise<AppState>;
+  getSite(a: { siteId: number }): Promise<SiteDetail>;
+  scan(a: { url: string; include: string[]; exclude: string[] }): Promise<{ siteId: number; draftError: string | null }>;
+  cancelScan(): Promise<void>;
+  createSite(a: { name: string; envs: { kind: EnvKind; url: string }[] }): Promise<{ siteId: number }>;
+  updateSite(a: { siteId: number; name: string; envs: { kind: EnvKind; url: string }[] }): Promise<void>;
+  deleteSite(a: { siteId: number }): Promise<void>;
+  generateDraft(a: { siteId: number }): Promise<{ added: number }>;
+  addCase(a: { siteId: number; suiteId: number | null; title: string }): Promise<void>;
+  updateCase(a: { caseId: number } & CaseInput): Promise<void>;
+  setCasesEnabled(a: { caseIds: number[]; enabled: boolean }): Promise<void>;
+  deleteCase(a: { caseId: number }): Promise<void>;
+  importSpec(a: { siteId: number }): Promise<{ added: number; updated: number } | null>;
+  exportSpec(a: { siteId: number }): Promise<string | null>;
+  startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean }): Promise<{ runId: number }>;
+  startBatch(): Promise<{ runId: number }>;
+  cancelRun(): Promise<void>;
+  listRuns(): Promise<RunView[]>;
+  getRun(a: { runId: number }): Promise<RunView>;
+  getResult(a: { resultId: number }): Promise<ResultDetail>;
+  startLogin(a: { envId: number }): Promise<void>;
+  finishLogin(a: { save: boolean }): Promise<void>;
+  clearSession(a: { envId: number }): Promise<void>;
+  saveSettings(a: Settings): Promise<{ keyCleared: boolean }>;
+  setApiKey(a: { provider: ProviderKind; key: string }): Promise<void>;
+  testProvider(): Promise<{ message: string }>;
+  openDataFolder(): Promise<void>;
+}
+export const API_METHODS = [
+  'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
+  'deleteCase', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
+  'clearSession', 'saveSettings', 'setApiKey', 'testProvider', 'openDataFolder',
+] as const satisfies readonly (keyof Api)[];
+
+export interface Events {
+  scan: ScanProgress;
+  run: RunProgress | { finished: true; runId: number; firstFailure: number | null; error: string | null };
+  /** 저장된 데이터가 바뀌었으니 다시 읽으라는 신호 */
+  changed: { login?: { saved: boolean } };
+}
+export const EVENT_NAMES = ['scan', 'run', 'changed'] as const satisfies readonly (keyof Events)[];
+export type Bridge = Api & { on<K extends keyof Events>(name: K, cb: (payload: Events[K]) => void): () => void };
+/** 핸들러 오류를 "Error invoking remote method…" 접두어 없이 전달하기 위한 봉투. */
+export type Envelope = { ok: true; value: unknown } | { ok: false; error: string };
+
+export const shotUrl = (runId: number, resultId: number, file: string) => `qa-shot://shot/${runId}/${resultId}/${file}`;

@@ -1,0 +1,146 @@
+import { useState } from 'react';
+import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
+import { api, useStore } from '../store';
+import { ago, ENV_LABEL, Field, Header, Modal, SiteIcon, STATUS, VIEWPORT_LABEL } from '../util';
+import { SiteForm } from './SiteForm';
+
+function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) {
+  const { attempt } = useStore();
+  const [v, setV] = useState<CaseInput>({ title: item.title, steps: item.steps, expected: item.expected, path: item.path });
+  return (
+    <Modal title={`${item.code} 편집`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); void attempt(async () => { await api.updateCase({ caseId: item.id, ...v }); onClose(); }); }}>
+        <Field label="검증할 내용"><textarea className="input w-full" autoFocus rows={2} value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} /></Field>
+        <Field label="시작 경로"><input className="input w-full font-mono" value={v.path} onChange={(e) => setV({ ...v, path: e.target.value })} placeholder="/ (비우면 기본 주소)" /></Field>
+        <Field label="절차 (선택)"><textarea className="input w-full" rows={4} value={v.steps} onChange={(e) => setV({ ...v, steps: e.target.value })} /></Field>
+        <Field label="기대 결과 (선택)"><textarea className="input w-full" rows={2} value={v.expected} onChange={(e) => setV({ ...v, expected: e.target.value })} /></Field>
+        <div className="flex justify-between">
+          <button type="button" className="btn btn-sm btn-danger" onClick={() => void attempt(async () => { await api.deleteCase({ caseId: item.id }); onClose(); })}>삭제</button>
+          <span className="flex gap-2"><button type="button" className="btn btn-sm" onClick={onClose}>취소</button><button className="btn btn-primary btn-sm">저장</button></span>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function Workspace({ site }: { site: SiteDetail }) {
+  const { app, envId, setEnv, run, attempt, notify, openResult, openSite } = useStore();
+  const [viewport, setViewport] = useState<ViewportKind | 'both'>(app!.settings.defaultViewport);
+  const [headed, setHeaded] = useState(app!.settings.headed);
+  const [title, setTitle] = useState('');
+  const [suiteId, setSuiteId] = useState<number | null>(null);
+  const [editing, setEditing] = useState<CaseView | null>(null);
+  const [siteForm, setSiteForm] = useState(false);
+  const [busy, setBusy] = useState<'scan' | 'draft' | null>(null);
+
+  const env = site.envs.find((e) => e.id === envId) ?? site.envs[0];
+  const cases = site.suites.flatMap((s) => s.cases);
+  const selected = cases.filter((c) => c.enabled);
+  const login = app!.login;
+  const targetSuite = site.suites.some((s) => s.id === suiteId) ? suiteId : null;
+
+  const work = async (kind: 'scan' | 'draft', fn: () => Promise<void>) => { setBusy(kind); await attempt(fn); setBusy(null); };
+  const rescan = () => env && work('scan', async () => {
+    const r = await api.scan({ url: env.url, include: [], exclude: [] });
+    useStore.setState({ scan: null });
+    await openSite(r.siteId);
+    if (r.draftError) notify('err', `구조는 갱신했지만 초안을 만들지 못했습니다: ${r.draftError}`);
+    else notify('ok', '사이트 구조를 다시 수집했습니다.');
+  });
+  const draft = () => work('draft', async () => notify('ok', `AI 초안 ${(await api.generateDraft({ siteId: site.id })).added}개를 추가했습니다.`));
+  const start = () => attempt(() => api.startRun({
+    siteId: site.id, envId: env!.id, caseIds: selected.map((c) => c.id), viewports: viewport === 'both' ? ['pc', 'mobile'] : [viewport], headed,
+  }));
+
+  return (
+    <>
+      <Header title={<><SiteIcon site={site} size={20} />{site.name}<button className="text-xs font-normal text-dim hover:text-fg" aria-label="사이트 설정" onClick={() => setSiteForm(true)}>✎</button></>}
+        sub={<>{env?.url} · {site.lastRunAt ? `최근 실행 ${ago(site.lastRunAt)}` : '아직 실행하지 않음'}{site.scan && ` · 스캔 ${site.scan.pages}페이지`}</>}>
+        <button className="btn btn-sm" disabled={!!busy || !!run} onClick={() => void rescan()}>🔍 {busy === 'scan' ? '스캔 중...' : 'URL 재스캔'}</button>
+        <button className="btn btn-primary btn-sm" disabled={!!run || !env || !selected.length} onClick={() => void start()}>▶ 선택 실행 ({selected.length})</button>
+      </Header>
+
+      <div className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <select className="input max-w-[320px]" aria-label="환경" value={env?.id} onChange={(e) => setEnv(Number(e.target.value))}>
+            {site.envs.map((e) => <option key={e.id} value={e.id}>{ENV_LABEL[e.kind]} — {e.url}</option>)}
+          </select>
+          <select className="input" aria-label="뷰포트" value={viewport} onChange={(e) => setViewport(e.target.value as ViewportKind | 'both')}>
+            <option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option><option value="both">PC + 모바일 모두</option>
+          </select>
+          {env?.sessionAt
+            ? <span className="badge b-ok" title={new Date(env.sessionAt).toLocaleString('ko-KR')}>🔐 로그인 세션 저장됨 <button aria-label="세션 삭제" onClick={() => void attempt(() => api.clearSession({ envId: env.id }))}>✕</button></span>
+            : <span className="badge b-muted">🔓 비로그인</span>}
+          {env?.kind === 'prod' && <span className="badge b-warn">운영 환경 · 실제 데이터 주의</span>}
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-white px-2 py-1 text-[11px]">
+            <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} />브라우저 보며 실행 (Headed)
+          </label>
+          <button className="btn btn-sm" disabled={!env || !!login || !!run} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionAt ? '세션 갱신' : '로그인 세션 저장'}</button>
+        </div>
+      </div>
+
+      {login && (
+        <div className="card mb-3.5 flex items-center justify-between gap-3 border-info px-3.5 py-3 text-xs">
+          <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 이 PC에 보관합니다.</span>
+          <span className="flex gap-2">
+            <button className="btn btn-sm" onClick={() => void attempt(() => api.finishLogin({ save: false }))}>취소</button>
+            <button className="btn btn-primary btn-sm" onClick={() => void attempt(() => api.finishLogin({ save: true }))}>로그인 완료 · 저장</button>
+          </span>
+        </div>
+      )}
+
+      {cases.length === 0 && (
+        <div className="card mb-3 p-7 text-center text-xs text-dim">
+          <p className="mb-3">아직 체크리스트가 없습니다. {site.scan ? 'AI로 초안을 만들거나' : 'URL을 스캔해 초안을 만들거나'}, 아래에 직접 추가해 주세요.</p>
+          <button className="btn btn-sm" disabled={!!busy} onClick={() => void (site.scan ? draft() : rescan())}>{busy ? '처리 중...' : site.scan ? '✨ AI 초안 생성 (LLM 1회)' : '🔍 URL 스캔'}</button>
+        </div>
+      )}
+
+      {site.suites.map((s) => {
+        const all = s.cases.every((c) => c.enabled);
+        return (
+          <section key={s.id} className="mb-3 overflow-hidden rounded-lg border border-line">
+            <div className="flex items-center justify-between border-b border-line bg-bar px-3 py-2 text-xs font-semibold">
+              <label className="flex items-center gap-2"><input type="checkbox" checked={all} onChange={() => void attempt(() => api.setCasesEnabled({ caseIds: s.cases.map((c) => c.id), enabled: !all }))} />📁 {s.name}</label>
+              <span className="text-[11px] font-normal text-dim">{s.cases.length}개</span>
+            </div>
+            {s.cases.map((c) => (
+              <div key={c.id} className="flex items-center justify-between gap-2.5 border-b border-line px-3 py-[9px] text-xs last:border-b-0">
+                <label className="flex min-w-0 items-center gap-2">
+                  <input type="checkbox" checked={c.enabled} onChange={(e) => void attempt(() => api.setCasesEnabled({ caseIds: [c.id], enabled: e.target.checked }))} />
+                  <span className="shrink-0 font-mono text-[11px] text-dim">{c.code}</span><span>{c.title}</span>
+                </label>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <button className="px-1 text-[11px] text-dim hover:text-fg" aria-label={`${c.code} 편집`} onClick={() => setEditing(c)}>편집</button>
+                  {c.latest
+                    ? <button className={`badge ${STATUS[c.latest.status].cls}`} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</button>
+                    : <span className="badge b-muted">미실행</span>}
+                </span>
+              </div>
+            ))}
+          </section>
+        );
+      })}
+
+      <form className="mt-2.5 flex gap-2" onSubmit={(e) => { e.preventDefault(); void attempt(async () => { await api.addCase({ siteId: site.id, suiteId: targetSuite, title }); setTitle(''); }); }}>
+        {site.suites.length > 1 && (
+          <select className="input max-w-[160px]" aria-label="추가할 그룹" value={targetSuite ?? site.suites.at(-1)!.id} onChange={(e) => setSuiteId(Number(e.target.value))}>
+            {site.suites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        )}
+        <input className="input flex-1" aria-label="새 QA 케이스" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="한글로 새 QA 케이스 추가 (예: 월 이동 버튼 클릭 시 해당 월 내역으로 전환)" />
+        <button className="btn btn-sm" disabled={!title.trim()}>+ 케이스 추가</button>
+      </form>
+      <div className="mt-3 flex items-center gap-2 text-[11px] text-dim">
+        <button className="btn btn-sm" onClick={() => void attempt(async () => { const r = await api.importSpec({ siteId: site.id }); if (r) notify('ok', `가져오기 완료: ${r.added}개 추가, ${r.updated}개 갱신`); })}>qa-spec.md 가져오기</button>
+        <button className="btn btn-sm" disabled={!cases.length} onClick={() => void attempt(async () => { const f = await api.exportSpec({ siteId: site.id }); if (f) notify('ok', `저장했습니다: ${f}`); })}>내보내기</button>
+        {site.scan && cases.length > 0 && <button className="btn btn-sm" disabled={!!busy} onClick={() => void draft()}>{busy === 'draft' ? '생성 중...' : '✨ AI 초안 더 추가 (LLM 1회)'}</button>}
+      </div>
+
+      {editing && <CaseEditor item={editing} onClose={() => setEditing(null)} />}
+      {siteForm && <SiteForm site={site} onClose={() => setSiteForm(false)} />}
+    </>
+  );
+}

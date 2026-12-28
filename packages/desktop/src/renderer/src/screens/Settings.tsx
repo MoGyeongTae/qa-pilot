@@ -1,0 +1,94 @@
+import { useState } from 'react';
+import type { ProviderKind, Settings } from '../../../shared/api';
+import { api, useStore } from '../store';
+import { Field, Header, VIEWPORT_LABEL } from '../util';
+
+const PROVIDERS: Record<ProviderKind, string> = { anthropic: 'Anthropic (Claude)', gemini: 'Google (Gemini)', openai: 'OpenAI / OpenAI 호환 (Ollama 등)' };
+
+export function SettingsScreen() {
+  const { app, attempt, notify } = useStore();
+  const [s, setS] = useState<Settings>(app!.settings);
+  const [key, setKey] = useState('');
+  const [testing, setTesting] = useState(false);
+  const patch = (p: Partial<Settings>) => setS({ ...s, ...p });
+  const models = s.models[s.provider];
+  const setModel = (p: Partial<typeof models>) => patch({ models: { ...s.models, [s.provider]: { ...models, ...p } } });
+  const hasKey = app!.hasKey[s.provider];
+  const num = (k: 'maxSteps' | 'timeoutSec' | 'slowApiMs' | 'crawlDepth' | 'crawlPages') => ({ type: 'number', className: 'input w-full', value: Number.isNaN(s[k]) ? '' : s[k], onChange: (e: React.ChangeEvent<HTMLInputElement>) => patch({ [k]: e.target.valueAsNumber }) });
+
+  // API 주소가 바뀌면 이전 키가 지워지므로 설정을 먼저 저장한 뒤 새 키를 등록한다.
+  const save = () => attempt(async () => {
+    const { keyCleared } = await api.saveSettings(s);
+    if (key.trim()) await api.setApiKey({ provider: s.provider, key: key.trim() });
+    setKey('');
+    notify(keyCleared && !key.trim() ? 'err' : 'ok', keyCleared && !key.trim() ? 'API 주소가 바뀌어 기존 OpenAI 키를 삭제했습니다. 새 키를 등록해 주세요.' : '설정을 이 PC에 저장했습니다.');
+    return true;
+  });
+  const test = async () => {
+    setTesting(true);
+    if (await save()) await attempt(async () => notify('ok', (await api.testProvider()).message));
+    setTesting(false);
+  };
+
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <Header title="설정" sub="모든 API 키와 로그인 세션은 내 PC에만 저장됩니다. 키는 OS 암호화로 보관하며 화면에 다시 표시하지 않습니다.">
+        <button type="button" className="btn btn-sm" disabled={testing} onClick={() => void test()}>{testing ? '확인 중...' : '저장 후 연결 테스트'}</button>
+        <button className="btn btn-primary btn-sm">저장</button>
+      </Header>
+      <div className="grid grid-cols-2 items-start gap-3">
+        <section className="card p-3.5">
+          <h2 className="mb-2.5 text-[13px] font-bold">AI 모델 &amp; API 키 (BYOK)</h2>
+          <Field label="기본 프로바이더">
+            <select className="input w-full" value={s.provider} onChange={(e) => { patch({ provider: e.target.value as ProviderKind }); setKey(''); }}>
+              {(Object.keys(PROVIDERS) as ProviderKind[]).map((p) => <option key={p} value={p}>{PROVIDERS[p]}{app!.hasKey[p] ? ' · 키 등록됨' : ''}</option>)}
+            </select>
+          </Field>
+          {s.provider === 'openai' && (
+            <>
+              <Field label="API 주소 (Base URL)" hint="비우면 공식 OpenAI. 호환 서버 예: http://localhost:11434/v1 — 주소를 바꾸면 기존 키는 삭제됩니다."><input className="input w-full font-mono" value={s.openaiBaseUrl} onChange={(e) => patch({ openaiBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" /></Field>
+              <Field label="API 형식">
+                <select className="input w-full" value={s.openaiApi} onChange={(e) => patch({ openaiApi: e.target.value as Settings['openaiApi'] })}>
+                  <option value="auto">자동 (공식은 Responses, 호환 서버는 Chat Completions)</option><option value="responses">Responses</option><option value="chat">Chat Completions</option>
+                </select>
+              </Field>
+            </>
+          )}
+          <Field label="API Key (로컬 암호화 보관)">
+            <span className="flex gap-2">
+              <input className="input min-w-0 flex-1" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={hasKey ? '•••••••••••• 등록됨 (바꾸려면 새 키 입력)' : 'API Key 입력'} />
+              {hasKey && <button type="button" className="btn btn-sm btn-danger" onClick={() => void attempt(async () => { await api.setApiKey({ provider: s.provider, key: '' }); notify('ok', 'API Key를 삭제했습니다.'); })}>삭제</button>}
+            </span>
+          </Field>
+          <Field label="기본 모델 (실행)"><input className="input w-full font-mono" list="model-list" value={models.run} onChange={(e) => setModel({ run: e.target.value })} /></Field>
+          <Field label="초안 생성용 모델">
+            <select className="input w-full" value={s.draftMode} onChange={(e) => patch({ draftMode: e.target.value as Settings['draftMode'] })}>
+              <option value="auto">자동 (저비용 모델로 초안 생성)</option><option value="single">단일 모델 사용 (기본 모델)</option>
+            </select>
+          </Field>
+          {s.draftMode === 'auto' && <Field label="초안용 저비용 모델" hint="모델명은 직접 입력해 바꿀 수 있습니다."><input className="input w-full font-mono" list="model-list" value={models.draft} onChange={(e) => setModel({ draft: e.target.value })} /></Field>}
+          <datalist id="model-list">{app!.suggestions[s.provider].map((m) => <option key={m} value={m} />)}</datalist>
+        </section>
+
+        <section className="card p-3.5">
+          <h2 className="mb-2.5 text-[13px] font-bold">실행 안전장치 &amp; 저장소</h2>
+          <Field label="케이스당 최대 AI 스텝 (무한 루프 방지)"><input {...num('maxSteps')} min={1} max={50} /></Field>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="케이스 타임아웃 (초)"><input {...num('timeoutSec')} min={10} max={1800} /></Field>
+            <Field label="지연 API 기준 (ms)"><input {...num('slowApiMs')} min={100} max={60000} /></Field>
+            <Field label="스캔 깊이 (Depth)"><input {...num('crawlDepth')} min={0} max={5} /></Field>
+            <Field label="스캔 최대 페이지"><input {...num('crawlPages')} min={1} max={100} /></Field>
+          </div>
+          <Field label="기본 뷰포트">
+            <select className="input w-full" value={s.defaultViewport} onChange={(e) => patch({ defaultViewport: e.target.value as Settings['defaultViewport'] })}><option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option></select>
+          </Field>
+          <label className="mb-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={s.headed} onChange={(e) => patch({ headed: e.target.checked })} />기본으로 브라우저를 보며 실행 (Headed)</label>
+          <label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={s.failOnHardErrors} onChange={(e) => patch({ failOnHardErrors: e.target.checked })} />사이트의 5xx·미처리 예외가 있으면 실패로 처리</label>
+          <Field label="로컬 데이터 폴더 (SQLite · 스크린샷 · 세션)">
+            <span className="flex gap-2"><input className="input min-w-0 flex-1 font-mono" readOnly value={app!.dataDir} /><button type="button" className="btn btn-sm" onClick={() => void attempt(() => api.openDataFolder())}>열기</button></span>
+          </Field>
+        </section>
+      </div>
+    </form>
+  );
+}
