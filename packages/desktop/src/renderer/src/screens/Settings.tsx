@@ -3,6 +3,7 @@ import type { ProviderKind, Settings } from '../../../shared/api';
 import { api, useStore } from '../store';
 import { Field, Header, VIEWPORT_LABEL } from '../util';
 import { CliFields } from './CliFields';
+import { ThemePicker } from './ThemePicker';
 
 const PROVIDERS: Record<ProviderKind, string> = { anthropic: 'Anthropic (Claude)', gemini: 'Google (Gemini)', openai: 'OpenAI / OpenAI 호환 (Ollama 등)' };
 
@@ -32,17 +33,18 @@ export function SettingsScreen() {
   };
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+    <>
       <Header title="설정" sub="API 키와 로그인 세션은 내 PC에만 저장됩니다. 키는 OS 암호화로 보관하며 화면에 다시 표시하지 않습니다.">
         <button type="button" className="btn btn-sm" disabled={testing} onClick={() => void test()}>{testing ? '확인 중...' : '저장 후 연결 테스트'}</button>
-        <button className="btn btn-primary btn-sm">저장</button>
+        <button form="settings-form" className="btn btn-primary btn-sm">저장</button>
       </Header>
-      <div className="grid grid-cols-2 items-start gap-3">
+      <ThemePicker />
+      <form id="settings-form" className="grid grid-cols-2 items-start gap-3" onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <section className="card p-3.5">
           <h2 className="mb-2.5 text-[13px] font-bold">AI 연결</h2>
-          <div role="radiogroup" aria-label="AI 연결 방식" className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-gray-200 p-1">
+          <div role="radiogroup" aria-label="AI 연결 방식" className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-line bg-canvas p-1">
             {([['api', 'API Key (BYOK)'], ['cli', '로컬 CLI']] as const).map(([value, label]) => (
-              <label key={value} className={`cursor-pointer rounded-md px-2 py-1.5 text-center text-xs font-semibold has-focus-visible:outline-2 has-focus-visible:outline-info ${s.connection === value ? 'bg-white shadow-sm' : 'text-dim'}`}>
+              <label key={value} className={`cursor-pointer rounded-md px-2 py-1.5 text-center text-xs font-semibold has-focus-visible:outline-2 has-focus-visible:outline-info ${s.connection === value ? 'bg-hover inset-ring inset-ring-line' : 'text-dim'}`}>
                 <input type="radio" name="connection" className="sr-only" checked={s.connection === value} onChange={() => patch({ connection: value })} />{label}
               </label>
             ))}
@@ -98,7 +100,7 @@ export function SettingsScreen() {
             <span className="flex gap-2"><input className="input min-w-0 flex-1 font-mono" readOnly value={app!.dataDir} /><button type="button" className="btn btn-sm" onClick={() => void attempt(() => api.openDataFolder())}>열기</button></span>
           </Field>
         </section>
-      </div>
-    </form>
+      </form>
+    </>
   );
 }

@@ -20,7 +20,7 @@ const site = await startFixture();
 const other = await startFixture();
 const llm = await startMockLlm();
 const executablePath = createRequire(join(desktop, 'package.json'))('electron');
-const launch = () => _electron.launch({ executablePath, args: [desktop], env: { ...process.env, QA_PILOT_DATA_DIR: dataDir } });
+const launch = () => _electron.launch({ executablePath, args: ['-r', join(import.meta.dirname, 'os-theme-hook.cjs'), desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir } });
 
 let app;
 const ok = (msg) => console.log(`  ✓ ${msg}`);

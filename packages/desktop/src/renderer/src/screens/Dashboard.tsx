@@ -49,7 +49,7 @@ export function Dashboard() {
           const bad = s.executed - s.passed;
           const url = s.envs[0]?.url;
           return (
-            <article key={s.id} className="flex flex-col justify-between gap-2.5 rounded-[9px] border border-line bg-panel p-3.5 transition hover:border-info">
+            <article key={s.id} className="flex flex-col justify-between gap-2.5 rounded-[9px] border border-line bg-surface p-3.5 transition hover:border-info">
               <div className="flex items-start justify-between gap-2">
                 <button className="flex min-w-0 items-center gap-2 text-left" onClick={() => void openSite(s.id)}>
                   <SiteIcon site={s} size={22} />
@@ -74,7 +74,7 @@ export function Dashboard() {
       </div>
 
       {app.failures.map((f) => (
-        <div key={f.resultId} className="mb-2 flex items-center justify-between gap-2.5 rounded-lg border border-l-[3px] border-line border-l-err bg-panel px-3.5 py-3">
+        <div key={f.resultId} className="mb-2 flex items-center justify-between gap-2.5 rounded-lg border border-l-[3px] border-line border-l-err bg-surface px-3.5 py-3">
           <div className="min-w-0">
             <div className="text-xs font-bold text-err">주의 필요 · {f.siteName} ({f.caseCode})</div>
             <div className="mt-0.5 line-clamp-2 text-xs text-dim">{f.caseTitle} — {f.summary}</div>

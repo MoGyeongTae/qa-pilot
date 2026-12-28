@@ -74,7 +74,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
           {env?.kind === 'prod' && <span className="badge b-warn">운영 환경 · 실제 데이터 주의</span>}
         </div>
         <div className="flex items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-white px-2 py-1 text-[11px]">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-[11px]">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} />브라우저 보며 실행 (Headed)
           </label>
           <button className="btn btn-sm" disabled={!env || !!login || !!run} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionAt ? '세션 갱신' : '로그인 세션 저장'}</button>
@@ -102,7 +102,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
         const all = s.cases.every((c) => c.enabled);
         return (
           <section key={s.id} className="mb-3 overflow-hidden rounded-lg border border-line">
-            <div className="flex items-center justify-between border-b border-line bg-bar px-3 py-2 text-xs font-semibold">
+            <div className="flex items-center justify-between border-b border-line bg-titlebar px-3 py-2 text-xs font-semibold">
               <label className="flex items-center gap-2"><input type="checkbox" checked={all} onChange={() => void attempt(() => api.setCasesEnabled({ caseIds: s.cases.map((c) => c.id), enabled: !all }))} />📁 {s.name}</label>
               <span className="text-[11px] font-normal text-dim">{s.cases.length}개</span>
             </div>

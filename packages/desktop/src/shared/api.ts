@@ -1,4 +1,5 @@
 import type { CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { ThemeId } from './themes';
 
 export type { CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
 export type ResultStatus = CaseStatus | 'running';
@@ -123,6 +124,8 @@ export interface AppState {
   failures: FailureView[];
   latestResultId: number | null;
   settings: Settings;
+  /** 고른 테마. 고른 적이 없으면 OS 설정에 따른 기본값 */
+  theme: ThemeId;
   /** 키 자체는 절대 넘기지 않고 등록 여부만 알린다. */
   hasKey: Record<ProviderKind, boolean>;
   /** 현재 연결 방식의 표시 이름과 준비 여부. problem은 준비되지 않은 이유. */
@@ -184,6 +187,8 @@ export interface Api {
   finishLogin(a: { save: boolean }): Promise<void>;
   clearSession(a: { envId: number }): Promise<void>;
   saveSettings(a: Settings): Promise<{ keyCleared: boolean }>;
+  /** 다른 설정과 따로 바로 저장한다. */
+  setTheme(a: { theme: ThemeId }): Promise<void>;
   setApiKey(a: { provider: ProviderKind; key: string }): Promise<void>;
   testProvider(): Promise<{ message: string }>;
   /** 저장하지 않은 경로도 확인할 수 있다. AI는 호출하지 않는다. */
@@ -194,7 +199,7 @@ export interface Api {
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
   'deleteCase', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
-  'clearSession', 'saveSettings', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
+  'clearSession', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
 export interface Events {

@@ -34,7 +34,7 @@ export function CliFields({ value, onChange }: { value: CliSettings; onChange: (
           {(Object.keys(PRESETS) as CliPreset[]).map((p) => <option key={p} value={p}>{PRESETS[p]}</option>)}
         </select>
       </Field>
-      <div role="status" className="mb-2.5 rounded-[7px] border border-line bg-white px-2.5 py-2 text-[11px]">
+      <div role="status" className="mb-2.5 rounded-[7px] border border-line bg-canvas px-2.5 py-2 text-[11px]">
         {!status ? <span className="text-dim">설치 상태 확인 중...</span> : (
           <>
             <span className={`badge ${status.path && !status.error ? 'b-ok' : 'b-warn'}`}>{!status.path ? '찾지 못함' : status.error ? '확인 필요' : '설치됨'}{status.version && ` · v${status.version}`}</span>

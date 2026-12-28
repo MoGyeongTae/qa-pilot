@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { AppState, Bridge, ResultDetail, RunProgress, RunView, ScanProgress, SiteDetail } from '../../shared/api';
+import type { ThemeId } from '../../shared/themes';
 
 declare global {
   interface Window { qa: Bridge }
@@ -11,6 +12,8 @@ interface Toast { kind: 'ok' | 'err'; text: string }
 
 interface UiState {
   app: AppState | null;
+  /** 늦게 도착한 getState가 방금 고른 테마를 되돌리지 않도록 app과 따로 둔다. */
+  theme: ThemeId | null;
   screen: Screen;
   site: SiteDetail | null;
   envId: number | null;
@@ -24,6 +27,7 @@ interface UiState {
   openSite(siteId: number): Promise<void>;
   openResult(resultId: number): Promise<void>;
   setEnv(envId: number): void;
+  setTheme(theme: ThemeId): Promise<void>;
   notify(kind: Toast['kind'], text: string): void;
   /** 실패를 토스트로 보여 주는 공통 래퍼. 실패하면 undefined. */
   attempt<T>(fn: () => Promise<T>): Promise<T | undefined>;
@@ -31,8 +35,18 @@ interface UiState {
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
+/** 버튼마다 색 전환 애니메이션이 따로 돌아 번쩍이지 않도록, 바꾸는 순간에는 끈다. */
+function paint(theme: ThemeId) {
+  const root = document.documentElement;
+  if (root.dataset.theme === theme) return;
+  root.classList.add('theme-switching');
+  root.dataset.theme = theme;
+  void getComputedStyle(root).color;
+  requestAnimationFrame(() => root.classList.remove('theme-switching'));
+}
+
 export const useStore = create<UiState>((set, get) => ({
-  app: null, screen: 'zero', site: null, envId: null, result: null, resultRun: null, scan: null, run: null, toast: null,
+  app: null, theme: null, screen: 'zero', site: null, envId: null, result: null, resultRun: null, scan: null, run: null, toast: null,
 
   async refresh() {
     const app = await api.getState();
@@ -61,6 +75,20 @@ export const useStore = create<UiState>((set, get) => ({
     });
   },
   setEnv: (envId) => set({ envId }),
+  async setTheme(theme) {
+    paint(theme);
+    set({ theme });
+    await get().attempt(async () => {
+      try {
+        await api.setTheme({ theme });
+      } catch (e) {
+        const saved = (await api.getState()).theme;
+        paint(saved);
+        set({ theme: saved });
+        throw e;
+      }
+    });
+  },
   notify(kind, text) {
     clearTimeout(toastTimer);
     set({ toast: { kind, text } });
@@ -91,5 +119,7 @@ export async function init() {
     if (login) get().notify(login.saved ? 'ok' : 'err', login.saved ? '로그인 세션을 저장했습니다.' : '로그인 세션을 저장하지 않았습니다.');
   });
   await get().refresh();
+  const theme = get().app?.theme;
+  if (theme) { paint(theme); set({ theme }); }
   set({ screen: get().app?.sites.length ? 'dashboard' : 'zero' });
 }

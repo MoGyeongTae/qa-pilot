@@ -20,12 +20,10 @@ export function ago(ms: number | null): string {
   return new Date(ms).toLocaleDateString('ko-KR');
 }
 
-const COLORS = ['#2563eb', '#7c3aed', '#b45309', '#0f766e', '#be185d'];
-export function SiteIcon({ site, size = 18 }: { site: Pick<SiteSummary, 'id' | 'name' | 'favicon'>; size?: number }) {
+export function SiteIcon({ site, size = 18 }: { site: Pick<SiteSummary, 'name' | 'favicon'>; size?: number }) {
   if (site.favicon) return <img src={site.favicon} alt="" width={size} height={size} className="shrink-0 rounded-[5px]" />;
-  const color = COLORS[site.id % COLORS.length]!;
   return (
-    <span aria-hidden className="inline-flex shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold" style={{ width: size, height: size, color, background: `${color}22` }}>
+    <span aria-hidden className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-info-soft text-[10px] font-bold text-info" style={{ width: size, height: size }}>
       {[...site.name][0] ?? '?'}
     </span>
   );
@@ -45,7 +43,7 @@ export function Header({ title, sub, children }: { title: ReactNode; sub: ReactN
 
 export function Progress({ percent }: { percent: number }) {
   return (
-    <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className="my-2 h-1.5 overflow-hidden rounded-full bg-gray-200">
+    <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className="my-2 h-1.5 overflow-hidden rounded-full bg-line">
       <div className="h-full bg-info transition-[width] duration-300" style={{ width: `${percent}%` }} />
     </div>
   );
@@ -53,8 +51,8 @@ export function Progress({ percent }: { percent: number }) {
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/30 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="max-h-full w-full max-w-lg overflow-auto rounded-[10px] border border-line bg-white p-5 shadow-xl">
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-scrim p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="max-h-full w-full max-w-lg overflow-auto rounded-[10px] border border-line bg-surface p-5 shadow-xl">
         <h2 className="mb-3.5 text-sm font-bold">{title}</h2>
         {children}
       </div>

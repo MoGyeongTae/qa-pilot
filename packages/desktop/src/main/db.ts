@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import { DEFAULT_MODELS, formatCode, hostKey, type CaseRunResult, type CrawlResult, type EnvKind, type QaSpec, type QaSuite, type ViewportKind } from '@qa-pilot/core';
 import type { CaseInput, FailureView, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
+import { isThemeId, type ThemeId } from '../shared/themes';
 
 /** 스키마 변경은 배열 끝에 추가한다. 적용된 개수를 user_version으로 관리한다. */
 const MIGRATIONS = [
@@ -112,6 +113,14 @@ export class Store {
       ...DEFAULT_SETTINGS, ...saved, models: { ...DEFAULT_SETTINGS.models, ...saved.models },
       cli: { ...cli, paths: { ...NO_CLI, ...cli.paths }, models: { ...NO_CLI, ...cli.models } },
     };
+  }
+  /** 고른 적이 없거나 알 수 없는 값이면 null */
+  getTheme(): ThemeId | null {
+    const value = this.one<{ value: string }>(`SELECT value FROM app_settings WHERE key = 'theme'`)?.value;
+    return isThemeId(value) ? value : null;
+  }
+  saveTheme(id: ThemeId) {
+    this.exec(`INSERT INTO app_settings (key, value) VALUES ('theme', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, id);
   }
   saveSettings(s: Settings) {
     this.exec(`INSERT INTO app_settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JSON.stringify(s));

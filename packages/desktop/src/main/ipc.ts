@@ -1,7 +1,9 @@
 import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS } from '@qa-pilot/core';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { API_METHODS, type Api, type Envelope, type EnvKind, type ProviderKind, type Settings, type ViewportKind } from '../shared/api';
+import { THEME_IDS } from '../shared/themes';
 import type { Service } from './service';
+import { applyTheme } from './theme';
 
 // ── 입력 검증: renderer가 보낸 값은 모두 unknown으로 취급한다 ──
 type Raw = Record<string, unknown>;
@@ -124,6 +126,7 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     finishLogin: (a) => service.finishLogin(bool(obj(a).save)),
     clearSession: (a) => service.clearSession(id(obj(a).envId)),
     saveSettings: (a) => service.saveSettings(settings(a)),
+    setTheme: (a, win) => { const theme = oneOf(obj(a).theme, THEME_IDS); store.saveTheme(theme); applyTheme(win, theme); },
     setApiKey: (a) => {
       const o = obj(a);
       const key = text(o.key, 500, 'API Key');

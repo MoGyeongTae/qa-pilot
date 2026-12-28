@@ -57,7 +57,7 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
             const errs = errorsAt(s.index);
             return (
               <li key={s.index} className="border-b border-line last:border-b-0">
-                <button aria-current={i === index} className={`flex w-full items-start gap-2 px-2.5 py-[9px] text-left text-xs ${i === index ? 'bg-info-soft font-semibold' : 'hover:bg-gray-100'}`} onClick={() => setIndex(i)}>
+                <button aria-current={i === index} className={`flex w-full items-start gap-2 px-2.5 py-[9px] text-left text-xs ${i === index ? 'bg-info-soft font-semibold' : 'hover:bg-hover'}`} onClick={() => setIndex(i)}>
                   <span>{s.status === 'error' ? '❌' : errs ? '⚠️' : '✅'}</span>
                   <span className="min-w-0"><span className="block break-words">{s.index}. {s.title}</span>
                     <span className="mt-0.5 block text-[10px] font-normal text-dim">{s.action.type} · {seconds(s.durationMs)}{errs > 0 && ` · 에러 ${errs}건`}</span></span>
@@ -69,8 +69,8 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
         <div className="card flex flex-col gap-2.5 p-3.5">
           <div className="flex items-center justify-between"><strong className="text-xs">{step ? `Step ${step.index} 스크린샷 · ${step.title}` : '스크린샷'}</strong><span className="text-[11px] text-dim">{VIEWPORT_LABEL[result.viewport]} · 자동 캡처</span></div>
           {step && (
-            <div className="overflow-hidden rounded-[7px] border border-gray-300 bg-white">
-              <div className="flex justify-between gap-3 border-b border-line bg-bar px-2.5 py-1.5 font-mono text-[11px] text-dim">
+            <div className="overflow-hidden rounded-[7px] border border-line bg-canvas">
+              <div className="flex justify-between gap-3 border-b border-line bg-titlebar px-2.5 py-1.5 font-mono text-[11px] text-dim">
                 <span className="truncate">{step.url}</span>
                 <span className={`max-w-[50%] shrink-0 truncate font-semibold ${current || step.status === 'error' ? 'text-err' : 'text-ok'}`}>{current ? current.message : step.status === 'error' ? '실패' : '정상'}</span>
               </div>
@@ -85,9 +85,9 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
       </div>
 
       <div className="overflow-hidden rounded-lg border border-line">
-        <div role="tablist" className="flex border-b border-line bg-bar">
+        <div role="tablist" className="flex border-b border-line bg-titlebar">
           {([['network', `Network 오류 (${network.length})`], ['console', `Console 에러 (${consoles.length})`], ['replay', '재현 스텝 (JSON)']] as const).map(([k, label]) => (
-            <button key={k} role="tab" aria-selected={tab === k} className={`border-b-2 px-3 py-[7px] text-[11px] font-semibold ${tab === k ? 'border-info bg-white' : 'border-transparent text-dim'}`} onClick={() => setTab(k)}>{label}</button>
+            <button key={k} role="tab" aria-selected={tab === k} className={`border-b-2 px-3 py-[7px] text-[11px] font-semibold ${tab === k ? 'border-info bg-canvas' : 'border-transparent text-dim'}`} onClick={() => setTab(k)}>{label}</button>
           ))}
         </div>
         <div role="tabpanel" className="px-3 py-2.5 font-mono text-[11px] select-text">
@@ -116,7 +116,7 @@ export function Report() {
           const target = r.results.find((x) => x.status !== 'passed') ?? r.results[0];
           return (
             <li key={r.id}>
-              <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-gray-100 ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
+              <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-hover ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
                 <span>{r.siteName} <span className="text-dim">· {ENV_LABEL[r.envKind]} · {new Date(r.startedAt).toLocaleString('ko-KR')}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
                 <span className={`badge ${r.results.length && passed === r.results.length ? 'b-ok' : 'b-err'}`}>{passed}/{r.results.length} 통과</span>
               </button>

@@ -42,9 +42,9 @@ export function Zero() {
       </form>
       <div className="mb-3 flex flex-wrap justify-center gap-1.5">
         {['http://localhost:3000', 'http://localhost:5173'].map((u) => (
-          <button key={u} className="rounded-full border border-dashed border-gray-300 bg-panel px-2.5 py-1 text-[11px] text-dim hover:bg-gray-100" disabled={scanning} onClick={() => setUrl(u)}>{u.replace('http://', '')} (로컬 개발)</button>
+          <button key={u} className="rounded-full border border-dashed border-line bg-surface px-2.5 py-1 text-[11px] text-dim hover:bg-hover" disabled={scanning} onClick={() => setUrl(u)}>{u.replace('http://', '')} (로컬 개발)</button>
         ))}
-        <button className="rounded-full border border-dashed border-gray-300 bg-panel px-2.5 py-1 text-[11px] text-dim hover:bg-gray-100" onClick={() => setAdding(true)}>+ 사이트 직접 등록</button>
+        <button className="rounded-full border border-dashed border-line bg-surface px-2.5 py-1 text-[11px] text-dim hover:bg-hover" onClick={() => setAdding(true)}>+ 사이트 직접 등록</button>
       </div>
 
       {scan || scanning ? (

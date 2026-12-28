@@ -21,14 +21,17 @@ npm run dev        # 개발 모드 (HMR)
 첫 사용 순서: **설정**에서 AI 연결(API Key 또는 로컬 CLI) → 빈 화면에 URL 입력 → 체크리스트 검토 → **선택 실행**.
 로그인이 필요한 사이트는 워크스페이스의 **로그인 세션 저장**으로 창을 열어 한 번 직접 로그인합니다.
 
+테마는 **설정 → 테마**에서 라이트 3종, 다크 3종 중 고릅니다. 고르기 전에는 OS의 다크모드 설정을 따릅니다. ([화면](docs/screenshots/themes), [명암비 미달 조합](docs/v0.1-themes-report.md))
+
 ## 명령
 
 | 명령 | 내용 |
 | --- | --- |
 | `npm run typecheck` | core·desktop 타입 검사 |
 | `npm test` | core 자동 테스트 (로컬 픽스처와 모의 HTTP 서버만 사용) |
-| `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식) 확인, `docs/screenshots/` 갱신. 창이 잠깐 뜹니다 |
+| `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식)과 테마 6종 확인, `docs/screenshots/` 갱신. 창이 잠깐 뜹니다 |
 | `npm run verify:cli -- gemini` | 설치된 실제 CLI로 연결·초안·실행·도구 차단 확인. 계정 사용량이 듭니다(6~9회 호출) |
+| `npm run contrast` | 테마별 글자 명암비 계산, WCAG AA 미달 조합 출력 |
 | `npm run fixture` | 검증용 로컬 사이트 실행 (`http://127.0.0.1:4173`) |
 
 ## 구조
@@ -44,6 +47,7 @@ packages/desktop   electron-vite + React + Tailwind + Zustand
   src/main           IPC 검증, SQLite, 암호화된 키, 실행 관리
   src/preload        허용된 메서드만 노출
   src/renderer       5개 화면
+  src/shared         IPC 타입, 테마 팔레트(themes.ts)
 fixtures/          로컬 검증 사이트, 모의 LLM, 모의 CLI
 ```
 
@@ -104,5 +108,6 @@ AI가 `pass / fail / blocked`로 판정합니다. 이와 별개로 등록 사이
 - `storageState.json`에는 로그인 쿠키가 암호화 없이 들어 있습니다(Windows 사용자 폴더 권한으로만 보호).
 - 크롤러는 `<a href>`만 따라갑니다. 버튼으로만 이동하는 SPA 화면은 수집되지 않습니다. 페이지가 로드되며 스스로 보내는 요청은 막지 않습니다.
 - 파일 업로드·다운로드·드래그는 지원하지 않으며, 긴 화면의 ARIA 스냅샷은 16,000자에서 잘립니다.
+- 일부 테마의 보조 글자와 상태 배지는 WCAG AA 명암비(4.5:1)에 못 미칩니다. 목록은 [테마 보고](docs/v0.1-themes-report.md)에 있습니다.
 - 한 번에 한 실행만 가능하고, "PC + 모바일 모두"는 순서대로 실행합니다. 오래된 실행 기록과 스크린샷은 자동 삭제하지 않습니다.
 - 스텝 캐싱·Self-Healing(v0.2)은 테이블(`cached_steps`)과 스텝 로케이터만 준비했습니다. 프록시, 엣지케이스 모드(v0.3), 설치 파일·코드 서명은 포함하지 않습니다. macOS·Linux는 확인하지 않았습니다.

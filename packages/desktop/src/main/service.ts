@@ -6,6 +6,7 @@ import {
   type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
 } from '@qa-pilot/core';
 import type { AppState, Events, ProviderKind, RunProgress, Settings, ViewportKind } from '../shared/api';
+import type { ThemeId } from '../shared/themes';
 import { Store, type EnvRow, type RunCaseRow } from './db';
 import { SecretStore } from './secrets';
 
@@ -23,7 +24,7 @@ export class Service {
   private progress: RunProgress | null = null;
   private login: { envId: number; session: LoginSession | null } | null = null;
 
-  constructor(private dataDir: string, private version: string, private emit: Emit) {
+  constructor(private dataDir: string, private version: string, private emit: Emit, private fallbackTheme: ThemeId) {
     this.store = new Store(join(dataDir, 'qa-pilot.sqlite'), (siteId, kind) => {
       const file = this.sessionFile(siteId, kind);
       return existsSync(file) ? statSync(file).mtimeMs : null;
@@ -39,7 +40,7 @@ export class Service {
     const p: ProviderKind[] = ['anthropic', 'gemini', 'openai'];
     const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(p.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
     return {
-      version: this.version, sites: this.store.listSites(), failures: this.store.failures(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(),
+      version: this.version, sites: this.store.listSites(), failures: this.store.failures(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
       hasKey: map((k) => this.secrets.has(k)), llm: this.llmStatus(), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
       scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId } : null,
     };
@@ -294,6 +295,7 @@ export class Service {
   }
 
   // ── 설정 ──
+  theme(): ThemeId { return this.store.getTheme() ?? this.fallbackTheme; }
   async saveSettings(next: Settings): Promise<{ keyCleared: boolean }> {
     const prev = this.store.getSettings();
     const host = (u: string) => (u ? new URL(u).host : 'api.openai.com');

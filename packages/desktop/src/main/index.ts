@@ -2,9 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, Menu, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, session } from 'electron';
 import { registerIpc } from './ipc';
+import { defaultTheme, THEME_ARG, type ThemeId } from '../shared/themes';
 import { Service } from './service';
+import { applyTheme, windowColors } from './theme';
 
 // 테스트가 실제 사용자 데이터를 건드리지 않도록 데이터 폴더를 바꿀 수 있다.
 const dataDir = process.env.QA_PILOT_DATA_DIR || join(app.getPath('appData'), 'qa-pilot');
@@ -20,12 +22,14 @@ const isTrustedUrl = (url: string) => (devUrl ? url.startsWith(devUrl) : url.spl
 let win: BrowserWindow | null = null;
 let service: Service | null = null;
 
-function createWindow() {
+function createWindow(theme: ThemeId) {
+  const { backgroundColor, titleBarOverlay } = windowColors(theme);
   win = new BrowserWindow({
-    width: 1280, height: 840, minWidth: 940, minHeight: 640, show: false, title: 'QA Pilot', backgroundColor: '#ffffff',
-    titleBarStyle: 'hidden', titleBarOverlay: { color: '#f4f4f5', symbolColor: '#52525b', height: 40 },
-    webPreferences: { preload: join(import.meta.dirname, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true },
+    width: 1280, height: 840, minWidth: 940, minHeight: 640, show: false, title: 'QA Pilot', backgroundColor,
+    titleBarStyle: 'hidden', titleBarOverlay,
+    webPreferences: { preload: join(import.meta.dirname, '../preload/index.cjs'), additionalArguments: [THEME_ARG + theme], contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true },
   });
+  applyTheme(win, theme);
   win.once('ready-to-show', () => win?.show());
   win.on('closed', () => (win = null));
   win.webContents.on('will-navigate', (e) => { if (!isTrustedUrl(e.url)) e.preventDefault(); });
@@ -40,8 +44,10 @@ else {
   void app.whenReady().then(() => {
     Menu.setApplicationMenu(devUrl ? Menu.getApplicationMenu() : null);
     session.defaultSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+    // applyTheme이 themeSource를 바꾸면 이 값은 더 이상 OS 설정이 아니므로 먼저 읽는다.
+    const fallbackTheme = defaultTheme(nativeTheme.shouldUseDarkColors);
     try {
-      service = new Service(dataDir, app.getVersion(), (name, payload) => { if (win && !win.isDestroyed()) win.webContents.send(`qa-event:${name}`, payload); });
+      service = new Service(dataDir, app.getVersion(), (name, payload) => { if (win && !win.isDestroyed()) win.webContents.send(`qa-event:${name}`, payload); }, fallbackTheme);
     } catch (e) {
       dialog.showErrorBox('QA Pilot을 시작할 수 없습니다', (e as Error).message);
       return app.exit(1);
@@ -59,8 +65,8 @@ else {
       }
     });
     registerIpc(current, dataDir, isTrustedUrl);
-    createWindow();
-    app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+    createWindow(current.theme());
+    app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(current.theme()); });
   });
   app.on('window-all-closed', () => app.quit());
   // 진행 중인 실행과 브라우저를 정리한 뒤 종료한다.

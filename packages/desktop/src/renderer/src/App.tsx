@@ -22,7 +22,7 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="drag flex h-10 shrink-0 items-center justify-between gap-3 border-b border-line bg-bar pl-4 pr-[150px]">
+      <header className="drag flex h-10 shrink-0 items-center justify-between gap-3 border-b border-line bg-titlebar pl-4 pr-[150px]">
         <div className="flex items-center gap-1.5 text-xs font-bold">QA Pilot <span className="badge b-info text-[10px]">v{app.version} MVP</span></div>
         <div className="truncate font-mono text-xs text-dim">{path}</div>
         <span className={`badge font-medium ${problem ? 'b-warn' : 'b-ok'}`}>
@@ -31,7 +31,7 @@ export function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="주 메뉴" className={`flex w-[215px] shrink-0 flex-col justify-between overflow-y-auto border-r border-line bg-panel px-3 py-4 ${app.sites.length ? '' : 'opacity-55'}`}>
+        <nav aria-label="주 메뉴" className={`flex w-[215px] shrink-0 flex-col justify-between overflow-y-auto border-r border-line bg-sidebar px-3 py-4 ${app.sites.length ? '' : 'opacity-55'}`}>
           <div>
             <div className="nav-title !mt-0">개요</div>
             <button className={`nav-item ${screen === 'dashboard' ? 'active' : ''}`} onClick={() => s.go('dashboard')}><span>📊 통합 대시보드</span></button>
@@ -74,7 +74,7 @@ export function App() {
         </main>
       </div>
       {s.toast && (
-        <div role="alert" className={`fixed bottom-5 left-1/2 z-30 max-w-xl -translate-x-1/2 rounded-lg px-4 py-2.5 text-xs font-medium text-white shadow-lg select-text ${s.toast.kind === 'ok' ? 'bg-ink' : 'bg-err'}`}>{s.toast.text}</div>
+        <div role="alert" className={`fixed bottom-5 left-1/2 z-30 max-w-xl -translate-x-1/2 rounded-lg border border-l-4 border-line bg-surface px-4 py-2.5 text-xs font-medium shadow-lg select-text ${s.toast.kind === 'ok' ? 'border-l-ok' : 'border-l-err'}`}>{s.toast.text}</div>
       )}
     </div>
   );
