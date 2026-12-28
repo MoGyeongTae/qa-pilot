@@ -74,8 +74,8 @@ export function Zero() {
               </div>
             ))}
           </div>
-          {app && !app.hasKey[app.settings.provider] && !app.settings.openaiBaseUrl && (
-            <p className="mt-4 text-[11px] text-dim">체크리스트 자동 생성과 실행에는 API Key가 필요합니다. <button className="link" onClick={() => go('settings')}>설정에서 등록 →</button></p>
+          {app?.llm.problem && (
+            <p className="mt-4 text-[11px] text-dim">체크리스트 자동 생성과 실행에는 API Key 또는 이 PC에 설치된 AI CLI가 필요합니다. <button className="link" onClick={() => go('settings')}>설정에서 연결 →</button></p>
           )}
         </>
       )}

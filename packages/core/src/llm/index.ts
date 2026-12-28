@@ -28,3 +28,6 @@ export { AnthropicProvider, buildAnthropicBody, parseAnthropicResponse } from '.
 export { GeminiProvider, buildGeminiBody, parseGeminiResponse } from './gemini.js';
 export { OpenAiProvider, buildChatBody, buildResponsesBody, parseChatResponse, parseResponsesResponse } from './openai.js';
 export { checkBaseUrl } from './http.js';
+export { detectCli, disposeLocalCli, LocalCliProvider, resolveCli, type CliStatus, type LocalCliConfig } from './localCli.js';
+export { checkCliModel, checkCustomArgs, CLI_PRESETS, findCli, type CliPreset } from './cliPresets.js';
+export { checkExecutable } from './cliProcess.js';

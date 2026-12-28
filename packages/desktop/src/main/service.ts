@@ -2,14 +2,15 @@ import { existsSync, rmSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  crawlSite, createProvider, DEFAULT_MODELS, generateChecklist, hostKey, inferEnvKind, launchBrowser, openLoginSession, parseQaSpec, parseSiteUrl, runCase, serializeQaSpec,
-  type EnvKind, type LlmProvider, type LoginSession,
+  crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, resolveCli, runCase, serializeQaSpec,
+  type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
 } from '@qa-pilot/core';
 import type { AppState, Events, ProviderKind, RunProgress, Settings, ViewportKind } from '../shared/api';
 import { Store, type EnvRow, type RunCaseRow } from './db';
 import { SecretStore } from './secrets';
 
 type Emit = <K extends keyof Events>(name: K, payload: Events[K]) => void;
+const API_LABEL: Record<ProviderKind, string> = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI 호환' };
 interface Job { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean }
 
 export class Service {
@@ -17,6 +18,7 @@ export class Service {
   private secrets: SecretStore;
   private scanAbort: AbortController | null = null;
   private runAbort: AbortController | null = null;
+  private testAbort: AbortController | null = null;
   private runDone: Promise<void> = Promise.resolve();
   private progress: RunProgress | null = null;
   private login: { envId: number; session: LoginSession | null } | null = null;
@@ -38,13 +40,32 @@ export class Service {
     const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(p.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
     return {
       version: this.version, sites: this.store.listSites(), failures: this.store.failures(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(),
-      hasKey: map((k) => this.secrets.has(k)), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
+      hasKey: map((k) => this.secrets.has(k)), llm: this.llmStatus(), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
       scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId } : null,
     };
   }
 
+  private llmStatus(): AppState['llm'] {
+    const s = this.store.getSettings();
+    if (s.connection === 'api') {
+      const ready = this.secrets.has(s.provider) || (s.provider === 'openai' && !!s.openaiBaseUrl);
+      return { label: `API (${API_LABEL[s.provider]})`, problem: ready ? null : 'API Key 필요' };
+    }
+    let problem: string | null = null;
+    try {
+      resolveCli(s.cli.preset, s.cli.paths[s.cli.preset]);
+    } catch {
+      problem = 'CLI 없음';
+    }
+    return { label: `로컬 CLI (${s.cli.preset === 'custom' ? '사용자 지정' : s.cli.preset})`, problem };
+  }
+
   private async provider(purpose: 'run' | 'draft'): Promise<LlmProvider> {
     const s = this.store.getSettings();
+    if (s.connection === 'cli') {
+      const { preset, paths, models: cliModels, customArgs } = s.cli;
+      return new LocalCliProvider({ preset, path: paths[preset], model: cliModels[preset], customArgs });
+    }
     const models = s.models[s.provider];
     return createProvider({
       provider: s.provider,
@@ -288,15 +309,29 @@ export class Service {
     this.emit('changed', {});
   }
   async testProvider() {
-    const p = await this.provider('run');
-    await p.complete({ system: '연결 확인이다.', messages: [{ role: 'user', text: '"확인"이라고만 답하라.' }], maxTokens: 2000, signal: AbortSignal.timeout(60_000) });
-    return { message: `${p.model} 연결에 성공했습니다.` };
+    if (this.testAbort) throw new Error('이미 연결을 확인하고 있습니다.');
+    const abort = (this.testAbort = new AbortController());
+    const timer = setTimeout(() => abort.abort(new Error('timeout')), 90_000);
+    let timedOut = false;
+    abort.signal.addEventListener('abort', () => { timedOut = (abort.signal.reason as Error).message === 'timeout'; }, { once: true });
+    try {
+      const p = await this.provider('run');
+      await p.complete({ system: '연결 확인이다.', messages: [{ role: 'user', text: '"확인"이라고만 답하라.' }], maxTokens: 2000, signal: abort.signal });
+      return { message: `${p.model} 연결에 성공했습니다.` };
+    } catch (e) {
+      throw timedOut ? new Error('90초 안에 응답이 없어 연결 테스트를 중단했습니다.') : e;
+    } finally {
+      clearTimeout(timer);
+      this.testAbort = null;
+    }
   }
+  detectCli(preset: CliPreset, path: string) { return detectCli(preset, path); }
 
   async dispose() {
     this.scanAbort?.abort();
     this.runAbort?.abort();
-    await Promise.race([Promise.allSettled([this.runDone, this.login?.session?.cancel()]), new Promise((r) => setTimeout(r, 5000))]);
+    this.testAbort?.abort();
+    await Promise.race([Promise.allSettled([this.runDone, this.login?.session?.cancel(), disposeLocalCli()]), new Promise((r) => setTimeout(r, 5000))]);
     this.store.close();
   }
 }

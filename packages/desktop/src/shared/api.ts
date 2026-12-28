@@ -1,6 +1,6 @@
-import type { CaseStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
 
-export type { CaseStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
+export type { CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
 export type ResultStatus = CaseStatus | 'running';
 
 export interface EnvView {
@@ -89,7 +89,19 @@ export interface ResultDetail extends ResultRow {
   llmCalls: number;
   startedAt: number;
 }
+export interface CliSettings {
+  preset: CliPreset;
+  /** 비우면 자동으로 찾는다. */
+  paths: Record<CliPreset, string>;
+  /** 비우면 CLI의 기본 모델 */
+  models: Record<CliPreset, string>;
+  /** custom 전용. 한 항목이 인자 하나다. */
+  customArgs: string[];
+}
 export interface Settings {
+  /** api: 등록한 API Key로 호출. cli: 이 PC에 설치된 AI CLI로 호출 */
+  connection: 'api' | 'cli';
+  cli: CliSettings;
   provider: ProviderKind;
   models: Record<ProviderKind, { run: string; draft: string }>;
   /** auto: 초안은 경량 모델, 실행은 기본 모델. single: 모두 기본 모델 */
@@ -113,6 +125,8 @@ export interface AppState {
   settings: Settings;
   /** 키 자체는 절대 넘기지 않고 등록 여부만 알린다. */
   hasKey: Record<ProviderKind, boolean>;
+  /** 현재 연결 방식의 표시 이름과 준비 여부. problem은 준비되지 않은 이유. */
+  llm: { label: string; problem: string | null };
   suggestions: Record<ProviderKind, string[]>;
   dataDir: string;
   scanning: boolean;
@@ -172,12 +186,15 @@ export interface Api {
   saveSettings(a: Settings): Promise<{ keyCleared: boolean }>;
   setApiKey(a: { provider: ProviderKind; key: string }): Promise<void>;
   testProvider(): Promise<{ message: string }>;
+  /** 저장하지 않은 경로도 확인할 수 있다. AI는 호출하지 않는다. */
+  detectCli(a: { preset: CliPreset; path: string }): Promise<CliStatus>;
+  pickCliPath(): Promise<string | null>;
   openDataFolder(): Promise<void>;
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
   'deleteCase', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
-  'clearSession', 'saveSettings', 'setApiKey', 'testProvider', 'openDataFolder',
+  'clearSession', 'saveSettings', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
 export interface Events {

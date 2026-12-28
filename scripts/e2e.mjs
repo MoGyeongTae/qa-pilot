@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { _electron } from 'playwright';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { startFixture } from '../fixtures/server.mjs';
+import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
 const desktop = join(root, 'packages/desktop');
@@ -30,7 +31,7 @@ try {
   const problems = [];
   const watch = (p) => { p.on('pageerror', (e) => problems.push(e.message)); p.on('console', (m) => m.type() === 'error' && problems.push(m.text())); };
   watch(page);
-  const shot = async (name) => { await page.waitForTimeout(250); await page.screenshot({ path: join(shots, `${name}.png`) }); };
+  const shot = (name) => hiddenUserShot(page, join(shots, `${name}.png`));
   const nav = (name) => page.getByRole('navigation').getByRole('button', { name });
 
   // 1. 빈 화면

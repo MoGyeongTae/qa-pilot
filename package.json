@@ -12,7 +12,8 @@
     "build": "npm run build -w @qa-pilot/core && npm run build -w @qa-pilot/desktop",
     "typecheck": "npm run build -w @qa-pilot/core && npm run typecheck -w @qa-pilot/core && npm run typecheck -w @qa-pilot/desktop",
     "test": "npm run test -w @qa-pilot/core",
-    "test:e2e": "npm run build && node scripts/e2e.mjs",
+    "test:e2e": "npm run build && node scripts/e2e.mjs && node scripts/e2e-cli.mjs",
+    "verify:cli": "npm run build -w @qa-pilot/core && node scripts/verify-cli.mjs",
     "fixture": "node fixtures/server.mjs",
     "setup:browser": "playwright install chromium"
   },

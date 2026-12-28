@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ProviderKind, Settings } from '../../../shared/api';
 import { api, useStore } from '../store';
 import { Field, Header, VIEWPORT_LABEL } from '../util';
+import { CliFields } from './CliFields';
 
 const PROVIDERS: Record<ProviderKind, string> = { anthropic: 'Anthropic (Claude)', gemini: 'Google (Gemini)', openai: 'OpenAI / OpenAI 호환 (Ollama 등)' };
 
@@ -32,13 +33,21 @@ export function SettingsScreen() {
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
-      <Header title="설정" sub="모든 API 키와 로그인 세션은 내 PC에만 저장됩니다. 키는 OS 암호화로 보관하며 화면에 다시 표시하지 않습니다.">
+      <Header title="설정" sub="API 키와 로그인 세션은 내 PC에만 저장됩니다. 키는 OS 암호화로 보관하며 화면에 다시 표시하지 않습니다.">
         <button type="button" className="btn btn-sm" disabled={testing} onClick={() => void test()}>{testing ? '확인 중...' : '저장 후 연결 테스트'}</button>
         <button className="btn btn-primary btn-sm">저장</button>
       </Header>
       <div className="grid grid-cols-2 items-start gap-3">
         <section className="card p-3.5">
-          <h2 className="mb-2.5 text-[13px] font-bold">AI 모델 &amp; API 키 (BYOK)</h2>
+          <h2 className="mb-2.5 text-[13px] font-bold">AI 연결</h2>
+          <div role="radiogroup" aria-label="AI 연결 방식" className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-gray-200 p-1">
+            {([['api', 'API Key (BYOK)'], ['cli', '로컬 CLI']] as const).map(([value, label]) => (
+              <label key={value} className={`cursor-pointer rounded-md px-2 py-1.5 text-center text-xs font-semibold has-focus-visible:outline-2 has-focus-visible:outline-info ${s.connection === value ? 'bg-white shadow-sm' : 'text-dim'}`}>
+                <input type="radio" name="connection" className="sr-only" checked={s.connection === value} onChange={() => patch({ connection: value })} />{label}
+              </label>
+            ))}
+          </div>
+          {s.connection === 'cli' ? <CliFields value={s.cli} onChange={(cli) => patch({ cli })} /> : <>
           <Field label="기본 프로바이더">
             <select className="input w-full" value={s.provider} onChange={(e) => { patch({ provider: e.target.value as ProviderKind }); setKey(''); }}>
               {(Object.keys(PROVIDERS) as ProviderKind[]).map((p) => <option key={p} value={p}>{PROVIDERS[p]}{app!.hasKey[p] ? ' · 키 등록됨' : ''}</option>)}
@@ -68,6 +77,7 @@ export function SettingsScreen() {
           </Field>
           {s.draftMode === 'auto' && <Field label="초안용 저비용 모델" hint="모델명은 직접 입력해 바꿀 수 있습니다."><input className="input w-full font-mono" list="model-list" value={models.draft} onChange={(e) => setModel({ draft: e.target.value })} /></Field>}
           <datalist id="model-list">{app!.suggestions[s.provider].map((m) => <option key={m} value={m} />)}</datalist>
+          </>}
         </section>
 
         <section className="card p-3.5">

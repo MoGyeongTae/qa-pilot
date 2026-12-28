@@ -30,7 +30,8 @@ export function redactText(text: string): string {
     .replace(/\bBearer\s+[\w.~+/=-]+/gi, `Bearer ${MASK}`)
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
     .replace(/\b(sk|pk|rk)-[\w*-]{8,}/g, MASK)
-    .replace(/\bAIza[\w-]{20,}/g, MASK);
+    .replace(/\bAIza[\w-]{20,}/g, MASK)
+    .replace(/\b(ya29\.|gh[pousr]_|1\/\/)[\w.-]{10,}/g, MASK);
 }
 
 export function redactUrl(url: string): string {

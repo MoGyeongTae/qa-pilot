@@ -70,6 +70,7 @@ class CaseRunner {
   private popups: Page[] = [];
   private blockedUrls: string[] = [];
   private dialogs: string[] = [];
+  private imageSkipped = false;
   private dialogPolicy: { accept: boolean; text?: string } = { accept: false };
 
   constructor(private o: RunCaseOptions) {
@@ -116,6 +117,7 @@ class CaseRunner {
     if (outcome.status === 'passed' && hard.length && (o.failOnHardErrors ?? true)) {
       outcome = { ...outcome, status: 'failed', summary: `AI는 통과로 판단했지만 확정 에러 ${hard.length}건이 감지되어 실패로 처리했습니다. (${truncate(hard[0]!.message, 160)}) AI 요약: ${outcome.summary}` };
     }
+    if (this.imageSkipped) outcome = { ...outcome, summary: `${outcome.summary} (참고: 이 연결 방식은 화면 이미지를 볼 수 없어 텍스트 구조만으로 판단했습니다.)` };
     return { ...outcome, steps: this.steps, diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage };
   }
 
@@ -230,6 +232,7 @@ class CaseRunner {
     const page = this.page;
     const locator = typeof a.ref === 'string' ? page.getByRef(a.ref) : null;
     let image: ImageData | undefined;
+    let note = '';
 
     const step = await this.record('ai', title, action, async () => {
       if (locator) {
@@ -285,11 +288,14 @@ class CaseRunner {
           break;
       }
     });
-    if (type === 'screenshot' && step.screenshot) {
+    if (type === 'screenshot' && this.o.provider.imageInput === false) {
+      this.imageSkipped = true;
+      note = ' 이 연결 방식은 이미지를 전달할 수 없다. 텍스트 스냅샷만으로 판단하고, 눈으로 봐야만 알 수 있는 내용이면 blocked로 판정하라.';
+    } else if (type === 'screenshot' && step.screenshot) {
       image = { mediaType: 'image/jpeg', base64: (await readFile(join(this.o.artifactsDir, step.screenshot))).toString('base64') };
     }
     const ok = step.status === 'ok';
-    return { ok, result: { text: ok ? '실행 완료.' : `실행 실패: ${step.error}`, ...(ok ? {} : { isError: true }), ...(image ? { image } : {}) } };
+    return { ok, result: { text: ok ? `실행 완료.${note}` : `실행 실패: ${step.error}`, ...(ok ? {} : { isError: true }), ...(image ? { image } : {}) } };
   }
 
   /** 동작 실행 → 화면 안정화 → 도메인 확인 → 스크린샷 → 스텝 기록. */

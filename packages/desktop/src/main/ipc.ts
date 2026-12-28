@@ -1,4 +1,4 @@
-import { checkBaseUrl } from '@qa-pilot/core';
+import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS } from '@qa-pilot/core';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { API_METHODS, type Api, type Envelope, type EnvKind, type ProviderKind, type Settings, type ViewportKind } from '../shared/api';
 import type { Service } from './service';
@@ -25,6 +25,7 @@ const list = <T>(v: unknown, max: number, f: (x: unknown) => T): T[] => (Array.i
 const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
 const VIEWPORTS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
 const KINDS = ['local', 'staging', 'prod'] as const satisfies readonly EnvKind[];
+const cliPath = (v: unknown) => { const p = text(v, 1000, 'CLI 경로'); return p ? checkExecutable(p) : ''; };
 const envs = (v: unknown) => list(v, 3, (e) => { const o = obj(e); return { kind: oneOf(o.kind, KINDS), url: text(o.url, 2000, 'URL', true) }; });
 
 function settings(v: unknown): Settings {
@@ -32,7 +33,19 @@ function settings(v: unknown): Settings {
   const m = obj(o.models);
   const model = (p: ProviderKind) => { const x = obj(m[p]); return { run: text(x.run, 200, '모델 이름', true), draft: text(x.draft, 200, '초안 모델 이름', true) }; };
   const openaiBaseUrl = text(o.openaiBaseUrl, 500, 'API 주소');
+  const connection = oneOf(o.connection, ['api', 'cli']);
+  const c = obj(o.cli);
+  const preset = oneOf(c.preset, CLI_PRESETS);
+  const each = (v: unknown, f: (x: unknown, active: boolean) => string) => { const x = obj(v); return Object.fromEntries(CLI_PRESETS.map((p) => [p, f(x[p], connection === 'cli' && p === preset)])) as Settings['cli']['paths']; };
+  const cli = {
+    preset,
+    // 쓰지 않는 CLI가 나중에 삭제되어도 다른 설정은 저장할 수 있어야 한다. 실행 직전에 core가 다시 검증한다.
+    paths: each(c.paths, (v, active) => (active ? cliPath(v) : text(v, 1000, 'CLI 경로'))),
+    models: each(c.models, (v) => checkCliModel(text(v, 200, 'CLI 모델 이름'))),
+    customArgs: checkCustomArgs(list(c.customArgs, 30, (x) => text(x, 500, 'CLI 인자')).filter(Boolean)),
+  };
   return {
+    connection, cli,
     provider: oneOf(o.provider, PROVIDERS),
     models: { anthropic: model('anthropic'), gemini: model('gemini'), openai: model('openai') },
     draftMode: oneOf(o.draftMode, ['auto', 'single']),
@@ -118,6 +131,12 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       return service.setApiKey(oneOf(o.provider, PROVIDERS), key);
     },
     testProvider: () => service.testProvider(),
+    detectCli: (a) => { const o = obj(a); return service.detectCli(oneOf(o.preset, CLI_PRESETS), text(o.path, 1000, 'CLI 경로')); },
+    pickCliPath: async (_a, win) => {
+      const filters = process.platform === 'win32' ? [{ name: 'CLI 실행 파일', extensions: ['exe', 'cmd', 'bat', 'ps1'] }] : [];
+      const r = await dialog.showOpenDialog(win, { title: 'CLI 실행 파일 선택', filters, properties: ['openFile'] });
+      return r.canceled || !r.filePaths[0] ? null : checkExecutable(r.filePaths[0]);
+    },
     openDataFolder: async () => { const err = await shell.openPath(dataDir); if (err) throw new Error(err); },
   };
 

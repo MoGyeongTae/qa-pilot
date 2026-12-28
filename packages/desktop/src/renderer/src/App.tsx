@@ -6,8 +6,6 @@ import { Zero } from './screens/Zero';
 import { api, useStore } from './store';
 import { ENV_LABEL, hostOf, Progress, SiteIcon } from './util';
 
-const PROVIDER = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI 호환' } as const;
-
 export function App() {
   const s = useStore();
   if (!s.app) return <div className="flex h-full items-center justify-center text-dim">불러오는 중...</div>;
@@ -18,17 +16,17 @@ export function App() {
     dashboard: `통합 대시보드 — ${app.sites.length}개 사이트 관리 중`,
     workspace: site ? `${site.name}${env ? ` — ${ENV_LABEL[env.kind]} (${hostOf(env.url)})` : ''}` : '',
     report: s.result ? `실행 리포트 — ${s.resultRun?.siteName} / ${s.result.caseCode}` : '실행 리포트',
-    settings: '설정 — 로컬 전용 BYOK 및 실행 안전장치',
+    settings: '설정 — AI 연결 및 실행 안전장치',
   }[screen];
-  const ready = app.hasKey[app.settings.provider] || (app.settings.provider === 'openai' && !!app.settings.openaiBaseUrl);
+  const { label, problem } = app.llm;
 
   return (
     <div className="flex h-full flex-col">
       <header className="drag flex h-10 shrink-0 items-center justify-between gap-3 border-b border-line bg-bar pl-4 pr-[150px]">
         <div className="flex items-center gap-1.5 text-xs font-bold">QA Pilot <span className="badge b-info text-[10px]">v{app.version} MVP</span></div>
         <div className="truncate font-mono text-xs text-dim">{path}</div>
-        <span className={`badge font-medium ${ready ? 'b-ok' : 'b-warn'}`}>
-          <span className="size-1.5 rounded-full bg-current" />{PROVIDER[app.settings.provider]} · {ready ? '준비됨' : 'API Key 필요'}
+        <span className={`badge font-medium ${problem ? 'b-warn' : 'b-ok'}`}>
+          <span className="size-1.5 rounded-full bg-current" />{label}{problem && ` · ${problem}`}
         </span>
       </header>
 
@@ -50,7 +48,7 @@ export function App() {
           </div>
           <div className="mt-3 border-t border-line pt-2.5">
             <button className={`nav-item ${screen === 'report' ? 'active' : ''}`} onClick={() => (app.latestResultId ? void s.openResult(app.latestResultId) : s.go('report'))}><span>🧾 최근 실행 리포트</span></button>
-            <button className={`nav-item ${screen === 'settings' ? 'active' : ''}`} onClick={() => s.go('settings')}><span>⚙️ 설정 (API · 엔진)</span></button>
+            <button className={`nav-item ${screen === 'settings' ? 'active' : ''}`} onClick={() => s.go('settings')}><span>⚙️ 설정 (AI · 엔진)</span></button>
           </div>
         </nav>
 

@@ -51,7 +51,10 @@ const MIGRATIONS = [
   `,
 ];
 
+const NO_CLI = { gemini: '', agy: '', claude: '', codex: '', custom: '' };
 export const DEFAULT_SETTINGS: Settings = {
+  connection: 'api',
+  cli: { preset: 'gemini', paths: NO_CLI, models: NO_CLI, customArgs: [] },
   provider: 'anthropic',
   models: {
     anthropic: { run: DEFAULT_MODELS.anthropic.run, draft: DEFAULT_MODELS.anthropic.draft },
@@ -104,7 +107,11 @@ export class Store {
     const row = this.one<{ value: string }>(`SELECT value FROM app_settings WHERE key = 'settings'`);
     if (!row) return structuredClone(DEFAULT_SETTINGS);
     const saved = JSON.parse(row.value) as Partial<Settings>;
-    return { ...DEFAULT_SETTINGS, ...saved, models: { ...DEFAULT_SETTINGS.models, ...saved.models } };
+    const cli = { ...DEFAULT_SETTINGS.cli, ...saved.cli };
+    return {
+      ...DEFAULT_SETTINGS, ...saved, models: { ...DEFAULT_SETTINGS.models, ...saved.models },
+      cli: { ...cli, paths: { ...NO_CLI, ...cli.paths }, models: { ...NO_CLI, ...cli.models } },
+    };
   }
   saveSettings(s: Settings) {
     this.exec(`INSERT INTO app_settings (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, JSON.stringify(s));

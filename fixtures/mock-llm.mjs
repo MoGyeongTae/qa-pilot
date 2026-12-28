@@ -1,7 +1,7 @@
 // OpenAI Chat Completions 형식을 흉내 내는 로컬 모의 LLM. 실제 AI가 아니라 정해진 규칙으로 답한다.
 import { createServer } from 'node:http';
 
-const DRAFT = { suites: [
+export const DRAFT = { suites: [
   { name: '지출 · 수입 관리 (핵심 흐름)', cases: [
     { title: '지출 항목(12,000원) 추가 시 목록과 월 합계에 즉시 반영', path: '/', steps: '항목명과 금액을 입력하고 지출 추가를 누른다', expected: '목록에 항목이 보이고 합계가 늘어난다' },
     { title: '금액에 음수(-5000) 입력 후 저장 시 유효성 에러 노출 및 저장 차단', path: '/', steps: '금액에 -5000을 입력하고 저장한다', expected: '에러 안내가 보이고 저장되지 않는다' },
@@ -18,7 +18,7 @@ const add = (s, title, amount) => [
 ];
 const finish = (verdict, summary) => [call('finish', { verdict, summary })];
 
-function decide(caseText, snap, turn) {
+export function decide(caseText, snap, turn) {
   if (caseText.includes('무한')) return [call('scroll', { intent: '계속 스크롤', direction: 'down' })];
   if (caseText.includes('음수')) return turn === 1 ? add(snap, '테스트 지출', -5000) : finish('fail', '음수 금액을 저장했지만 유효성 안내가 표시되지 않았습니다. 화면은 저장 전과 같은 상태로 남아 있습니다.');
   if (caseText.includes('지출 항목')) return turn === 1 ? add(snap, '택시', 12000) : snap.includes('택시 · 12,000원') ? finish('pass', '택시 12,000원이 목록에 표시되고 월 합계가 갱신되었습니다.') : finish('fail', '추가한 항목이 목록에 보이지 않습니다.');

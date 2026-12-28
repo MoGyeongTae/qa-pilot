@@ -59,7 +59,9 @@ export interface LlmResponse {
   raw: unknown;
 }
 export interface LlmProvider {
-  readonly kind: ProviderKind;
+  readonly kind: ProviderKind | 'cli';
+  /** false면 화면 이미지를 보낼 수 없다. 실행기가 텍스트만으로 진행하고 결과에 표시한다. */
+  readonly imageInput?: boolean;
   readonly model: string;
   complete(request: LlmRequest): Promise<LlmResponse>;
 }
