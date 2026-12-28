@@ -1,0 +1,8 @@
+node_modules/
+dist/
+out/
+*.log
+*.sqlite*
+storageState*.json
+.env*
+.tmp/

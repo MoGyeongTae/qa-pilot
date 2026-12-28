@@ -1,0 +1,20 @@
+{
+  "name": "qa-pilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "테스트 코드 없이 한글 체크리스트로 웹을 검증하는 데스크톱 AI QA 도구",
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "dev": "npm run build -w @qa-pilot/core && npm run dev -w @qa-pilot/desktop",
+    "start": "npm run start -w @qa-pilot/desktop",
+    "build": "npm run build -w @qa-pilot/core && npm run build -w @qa-pilot/desktop",
+    "typecheck": "npm run build -w @qa-pilot/core && npm run typecheck -w @qa-pilot/core && npm run typecheck -w @qa-pilot/desktop",
+    "test": "npm run test -w @qa-pilot/core",
+    "test:e2e": "npm run build && node scripts/e2e.mjs",
+    "fixture": "node fixtures/server.mjs",
+    "setup:browser": "playwright install chromium"
+  },
+  "devDependencies": { "typescript": "^7.1.2" }
+}

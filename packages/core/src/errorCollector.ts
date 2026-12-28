@@ -1,0 +1,147 @@
+import type { BrowserContext, Page, Request } from 'playwright';
+import { redactBody, redactText, redactUrl, truncate } from './redact.js';
+import type { Diagnostic } from './types.js';
+import { isAllowedUrl } from './url.js';
+
+export interface ErrorCollectorOptions {
+  allowedHosts: readonly string[];
+  slowApiMs?: number;
+  maxEntries?: number;
+}
+
+const isApi = (r: Request) => r.resourceType() === 'xhr' || r.resourceType() === 'fetch';
+
+/** AI 판단과 무관하게 브라우저 이벤트에서 확정된 오류만 모은다. */
+export class ErrorCollector {
+  readonly entries: Diagnostic[] = [];
+  /** 현재 스텝 번호. 실행기가 갱신한다. */
+  stepIndex = 0;
+  private started = new Map<Request, { at: number; step: number }>();
+  private pending = new Set<Promise<void>>();
+  private readonly slowMs: number;
+  private readonly max: number;
+
+  constructor(private options: ErrorCollectorOptions) {
+    this.slowMs = options.slowApiMs ?? 3000;
+    this.max = options.maxEntries ?? 200;
+  }
+
+  attach(context: BrowserContext): void {
+    context.pages().forEach((p) => this.attachPage(p));
+    context.on('page', (p) => this.attachPage(p));
+    context.on('request', (r) => this.started.set(r, { at: Date.now(), step: this.stepIndex }));
+    context.on('response', (response) => {
+      const status = response.status();
+      if (status < 400) return;
+      const request = response.request();
+      if (/\/favicon\.ico($|\?)/.test(request.url())) return;
+      const start = this.started.get(request);
+      const entry: Diagnostic = {
+        kind: 'http',
+        stepIndex: start?.step ?? this.stepIndex,
+        message: `[${status}${response.statusText() ? ' ' + response.statusText() : ''}] ${request.method()} ${redactUrl(request.url())}`,
+        url: redactUrl(request.url()),
+        method: request.method(),
+        status,
+        ...(start ? { durationMs: Date.now() - start.at } : {}),
+        firstParty: this.firstParty(request.url()),
+      };
+      if (!this.add(entry) || !isApi(request)) return;
+      const post = request.postData();
+      if (post) entry.requestBody = redactBody(post);
+      this.track(response.text().then((t) => void (t && (entry.responseBody = redactBody(t)))));
+    });
+    context.on('requestfinished', (r) => this.finish(r));
+    context.on('requestfailed', (r) => {
+      const start = this.started.get(r);
+      this.finish(r);
+      const reason = r.failure()?.errorText ?? '';
+      // 페이지 이동으로 취소된 요청과 도메인 제한으로 우리가 막은 요청은 사이트 오류가 아니다.
+      if (/ERR_ABORTED|BLOCKED_BY_CLIENT/.test(reason)) return;
+      this.add({
+        kind: 'network',
+        stepIndex: start?.step ?? this.stepIndex,
+        message: `[요청 실패] ${r.method()} ${redactUrl(r.url())} ${reason}`,
+        url: redactUrl(r.url()),
+        method: r.method(),
+        firstParty: this.firstParty(r.url()),
+      });
+    });
+  }
+
+  private attachPage(page: Page): void {
+    page.on('console', (msg) => {
+      if (msg.type() !== 'error') return;
+      const text = msg.text();
+      if (text.startsWith('Failed to load resource')) return; // http 항목과 중복
+      const loc = msg.location();
+      this.add({
+        kind: 'console',
+        stepIndex: this.stepIndex,
+        message: truncate(redactText(text), 1000),
+        ...(loc.url ? { location: `${redactUrl(loc.url)}:${loc.lineNumber + 1}` } : {}),
+        firstParty: !loc.url || this.firstParty(loc.url),
+      });
+    });
+    page.on('pageerror', (error) => {
+      const where = /\((https?:[^)]+)\)|at (https?:\S+)/.exec(error.stack ?? '');
+      const location = where?.[1] ?? where?.[2];
+      this.add({
+        kind: 'pageerror',
+        stepIndex: this.stepIndex,
+        message: truncate(redactText(`Uncaught ${error.name}: ${error.message}`), 1000),
+        ...(location ? { location: redactUrl(location) } : {}),
+        firstParty: !location || this.firstParty(location),
+      });
+    });
+  }
+
+  private firstParty(url: string): boolean {
+    return isAllowedUrl(url, this.options.allowedHosts);
+  }
+
+  private finish(request: Request): void {
+    const start = this.started.get(request);
+    if (!start) return;
+    this.started.delete(request);
+    this.slow(request, start, false);
+  }
+
+  private slow(request: Request, start: { at: number; step: number }, open: boolean): void {
+    const durationMs = Date.now() - start.at;
+    if (!isApi(request) || durationMs < this.slowMs) return;
+    this.add({
+      kind: 'slow',
+      stepIndex: start.step,
+      message: `[지연 ${(durationMs / 1000).toFixed(1)}초${open ? ' · 아직 응답 없음' : ''}] ${request.method()} ${redactUrl(request.url())}`,
+      url: redactUrl(request.url()),
+      method: request.method(),
+      durationMs,
+      firstParty: this.firstParty(request.url()),
+    });
+  }
+
+  private add(entry: Diagnostic): boolean {
+    if (this.entries.length >= this.max) return false;
+    this.entries.push(entry);
+    return true;
+  }
+
+  private track(p: Promise<void>): void {
+    const q = p.catch(() => {}).finally(() => this.pending.delete(q));
+    this.pending.add(q);
+  }
+
+  /** 본문 수집을 잠깐 기다리고, 끝나지 않은 느린 요청도 기록한다. 컨텍스트를 닫기 전에 호출한다. */
+  async drain(timeoutMs = 1000): Promise<Diagnostic[]> {
+    for (const [request, start] of this.started) this.slow(request, start, true);
+    this.started.clear();
+    await Promise.race([Promise.allSettled([...this.pending]), new Promise((r) => setTimeout(r, timeoutMs))]);
+    return this.entries;
+  }
+}
+
+/** AI가 통과라고 해도 실패로 봐야 하는 오류: 등록 사이트의 미처리 예외와 5xx. */
+export function isHardError(d: Diagnostic): boolean {
+  return d.firstParty && (d.kind === 'pageerror' || (d.kind === 'http' && (d.status ?? 0) >= 500));
+}
