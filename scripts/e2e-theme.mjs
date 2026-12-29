@@ -119,7 +119,7 @@ try {
   const run = async () => {
     const { runId } = await page.evaluate(async (id) => {
       const s = await window.qa.getSite({ siteId: id });
-      return window.qa.startRun({ siteId: id, envId: s.lastEnvId, caseIds: s.suites.flatMap((x) => x.cases).map((c) => c.id), viewports: ['pc'], headed: false });
+      return window.qa.startRun({ siteId: id, envId: s.lastEnvId, caseIds: s.suites.flatMap((x) => x.cases).map((c) => c.id), viewports: ['pc'], headed: false, forceAi: true }); // 두 번의 스크린샷을 비교하므로 같은 방식으로 실행한다
     }, siteId);
     await page.getByRole('heading', { name: '실행 리포트 · TC-02 실패' }).waitFor({ timeout: 90_000 });
     await page.waitForFunction((id) => window.qa.getRun({ runId: id }).then((r) => r.status === 'done'), runId);
