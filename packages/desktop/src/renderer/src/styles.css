@@ -56,6 +56,7 @@
   .b-warn { @apply bg-warn-soft text-warn; }
   .b-info { @apply bg-info-soft text-info; }
   .b-muted { @apply inset-ring inset-ring-line text-dim; }
+  .b-plain { @apply inset-ring inset-ring-line text-fg; }
   .card { @apply rounded-lg border border-line bg-surface; }
   .nav-item { @apply mb-0.5 flex w-full items-center justify-between gap-1.5 rounded-[7px] px-[9px] py-[7px] text-left text-xs hover:bg-hover; }
   .nav-item.active { @apply bg-hover font-semibold; box-shadow: inset 3px 0 0 var(--primary); }

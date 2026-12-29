@@ -69,6 +69,11 @@ export class ErrorCollector {
     });
   }
 
+  /** 아직 응답이 끝나지 않은 xhr/fetch가 있는지. */
+  get apiPending(): boolean {
+    return [...this.started.keys()].some(isApi);
+  }
+
   private attachPage(page: Page): void {
     page.on('console', (msg) => {
       if (msg.type() !== 'error') return;

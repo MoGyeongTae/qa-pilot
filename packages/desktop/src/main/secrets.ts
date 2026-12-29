@@ -23,6 +23,11 @@ export class SecretStore {
       throw new Error('저장된 API Key를 해독하지 못했습니다. 설정에서 다시 등록해 주세요.');
     }
   }
+  /** 기록과 캐시에서 가릴 값. 해독할 수 없는 키는 건너뛴다. */
+  async values(): Promise<string[]> {
+    const all = await Promise.all((Object.keys(this.data) as ProviderKind[]).map((p) => this.get(p).catch(() => '')));
+    return all.filter(Boolean);
+  }
   async set(p: ProviderKind, key: string) {
     if (!key) delete this.data[p];
     else {

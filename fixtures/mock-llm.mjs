@@ -16,14 +16,16 @@ const add = (s, title, amount) => [
   call('fill', { intent: `금액 '${amount}' 입력`, ref: ref(s, '금액'), value: String(amount) }),
   call('click', { intent: "'지출 추가' 버튼 클릭", ref: ref(s, 'button "지출 추가"') }),
 ];
-const finish = (verdict, summary) => [call('finish', { verdict, summary })];
+// 통과할 때는 실제 모델에 요구하는 것과 같이 코드로 확인할 근거를 함께 낸다.
+const finish = (verdict, summary, ...assertions) => [call('finish', { verdict, summary, ...(assertions.length ? { assertions } : {}) })];
+const text = (value) => ({ type: 'text_visible', value });
 
 export function decide(caseText, snap, turn) {
   if (caseText.includes('무한')) return [call('scroll', { intent: '계속 스크롤', direction: 'down' })];
   if (caseText.includes('음수')) return turn === 1 ? add(snap, '테스트 지출', -5000) : finish('fail', '음수 금액을 저장했지만 유효성 안내가 표시되지 않았습니다. 화면은 저장 전과 같은 상태로 남아 있습니다.');
-  if (caseText.includes('지출 항목')) return turn === 1 ? add(snap, '택시', 12000) : snap.includes('택시 · 12,000원') ? finish('pass', '택시 12,000원이 목록에 표시되고 월 합계가 갱신되었습니다.') : finish('fail', '추가한 항목이 목록에 보이지 않습니다.');
-  if (caseText.includes('상품')) return turn === 1 ? [call('click', { intent: '첫 상품 링크 클릭', ref: ref(snap, 'link "상품 1"') })] : snap.includes('상품 상세') ? finish('pass', '상품 상세 화면이 열렸습니다.') : finish('fail', '상세 화면이 열리지 않았습니다.');
-  if (caseText.includes('내 정보')) return snap.includes('heading "내 정보"') ? finish('pass', '로그인 상태로 내 정보가 표시되었습니다.') : finish('blocked', '로그인이 필요합니다.');
+  if (caseText.includes('지출 항목')) return turn === 1 ? add(snap, '택시', 12000) : snap.includes('택시 · 12,000원') ? finish('pass', '택시 12,000원이 목록에 표시되고 월 합계가 갱신되었습니다.', text('택시 · 12,000원')) : finish('fail', '추가한 항목이 목록에 보이지 않습니다.');
+  if (caseText.includes('상품')) return turn === 1 ? [call('click', { intent: '첫 상품 링크 클릭', ref: ref(snap, 'link "상품 1"') })] : snap.includes('상품 상세') ? finish('pass', '상품 상세 화면이 열렸습니다.', text('상품 상세'), { type: 'url', value: '/product/1' }) : finish('fail', '상세 화면이 열리지 않았습니다.');
+  if (caseText.includes('내 정보')) return snap.includes('heading "내 정보"') ? finish('pass', '로그인 상태로 내 정보가 표시되었습니다.', text('내 정보')) : finish('blocked', '로그인이 필요합니다.');
   return finish('blocked', '모의 LLM이 모르는 케이스입니다.');
 }
 

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
 import { ago, ENV_LABEL, Field, Header, Modal, SiteIcon, STATUS, VIEWPORT_LABEL } from '../util';
+import { CachePanel, isCached } from './CachePanel';
 import { SiteForm } from './SiteForm';
 
 function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) {
@@ -31,6 +32,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
   const [suiteId, setSuiteId] = useState<number | null>(null);
   const [editing, setEditing] = useState<CaseView | null>(null);
   const [siteForm, setSiteForm] = useState(false);
+  const [openCache, setOpenCache] = useState<number | null>(null);
   const [busy, setBusy] = useState<'scan' | 'draft' | null>(null);
 
   const env = site.envs.find((e) => e.id === envId) ?? site.envs[0];
@@ -48,9 +50,9 @@ export function Workspace({ site }: { site: SiteDetail }) {
     else notify('ok', '사이트 구조를 다시 수집했습니다.');
   });
   const draft = () => work('draft', async () => notify('ok', `AI 초안 ${(await api.generateDraft({ siteId: site.id })).added}개를 추가했습니다.`));
-  const start = () => attempt(() => api.startRun({
-    siteId: site.id, envId: env!.id, caseIds: selected.map((c) => c.id), viewports: viewport === 'both' ? ['pc', 'mobile'] : [viewport], headed,
-  }));
+  const viewports: ViewportKind[] = viewport === 'both' ? ['pc', 'mobile'] : [viewport];
+  const start = () => attempt(() => api.startRun({ siteId: site.id, envId: env!.id, caseIds: selected.map((c) => c.id), viewports, headed }));
+  const force = (c: CaseView) => attempt(() => api.startRun({ siteId: site.id, envId: env!.id, caseIds: [c.id], viewports, headed, forceAi: true }));
 
   return (
     <>
@@ -107,18 +109,24 @@ export function Workspace({ site }: { site: SiteDetail }) {
               <span className="text-[11px] font-normal text-dim">{s.cases.length}개</span>
             </div>
             {s.cases.map((c) => (
-              <div key={c.id} className="flex items-center justify-between gap-2.5 border-b border-line px-3 py-[9px] text-xs last:border-b-0">
+              <Fragment key={c.id}>
+              <div className="flex items-center justify-between gap-2.5 border-b border-line px-3 py-[9px] text-xs last:border-b-0">
                 <label className="flex min-w-0 items-center gap-2">
                   <input type="checkbox" checked={c.enabled} onChange={(e) => void attempt(() => api.setCasesEnabled({ caseIds: [c.id], enabled: e.target.checked }))} />
                   <span className="shrink-0 font-mono text-[11px] text-dim">{c.code}</span><span>{c.title}</span>
                 </label>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <button className="px-1 text-[11px] text-dim hover:text-fg" aria-label={`${c.code} 편집`} onClick={() => setEditing(c)}>편집</button>
+                  <button className={`badge ${isCached(c, viewports) ? 'b-info' : 'b-plain'}`} aria-expanded={openCache === c.id} aria-label={`${c.code} ${isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'}`}
+                    title={isCached(c, viewports) ? '저장된 스텝으로 실행합니다. 눌러서 확인' : c.caches.find((x) => viewports.includes(x.viewport) && !x.ready)?.note ?? ''}
+                    onClick={() => setOpenCache(openCache === c.id ? null : c.id)}>{isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'} {openCache === c.id ? '▴' : '▾'}</button>
                   {c.latest
                     ? <button className={`badge ${STATUS[c.latest.status].cls}`} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</button>
                     : <span className="badge b-muted">미실행</span>}
                 </span>
               </div>
+              {openCache === c.id && env && <CachePanel item={c} viewports={viewports} onForce={() => void force(c)} />}
+              </Fragment>
             ))}
           </section>
         );
