@@ -1,4 +1,4 @@
-// 실제 Electron 앱을 띄워 첫 실행부터 리포트까지 확인하고 docs/screenshots를 갱신한다.
+// 실제 Electron 앱을 띄워 첫 실행부터 리포트까지 확인하고 .artifacts/screenshots에 화면을 캡처한다.
 // 픽스처 사이트와 모의 LLM만 사용하며, 임시 데이터 폴더를 쓰고 끝나면 지운다.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
 const desktop = join(root, 'packages/desktop');
-const shots = join(root, 'docs/screenshots');
+const shots = join(root, '.artifacts/screenshots');
 mkdirSync(shots, { recursive: true });
 const dataDir = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-'));
 const KEY = 'test-only-key-0123456789';

@@ -3,6 +3,8 @@
 대상 웹 프로젝트에 테스트 코드를 넣지 않고, 한글 QA 체크리스트로 localhost부터 운영 URL까지 검증하는 Windows 우선 데스크톱 앱입니다.
 URL을 스캔하면 구조를 압축해 체크리스트 초안을 만들고, AI가 실제 브라우저를 조작해 판정하며, 콘솔·네트워크 오류와 스크린샷을 함께 남깁니다.
 
+설계 문서는 [Wiki](https://github.com/MoGyeongTae/qa-pilot/wiki)에 있습니다: [아키텍처](https://github.com/MoGyeongTae/qa-pilot/wiki/Architecture), [설계 결정](https://github.com/MoGyeongTae/qa-pilot/wiki/Design-Decisions), [로드맵](https://github.com/MoGyeongTae/qa-pilot/wiki/Roadmap).
+
 ## 설치와 실행
 
 필요한 것: Windows 10/11, Node.js 22.12 이상, Chrome 또는 Edge.
@@ -21,7 +23,7 @@ npm run dev        # 개발 모드 (HMR)
 첫 사용 순서: **설정**에서 AI 연결(API Key 또는 로컬 CLI) → 빈 화면에 URL 입력 → 체크리스트 검토 → **선택 실행**.
 로그인이 필요한 사이트는 워크스페이스의 **로그인 세션 저장**으로 창을 열어 한 번 직접 로그인합니다.
 
-테마는 **설정 → 테마**에서 라이트 3종, 다크 3종 중 고릅니다. 고르기 전에는 OS의 다크모드 설정을 따릅니다. ([화면](docs/screenshots/themes), [명암비 미달 조합](docs/v0.1-themes-report.md))
+테마는 **설정 → 테마**에서 라이트 3종, 다크 3종 중 고릅니다. 고르기 전에는 OS의 다크모드 설정을 따릅니다.
 
 ## 명령
 
@@ -29,7 +31,7 @@ npm run dev        # 개발 모드 (HMR)
 | --- | --- |
 | `npm run typecheck` | core·desktop 타입 검사 |
 | `npm test` | core 자동 테스트 (로컬 픽스처와 모의 HTTP 서버만 사용) |
-| `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식), 테마 6종, 스텝 캐시 확인, `docs/screenshots/` 갱신. 창이 잠깐 뜹니다 |
+| `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식), 테마 6종, 스텝 캐시 확인. 화면은 `.artifacts/screenshots/`에 저장(Git 제외). 창이 잠깐 뜹니다 |
 | `npm run verify:cli -- gemini` | 설치된 실제 CLI로 연결·초안·실행·도구 차단 확인. 계정 사용량이 듭니다(6~9회 호출) |
 | `npm run verify:cache -- gemini` | 설치된 실제 CLI로 케이스 4개를 실행해 캐시를 만들고 LLM 없이 재실행. 계정 사용량이 듭니다(7회 이상 호출) |
 | `npm run contrast` | 테마별 글자 명암비 계산, WCAG AA 미달 조합 출력 |
@@ -130,7 +132,7 @@ AI 실행이 통과하면 실제로 한 조작과 통과 근거를 스텝으로 
 - `storageState.json`에는 로그인 쿠키가 암호화 없이 들어 있습니다(Windows 사용자 폴더 권한으로만 보호).
 - 크롤러는 `<a href>`만 따라갑니다. 버튼으로만 이동하는 SPA 화면은 수집되지 않습니다. 페이지가 로드되며 스스로 보내는 요청은 막지 않습니다.
 - 파일 업로드·다운로드·드래그는 지원하지 않으며, 긴 화면의 ARIA 스냅샷은 16,000자에서 잘립니다.
-- 일부 테마의 보조 글자와 Crimson Graphite의 주 버튼은 WCAG AA 명암비(4.5:1)에 못 미칩니다. 목록은 [테마 보고](docs/v0.1-themes-report.md)에 있습니다.
+- 일부 테마의 보조 글자와 Crimson Graphite의 주 버튼은 WCAG AA 명암비(4.5:1)에 못 미칩니다. 미달 조합은 `npm run contrast`로 볼 수 있습니다.
 - 한 번에 한 실행만 가능하고, "PC + 모바일 모두"는 순서대로 실행합니다. 오래된 실행 기록과 스크린샷은 자동 삭제하지 않습니다.
 - **첫 화면만 확인하는 케이스인지는 AI가 판단합니다.** 조작이 필요한 케이스를 AI가 조작 없이 통과시키면서 첫 화면 케이스라고 잘못 밝히면, 이전 실행의 데이터만 보고 통과하는 캐시가 생길 수 있습니다. 이런 캐시는 배지를 누르면 "조작 없이 첫 화면만 확인합니다"라고 나옵니다. 절차와 기대 결과를 적어 두면 잘못 판단할 여지가 줄어듭니다.
 - 캐시의 통과 근거는 AI가 고릅니다. 기대 결과와 관계가 약한 문구를 골라도 걸러내지 못합니다. 특히 첫 화면 케이스에서 메뉴나 로고처럼 늘 떠 있는 문구를 고르면 정작 확인할 내용이 사라져도 통과합니다. 배지를 눌러 근거를 확인하세요.
