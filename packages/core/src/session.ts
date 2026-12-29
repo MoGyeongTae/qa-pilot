@@ -1,0 +1,278 @@
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Browser, BrowserContext, Locator, Page } from 'playwright';
+import { AbortedError, abortReason, sleep, withAbort } from './abort.js';
+import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
+import { ErrorCollector, isHardError } from './errorCollector.js';
+import { textVisible } from './locator.js';
+import { MASK, redactUrl, truncate } from './redact.js';
+import type { CachedAction, CaseRunResult, Diagnostic, ExecutionMode, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
+import { hostKey, isAllowedUrl } from './url.js';
+
+export interface SessionOptions {
+  testCase: Pick<QaCase, 'code' | 'title' | 'steps' | 'expected' | 'path'>;
+  baseUrl: string;
+  /** baseUrl의 호스트는 항상 포함된다. */
+  allowedHosts?: string[];
+  viewport?: ViewportKind;
+  headless?: boolean;
+  /** 여러 케이스를 돌릴 때 재사용할 브라우저. 없으면 직접 띄우고 닫는다. */
+  browser?: Browser;
+  storageStatePath?: string;
+  /** 스크린샷을 저장할 폴더. */
+  artifactsDir: string;
+  timeoutMs?: number;
+  slowApiMs?: number;
+  /** 등록 사이트의 미처리 예외·5xx가 있으면 통과라고 해도 실패로 처리한다. 기본 true. */
+  failOnHardErrors?: boolean;
+  /** 저장된 키처럼 기록과 캐시에 남으면 안 되는 값. */
+  secrets?: string[];
+  signal?: AbortSignal;
+  onStep?: (step: StepRecord) => void;
+}
+
+export type Outcome = Pick<CaseRunResult, 'status' | 'summary' | 'aiVerdict' | 'failedStep'>;
+/** AI 실행과 캐시 실행이 똑같이 수행하는 동작. 요소는 호출자가 찾아서 넘긴다. */
+export interface Operation { action: CachedAction; value?: string; url?: string; promptText?: string; submit?: boolean; timeoutMs?: number }
+
+export const ACTION_TIMEOUT = 8_000;
+export const START_TIMEOUT = 30_000;
+
+/** 브라우저 준비, 도메인 제한, 스텝 기록, 오류 수집, 최종 판정. AI 실행과 캐시 실행이 함께 쓴다. */
+export abstract class CaseSession<O extends SessionOptions> {
+  protected abstract readonly mode: ExecutionMode;
+  /** 확정 에러로 통과를 뒤집을 때 요약 앞에 붙일 말. */
+  protected abstract readonly passedBy: string;
+  protected readonly steps: StepRecord[] = [];
+  protected readonly usage = { inputTokens: 0, outputTokens: 0, llmCalls: 0 };
+  protected readonly allowed: string[];
+  protected readonly secrets = new Set<string>();
+  protected dialogs: string[] = [];
+  /** 마지막 스텝에서 등록 도메인 밖으로 나가려 했는지. */
+  protected leftSite = false;
+  protected context!: BrowserContext;
+  protected page!: Page;
+  private readonly startedAt = Date.now();
+  private readonly controller = new AbortController();
+  private readonly collector: ErrorCollector;
+  private popups: Page[] = [];
+  private blockedUrls: string[] = [];
+  private dialogPolicy: { accept: boolean; text?: string } = { accept: false };
+
+  constructor(protected o: O) {
+    this.allowed = [...new Set([hostKey(o.baseUrl), ...(o.allowedHosts ?? [])])];
+    this.collector = new ErrorCollector({ allowedHosts: this.allowed, ...(o.slowApiMs ? { slowApiMs: o.slowApiMs } : {}) });
+    for (const s of o.secrets ?? []) if (s) this.secrets.add(s);
+  }
+
+  protected abstract drive(): Promise<Outcome>;
+  /** 최종 판정이 정해진 뒤 결과에 덧붙일 내용. */
+  protected finish(result: CaseRunResult): CaseRunResult { return result; }
+
+  protected get signal() {
+    return this.controller.signal;
+  }
+
+  async run(): Promise<CaseRunResult> {
+    const { o } = this;
+    const onCancel = () => this.controller.abort(new AbortedError('cancelled'));
+    if (o.signal?.aborted) onCancel();
+    o.signal?.addEventListener('abort', onCancel, { once: true });
+    const timer = setTimeout(() => this.controller.abort(new AbortedError('timeout')), o.timeoutMs ?? 180_000);
+    let browser = o.browser;
+    let outcome: Outcome;
+    try {
+      if (this.signal.aborted) throw abortReason(this.signal);
+      await mkdir(o.artifactsDir, { recursive: true });
+      if (!browser) {
+        const launching = launchBrowser({ headless: o.headless ?? true });
+        // 실행 도중 취소되면 늦게 뜬 브라우저도 닫는다.
+        launching.then(async (b) => { if (this.signal.aborted) await b.close(); }).catch(() => {});
+        browser = await withAbort(launching, this.signal);
+      }
+      await this.open(browser);
+      outcome = await this.drive();
+    } catch (e) {
+      const reason = this.signal.aborted ? abortReason(this.signal) : e;
+      if (reason instanceof AbortedError) outcome = { status: reason.reason, summary: reason.message };
+      else outcome = { status: 'error', summary: `실행 중 오류: ${firstLine(reason)}` };
+    } finally {
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onCancel);
+    }
+    const diagnostics = (await this.collector.drain()).map((d) => this.scrubAll(d));
+    await this.context?.close().catch(() => {});
+    if (!o.browser) await browser?.close().catch(() => {});
+
+    const hard = diagnostics.filter(isHardError);
+    if (outcome.status === 'passed' && hard.length && (o.failOnHardErrors ?? true)) outcome = this.overturn(outcome, hard);
+    const result = this.finish({ ...outcome, steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, executionMode: this.mode });
+    return { ...result, summary: this.scrub(result.summary) };
+  }
+
+  private overturn(outcome: Outcome, hard: Diagnostic[]): Outcome {
+    return { ...outcome, status: 'failed', summary: `${this.passedBy} 확정 에러 ${hard.length}건이 감지되어 실패로 처리했습니다. (${truncate(hard[0]!.message, 160)}) ${this.mode === 'ai' ? 'AI ' : ''}요약: ${outcome.summary}` };
+  }
+
+  private async open(browser: Browser): Promise<void> {
+    const { o } = this;
+    this.context = await withAbort(browser.newContext(contextOptions(o.viewport ?? 'pc', o.storageStatePath)), this.signal);
+    this.signal.addEventListener('abort', () => void this.context.close().catch(() => {}), { once: true });
+    this.context.setDefaultTimeout(ACTION_TIMEOUT);
+    await guardNavigation(this.context, this.allowed, (url) => this.blockedUrls.push(url));
+    this.collector.attach(this.context);
+    this.context.on('page', (p) => {
+      this.preparePage(p);
+      if (this.page) this.popups.push(p);
+    });
+    this.page = await withAbort(this.context.newPage(), this.signal);
+    this.popups = [];
+  }
+
+  private preparePage(page: Page): void {
+    page.on('dialog', (d) => {
+      const { accept, text } = this.dialogPolicy;
+      this.dialogs.push(`${d.type()} "${truncate(d.message(), 200)}" → ${accept ? '확인' : '취소'}`);
+      void (accept ? d.accept(text) : d.dismiss()).catch(() => {});
+    });
+    // 파일 선택 창이 사용자 화면에 뜨지 않게 한다. 파일 업로드는 지원하지 않는다.
+    page.on('filechooser', () => {});
+  }
+
+  /** 기록하면 안 되는 값을 가린다. 주소와 JSON 안에서 바뀐 표기도 함께 찾는다. */
+  protected scrub(text: string): string {
+    let out = text;
+    for (const s of this.secrets) for (const form of new Set([s, encodeURIComponent(s), JSON.stringify(s).slice(1, -1)])) out = out.split(form).join(MASK);
+    return out;
+  }
+  private scrubAll<T extends object>(value: T): T {
+    if (!this.secrets.size) return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' && !['kind', 'type', 'status', 'source', 'screenshot'].includes(k) ? this.scrub(v) : v])) as T;
+  }
+
+  protected async operate(op: Operation, target: Locator | null): Promise<void> {
+    const { page } = this;
+    const value = op.value ?? '';
+    switch (op.action) {
+      case 'goto':
+        await page.goto(op.url!, { waitUntil: 'domcontentloaded', timeout: op.timeoutMs ?? 20_000 });
+        break;
+      case 'click':
+        await target!.click();
+        break;
+      case 'fill':
+        await target!.fill(value);
+        if (op.submit) await target!.press('Enter');
+        break;
+      case 'select':
+        await target!.selectOption({ label: value }, { timeout: 2000 }).catch(() => target!.selectOption(value, { timeout: 2000 }));
+        break;
+      case 'press':
+        await (target ? target.press(value) : page.keyboard.press(value));
+        break;
+      case 'reload':
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
+        break;
+      case 'go_back':
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        break;
+      case 'scroll':
+        await page.evaluate((dir) => window.scrollBy(0, (dir === 'down' ? 0.8 : -0.8) * innerHeight), value);
+        break;
+      case 'wait':
+        await sleep(Math.min(5, Math.max(0.1, Number(value) || 1)) * 1000, this.signal);
+        break;
+      case 'set_dialog':
+        this.dialogPolicy = { accept: value === 'accept', ...(op.promptText !== undefined ? { text: op.promptText } : {}) };
+        break;
+      default:
+        throw new Error(`실행할 수 없는 동작입니다: ${op.action}`);
+    }
+  }
+
+  /** 조건이 참이 될 때까지 기다린다. 끝까지 거짓이면 message로 실패한다. */
+  protected async expect(check: () => Promise<boolean> | boolean, timeoutMs: number, message: () => string): Promise<void> {
+    for (const end = Date.now() + timeoutMs; ; await sleep(100, this.signal)) {
+      if (await check()) return;
+      if (Date.now() >= end) throw new Error(message());
+    }
+  }
+  protected expectText(text: string, visible: boolean, timeoutMs: number): Promise<void> {
+    return this.expect(async () => (await textVisible(this.page, text)) === visible, timeoutMs,
+      () => (visible ? `문구가 화면에 보이지 않습니다: "${truncate(text, 120)}"` : `사라져야 할 문구가 아직 보입니다: "${truncate(text, 120)}"`));
+  }
+
+  /** 동작 실행 → 화면 안정화 → 도메인 확인 → 스크린샷 → 스텝 기록. */
+  protected async record(source: StepRecord['source'], title: string, action: StepAction, fn: () => Promise<void>, shouldSettle = true): Promise<StepRecord> {
+    const index = this.steps.length + 1;
+    this.collector.stepIndex = index;
+    this.leftSite = false;
+    const at = Date.now();
+    let error: string | undefined;
+    try {
+      await withAbort(fn(), this.signal);
+    } catch (e) {
+      if (this.signal.aborted) throw abortReason(this.signal);
+      error = firstLine(e);
+    }
+    if (shouldSettle) {
+      // 클릭 직후에는 이동·새 창 이벤트가 아직 도착하지 않았을 수 있다. 바로 settle하면 이전 상태를 보고 통과해 버린다.
+      await sleep(150, this.signal);
+      await withAbort(settle(this.page, 2000), this.signal);
+      const outside = await withAbort(this.confine(), this.signal);
+      if (outside) {
+        this.leftSite = true;
+        error ??= outside;
+      }
+    }
+    const durationMs = Date.now() - at;
+    const file = `step-${String(index).padStart(2, '0')}.jpg`;
+    const shot = await withAbort(
+      this.page.screenshot({ path: join(this.o.artifactsDir, file), type: 'jpeg', quality: 70, timeout: 5000 }).then(() => true, () => false),
+      this.signal,
+    );
+    const step: StepRecord = {
+      index, title: this.scrub(title), action: this.scrubAll(action), source, status: error ? 'error' : 'ok',
+      ...(error ? { error: this.scrub(error) } : {}),
+      url: this.scrub(redactUrl(this.page.url())), durationMs,
+      ...(shot ? { screenshot: file } : {}),
+    };
+    this.steps.push(step);
+    this.o.onStep?.(step);
+    return step;
+  }
+
+  /** 새 창을 따라가고, 등록 도메인 밖으로 나갔으면 되돌린다. 밖의 화면은 AI에게 보여주지 않는다. */
+  private async confine(): Promise<string | undefined> {
+    let message: string | undefined;
+    for (const popup of this.popups.splice(0)) {
+      if (popup.isClosed()) continue;
+      await settle(popup, 2000);
+      if (isAllowedUrl(popup.url(), this.allowed)) this.page = popup;
+      else {
+        await popup.close().catch(() => {});
+        message = '등록된 사이트 밖의 새 창이 열려 닫았습니다.';
+      }
+    }
+    if (this.page.isClosed()) {
+      const alive = this.context.pages().filter((p) => !p.isClosed());
+      this.page = alive[alive.length - 1] ?? (await this.context.newPage());
+      this.popups = [];
+    }
+    const url = this.page.url();
+    if (!isAllowedUrl(url, this.allowed) && url !== 'about:blank') {
+      await this.page.goto(this.o.baseUrl, { waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
+      message = '등록된 사이트 밖으로 이동되어 시작 주소로 되돌렸습니다.';
+    }
+    if (this.blockedUrls.length) {
+      const hosts = [...new Set(this.blockedUrls.splice(0).map((u) => { try { return new URL(u).host || u.split(':')[0]; } catch { return '알 수 없음'; } }))];
+      message ??= `등록된 사이트 밖(${hosts.join(', ')})으로의 이동을 차단했습니다.`;
+    }
+    return message;
+  }
+}
+
+export function firstLine(e: unknown): string {
+  // eslint-disable-next-line no-control-regex
+  return truncate((e instanceof Error ? e.message : String(e)).replace(/\u001b\[[\d;]*m/g, '').split('\n')[0]!, 400);
+}

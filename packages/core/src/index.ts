@@ -4,6 +4,8 @@ export * from './spec.js';
 export * from './crawler.js';
 export * from './draft.js';
 export * from './runner.js';
+export { CACHE_VERSION, fromRelativePath, isAssertion, matchesUrl, parseCaseCache, specHash, toRelativePath, usableCache } from './cache.js';
+export { describeLocator } from './locator.js';
 export * from './errorCollector.js';
 export * from './llm/index.js';
 export { AbortedError } from './abort.js';

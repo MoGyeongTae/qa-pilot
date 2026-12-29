@@ -1,0 +1,139 @@
+import type { Locator, Page } from 'playwright';
+import { CACHE_VERSION, isAssertion, matchesUrl, specHash, toRelativePath } from './cache.js';
+import { captureLocator } from './locator.js';
+import { redactText } from './redact.js';
+import type { CachedAction, CachedLocator, CachedStep, CaseCache, QaCase } from './types.js';
+
+/** 화면 상태를 바꾸지 않는 동작. 이것만 했다면 아직 첫 화면이다. */
+const PASSIVE = new Set<CachedAction>(['wait', 'scroll', 'set_dialog']);
+const MAX_VALUE = 5000;
+
+const compact = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+const squeeze = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+interface Screen { url: string; text: string; lines: string[]; aria: string; attrs: string[] }
+
+/** 화면을 읽지 못하면 null. 이때는 늘 참인 검증을 가려낼 수 없다. */
+async function readScreen(page: Page): Promise<Screen | null> {
+  try {
+    const frames = await Promise.all(page.frames().map((f) => f.evaluate(() => ({
+      text: document.body?.innerText ?? '',
+      attrs: [...document.querySelectorAll('[placeholder],[data-testid],[aria-label]')].flatMap((e) => ['placeholder', 'data-testid', 'aria-label'].map((a) => e.getAttribute(a)?.trim() ?? '')).filter(Boolean),
+    })).catch((e: unknown) => { if (f === page.mainFrame()) throw e; return { text: '', attrs: [] }; })));
+    const text = frames.map((f) => f.text).join('\n');
+    return {
+      url: page.url(), text: compact(text), lines: text.split(/[\n\t]/).map(squeeze).filter(Boolean), attrs: frames.flatMap((f) => f.attrs),
+      aria: (await page.ariaSnapshot({ mode: 'ai', timeout: 5000 })).replaceAll("''", "'"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** AI 실행 중 성공한 조작과 코드로 확인한 검증을 모아 캐시를 만든다. */
+export class StepCompiler {
+  private readonly steps: CachedStep[] = [];
+  private reason: string | null = null;
+  private acted = false;
+  private meaningful = 0;
+  private readonly first: Screen[] = [];
+  /** 스텝을 pos개 실행한 뒤의 화면 문구. */
+  private readonly seen: { pos: number; lines: string[] }[] = [];
+
+  constructor(private baseUrl: string, private testCase: Pick<QaCase, 'title' | 'steps' | 'expected' | 'path'>, private secrets: ReadonlySet<string>) {}
+
+  get active(): boolean {
+    return this.reason === null;
+  }
+  /** 이 실행은 캐시하지 않는다. 첫 이유만 남긴다. */
+  refuse(reason: string): void {
+    this.reason ??= reason;
+  }
+
+  /** 시작 페이지 진입. */
+  async start(url: string, page: Page): Promise<void> {
+    this.addPath('goto', '시작 페이지 진입', url);
+    await this.readFirst(page);
+    await this.look(page);
+  }
+
+  /** 조작 직전에 부른다. 조작 뒤에는 요소가 사라질 수 있다. */
+  async before(action: CachedAction, page: Page, target: Locator | null, marker = ''): Promise<CachedLocator | null> {
+    if (!this.active) return null;
+    if (!PASSIVE.has(action) && !isAssertion(action) && !this.acted) {
+      await this.readFirst(page); // 늦게 그려진 첫 화면까지 포함한다
+      this.acted = true;
+    }
+    if (!target) return null;
+    const locator = await captureLocator(page, target, marker).catch(() => null);
+    if (!locator && !isAssertion(action) && action !== 'press') this.refuse('조작한 요소를 다시 찾을 수 있는 방법이 없습니다.');
+    return locator;
+  }
+
+  add(step: CachedStep): void {
+    if (this.active) this.steps.push(step);
+  }
+  addPath(action: 'goto' | 'assert_url', intent: string, url: string): void {
+    const path = toRelativePath(url, this.baseUrl);
+    if (!path) return this.refuse('등록된 주소와 다른 도메인으로 이동한 실행은 캐시하지 않습니다.');
+    this.add({ action, intent, ...path });
+  }
+
+  /** 스텝이 끝난 화면을 기억한다. 사라짐을 검증할 때 전에 보였다는 근거가 된다. */
+  async look(page: Page): Promise<void> {
+    if (!this.active) return;
+    const screen = await readScreen(page);
+    if (screen) this.seen.push({ pos: this.steps.length, lines: screen.lines });
+  }
+
+  private async readFirst(page: Page): Promise<void> {
+    const screen = await readScreen(page);
+    if (screen) this.first.push(screen);
+    else this.refuse('첫 화면을 읽지 못해 검증이 의미 있는지 확인할 수 없습니다.');
+  }
+
+  // 아래 세 가지는 호출자가 현재 페이지에서 참인 것을 확인한 뒤에만 부른다.
+  assertVisibleText(intent: string, text: string): void {
+    if (this.acted && !this.first.some((s) => s.text.includes(compact(text)))) this.meaningful++;
+    this.add({ action: 'assert_text_visible', intent, value: text });
+  }
+  /** 전에 보인 적이 없는 문구면 false. 없던 것이 없다는 검증은 의미가 없다. */
+  assertHiddenText(intent: string, text: string): boolean {
+    const at = this.seen.findLast((s) => s.lines.some((l) => l.includes(squeeze(text))));
+    if (!at) return false;
+    // 재실행에서도 먼저 보였다가 사라지는지 확인한다.
+    this.steps.splice(at.pos, 0, { action: 'assert_text_visible', intent: `사라지기 전 '${text}' 문구 확인`, value: text });
+    for (const s of this.seen) if (s.pos > at.pos) s.pos++;
+    this.add({ action: 'assert_text_hidden', intent, value: text });
+    if (this.acted) this.meaningful++;
+    return true;
+  }
+  assertUrl(intent: string, url: string): void {
+    if (this.acted && !this.first.some((s) => matchesUrl(s.url, url))) this.meaningful++;
+    this.addPath('assert_url', intent, url);
+  }
+  assertVisible(intent: string, l: CachedLocator): void {
+    const known = this.first.some((s) => {
+      if (l.by === 'role') return s.aria.includes(l.name ? `${l.value} ${JSON.stringify(l.name)}` : `- ${l.value}`);
+      return l.by === 'css' || s.attrs.includes(l.value) || s.text.includes(compact(l.value));
+    });
+    if (this.acted && !known) this.meaningful++;
+    this.add({ action: 'assert_visible', intent, locator: l });
+  }
+
+  build(): { cache: CaseCache } | { reason: string } {
+    if (this.reason === null) {
+      const strings = this.steps.flatMap((s) => [s.intent, s.value, s.promptText, s.relativePath, s.locator?.value, s.locator?.name, s.locator?.hasText, s.locator?.within?.hasText].filter((x) => x !== undefined));
+      if (strings.some((s) => redactText(s) !== s || [...this.secrets].some((x) => s.includes(x) || s.includes(encodeURIComponent(x))))) this.refuse('비밀번호나 키처럼 저장하면 안 되는 값이 스텝에 들어 있습니다.');
+      else if (this.steps.some((s) => s.relativePath && hasSecretQuery(s.relativePath))) this.refuse('주소에 토큰처럼 보이는 값이 있습니다.');
+      else if (strings.some((s) => s.length > MAX_VALUE)) this.refuse('입력값이 너무 깁니다.');
+      else if (!this.steps.some((s) => isAssertion(s.action))) this.refuse('코드로 확인한 검증이 없습니다.');
+      else if (!this.meaningful) this.refuse('첫 화면부터 이미 참인 검증뿐입니다.');
+    }
+    return this.reason === null ? { cache: { version: CACHE_VERSION, specHash: specHash(this.testCase), steps: this.steps } } : { reason: this.reason };
+  }
+}
+
+function hasSecretQuery(path: string): boolean {
+  return /[?#&]([^=&#]*(passw|pwd|secret|token|authorization|api[-_]?key|credential|session|otp)[^=&#]*|code|sig|signature|state)=[^&#]/i.test(path);
+}

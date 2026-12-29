@@ -36,14 +36,19 @@ export type StepActionType =
   | 'go_back'
   | 'set_dialog_policy'
   | 'screenshot'
+  | 'reload'
+  | 'assert_text_visible'
+  | 'assert_text_hidden'
+  | 'assert_visible'
+  | 'assert_url'
   | 'finish';
 
-/** 재현과 (v0.2) 캐싱에 쓰는 구조화된 동작. */
+/** 리포트에 남기는 구조화된 동작. */
 export interface StepAction {
   type: StepActionType;
   /** URL, 입력값, 키 등. 비밀번호 필드의 값은 마스킹된다. */
   value?: string;
-  /** Playwright 코드 형태의 안정적인 로케이터. v0.2 스텝 캐시/Self-Healing이 사용할 자리. */
+  /** 사람이 읽는 Playwright 코드 형태의 로케이터. 재실행에는 CachedStep.locator를 쓴다. */
   locator?: string;
   /** AI가 본 대상 이름 (사람이 읽는 용도). */
   target?: string;
@@ -59,9 +64,56 @@ export interface StepRecord {
   durationMs: number;
   /** 산출물 폴더 기준 파일명. */
   screenshot?: string;
-  /** 스텝을 만든 주체. v0.2에서 'cache' | 'healed'가 추가될 자리. */
-  source: 'system' | 'ai';
+  /** 스텝을 만든 주체. */
+  source: 'system' | 'ai' | 'cache';
 }
+
+// ── 스텝 캐시 ──
+export type CachedAction =
+  | 'goto' | 'click' | 'fill' | 'select' | 'press' | 'reload' | 'go_back' | 'scroll' | 'wait' | 'set_dialog'
+  | 'assert_text_visible' | 'assert_text_hidden' | 'assert_visible' | 'assert_url';
+
+/** 보이는 요소 중에서 찾는다. 저장할 때 실제로 조작한 요소 하나를 가리키는지 확인한 값이다. */
+export interface CachedLocator {
+  by: 'role' | 'label' | 'placeholder' | 'text' | 'testId' | 'css';
+  /** role이면 역할 이름, 나머지는 찾을 문자열. */
+  value: string;
+  /** role의 접근성 이름 (정확히 일치). */
+  name?: string;
+  /** css일 때 요소가 바뀌었는지 알아보는 문구. */
+  hasText?: string;
+  /** 같은 요소가 여럿일 때 구분하는 바깥 영역. */
+  within?: { selector: string; hasText?: string };
+  /** 영역으로도 구분되지 않을 때의 순번. 재실행 때 전체 개수가 count와 다르면 모호한 것으로 보고 실패시킨다. */
+  nth?: number;
+  count?: number;
+  /** 바깥에서 안쪽 순서의 iframe 선택자. */
+  frame?: string[];
+}
+
+export interface CachedStep {
+  action: CachedAction;
+  /** 짧은 의도 설명. 화면 표시와 이후 복구에 쓴다. */
+  intent: string;
+  locator?: CachedLocator;
+  /** 입력값, 선택값, 키, 방향, 초, 대화상자 정책(accept/dismiss), 검증할 문구. */
+  value?: string;
+  /** goto와 assert_url. Base URL 아래의 경로(쿼리·해시 포함). */
+  relativePath?: string;
+  /** Base URL의 하위 경로 밖이면 host. 이때 relativePath는 호스트 루트 기준이다. */
+  relativeTo?: 'host';
+  /** set_dialog에서 prompt에 넣을 값. */
+  promptText?: string;
+}
+
+export interface CaseCache {
+  version: number;
+  specHash: string;
+  steps: CachedStep[];
+}
+
+export const EXECUTION_MODES = ['ai', 'cached'] as const;
+export type ExecutionMode = (typeof EXECUTION_MODES)[number];
 
 export type DiagnosticKind = 'console' | 'pageerror' | 'http' | 'network' | 'slow';
 export interface Diagnostic {
@@ -90,4 +142,11 @@ export interface CaseRunResult {
   diagnostics: Diagnostic[];
   durationMs: number;
   usage: { inputTokens: number; outputTokens: number; llmCalls: number };
+  executionMode: ExecutionMode;
+  /** 캐시 실행이 실패했을 때 멈춘 스텝 번호. */
+  failedStep?: number;
+  /** AI 실행이 통과했고 다시 쓸 수 있을 때만 있다. */
+  cache?: CaseCache;
+  /** AI 실행은 통과했지만 캐시를 만들지 않은 이유. */
+  cacheSkipReason?: string;
 }
