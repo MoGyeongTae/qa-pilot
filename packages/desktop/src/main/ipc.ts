@@ -98,6 +98,8 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     },
     setCasesEnabled: (a, win) => { const o = obj(a); store.setCasesEnabled(list(o.caseIds, 2000, id), bool(o.enabled)); changed(win); },
     deleteCase: (a, win) => { store.deleteCase(id(obj(a).caseId)); changed(win); },
+    getCache: (a) => store.previewCache(id(obj(a).caseId)),
+    clearCache: (a, win) => { store.clearCache(id(obj(a).caseId)); changed(win); },
     // 파일 경로는 renderer에서 받지 않고 OS 대화상자에서만 고른다.
     importSpec: async (a, win) => {
       const site = siteId(a);
@@ -115,7 +117,7 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       const o = obj(a);
       const viewports = [...new Set(list(o.viewports, 2, (v) => oneOf(v, VIEWPORTS)))];
       if (!viewports.length) bad('뷰포트');
-      return service.startRun(id(o.siteId), id(o.envId), list(o.caseIds, 2000, id), viewports, bool(o.headed));
+      return service.startRun(id(o.siteId), id(o.envId), list(o.caseIds, 2000, id), viewports, bool(o.headed), o.forceAi === undefined ? false : bool(o.forceAi));
     },
     startBatch: () => service.startBatch(),
     cancelRun: () => service.cancelRun(),

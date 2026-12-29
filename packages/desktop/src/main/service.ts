@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, resolveCli, runCase, serializeQaSpec,
-  type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
+  type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
 } from '@qa-pilot/core';
 import type { AppState, Events, ProviderKind, RunProgress, Settings, ViewportKind } from '../shared/api';
 import type { ThemeId } from '../shared/themes';
@@ -12,7 +12,10 @@ import { SecretStore } from './secrets';
 
 type Emit = <K extends keyof Events>(name: K, payload: Events[K]) => void;
 const API_LABEL: Record<ProviderKind, string> = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI 호환' };
-interface Job { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean }
+interface Job { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean; forceAi: boolean }
+/** 필요할 때 한 번만 만든다. 만들지 못하면 이유를 담는다. */
+type Ai = () => Promise<{ provider: LlmProvider } | { problem: string }>;
+const CACHE_ONLY = '캐시 (AI 호출 없음)';
 
 export class Service {
   readonly store: Store;
@@ -207,19 +210,19 @@ export class Service {
   }
 
   // ── 실행 ──
-  async startRun(siteId: number, envId: number, caseIds: number[], viewports: ViewportKind[], headed: boolean) {
+  async startRun(siteId: number, envId: number, caseIds: number[], viewports: ViewportKind[], headed: boolean, forceAi: boolean) {
     const env = this.store.getEnv(envId);
     if (env.site_id !== siteId) throw new Error('환경이 이 사이트에 속하지 않습니다.');
     const cases = this.store.casesForRun(siteId, caseIds);
     if (!cases.length) throw new Error('실행할 케이스를 선택해 주세요.');
-    return this.launch([{ env, cases, viewports, headed }]);
+    return this.launch([{ env, cases, viewports, headed, forceAi }]);
   }
   async startBatch() {
     const { defaultViewport } = this.store.getSettings();
     const jobs = this.store.listSites().flatMap((s): Job[] => {
       const env = this.store.defaultEnv(s.id);
       const cases = this.store.casesForRun(s.id, null);
-      return env && cases.length ? [{ env, cases, viewports: [defaultViewport], headed: false }] : [];
+      return env && cases.length ? [{ env, cases, viewports: [defaultViewport], headed: false, forceAi: false }] : [];
     });
     if (!jobs.length) throw new Error('실행할 체크리스트가 있는 사이트가 없습니다.');
     return this.launch(jobs);
@@ -228,21 +231,34 @@ export class Service {
   private async launch(jobs: Job[]): Promise<{ runId: number }> {
     this.assertIdle();
     const abort = (this.runAbort = new AbortController());
-    let provider: LlmProvider;
+    let made: ReturnType<Ai> | undefined;
+    const ai: Ai = () => (made ??= this.provider('run').then((provider) => ({ provider }), (e: Error) => ({ problem: e.message })));
     let firstId: number;
     try {
-      provider = await this.provider('run'); // 키가 없으면 실행 기록을 만들기 전에 알린다
-      firstId = this.store.createRun(jobs[0]!.env, jobs[0]!.headed, provider.model);
+      // 실행할 케이스가 모두 AI를 써야 하는데 연결할 수 없으면 실행 기록을 만들기 전에 알린다.
+      if (!jobs.some((j) => this.cachedCount(j))) {
+        const r = await ai();
+        if ('problem' in r) throw new Error(r.problem);
+      }
+      firstId = this.store.createRun(jobs[0]!.env, jobs[0]!.headed, await this.modelLabel(jobs[0]!, ai));
     } catch (e) {
       this.runAbort = null;
       throw e;
     }
-    this.runDone = this.execute(jobs, provider, firstId, abort.signal);
+    this.runDone = this.execute(jobs, ai, firstId, abort.signal);
     return { runId: firstId };
   }
+  private cache(job: Job, c: RunCaseRow, viewport: ViewportKind): CaseCache | null { return job.forceAi ? null : this.store.getCache(c, viewport); }
+  private cachedCount(job: Job): number { return job.cases.flatMap((c) => job.viewports.filter((v) => this.cache(job, c, v))).length; }
+  private async modelLabel(job: Job, ai: Ai): Promise<string> {
+    if (this.cachedCount(job) === job.cases.length * job.viewports.length) return CACHE_ONLY;
+    const r = await ai();
+    return 'provider' in r ? r.provider.model : CACHE_ONLY;
+  }
 
-  private async execute(jobs: Job[], provider: LlmProvider, firstId: number, signal: AbortSignal) {
+  private async execute(jobs: Job[], ai: Ai, firstId: number, signal: AbortSignal) {
     const s = this.store.getSettings();
+    const secrets = await this.secrets.values();
     const total = jobs.reduce((n, j) => n + j.cases.length * j.viewports.length, 0);
     let index = 0;
     let runId = firstId;
@@ -251,25 +267,30 @@ export class Service {
     try {
       for (const [i, job] of jobs.entries()) {
         if (signal.aborted) break;
-        if (i > 0) runId = this.store.createRun(job.env, job.headed, provider.model);
+        if (i > 0) runId = this.store.createRun(job.env, job.headed, await this.modelLabel(job, ai));
         const site = this.store.listSites().find((x) => x.id === job.env.site_id)!;
         const browser = await launchBrowser({ headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) });
         try {
           for (const testCase of job.cases) {
             for (const viewport of job.viewports) {
               if (signal.aborted) break;
-              const resultId = this.store.startResult(runId, testCase, viewport);
+              // 캐시가 있으면 AI 연결을 만들지도 않는다.
+              const cache = this.cache(job, testCase, viewport);
+              const executionMode = cache ? 'cached' : 'ai';
+              const resultId = this.store.startResult(runId, testCase, viewport, executionMode);
               const base: RunProgress = {
-                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed,
+                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode,
               };
               const report = (stepTitle: string) => this.emit('run', (this.progress = { ...base, stepTitle }));
               report(base.stepTitle);
-              const result = await runCase({
-                provider, testCase, browser, viewport, signal, baseUrl: job.env.base_url, env: job.env.kind, artifactsDir: this.resultDir(runId, resultId),
+              const link: { provider?: LlmProvider; problem?: string } = cache ? {} : await ai();
+              const result = link.problem !== undefined ? unavailable(link.problem) : await runCase({
+                ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, browser, viewport, signal, baseUrl: job.env.base_url, env: job.env.kind, artifactsDir: this.resultDir(runId, resultId),
                 storageStatePath: this.sessionFile(site.id, job.env.kind), maxSteps: s.maxSteps, timeoutMs: s.timeoutSec * 1000, slowApiMs: s.slowApiMs,
                 failOnHardErrors: s.failOnHardErrors, onStep: (step) => report(`${step.index}. ${step.title}`),
               });
-              this.store.finishResult(resultId, result);
+              const saved = !!result.cache && this.store.saveCache(testCase.id, viewport, result.cache);
+              this.store.finishResult(resultId, result, result.cache && !saved ? '실행하는 동안 케이스가 수정되어 저장하지 않았습니다.' : (result.cacheSkipReason ?? null));
               if (!['passed', 'cancelled'].includes(result.status)) firstFailure ??= resultId;
               this.emit('changed', {});
             }
@@ -336,4 +357,9 @@ export class Service {
     await Promise.race([Promise.allSettled([this.runDone, this.login?.session?.cancel(), disposeLocalCli()]), new Promise((r) => setTimeout(r, 5000))]);
     this.store.close();
   }
+}
+
+/** 캐시 없는 케이스를 AI 연결 없이 만났을 때의 결과. 같은 실행의 캐시 있는 케이스는 계속한다. */
+function unavailable(problem: string): CaseRunResult {
+  return { status: 'error', summary: `캐시가 없어 AI로 실행해야 하지만 연결할 수 없습니다: ${problem}`, steps: [], diagnostics: [], durationMs: 0, usage: { inputTokens: 0, outputTokens: 0, llmCalls: 0 }, executionMode: 'ai' };
 }

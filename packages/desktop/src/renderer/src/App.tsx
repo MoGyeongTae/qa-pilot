@@ -4,7 +4,7 @@ import { SettingsScreen } from './screens/Settings';
 import { Workspace } from './screens/Workspace';
 import { Zero } from './screens/Zero';
 import { api, useStore } from './store';
-import { ENV_LABEL, hostOf, Progress, SiteIcon } from './util';
+import { ENV_LABEL, hostOf, MODE, Progress, SiteIcon } from './util';
 
 export function App() {
   const s = useStore();
@@ -58,6 +58,7 @@ export function App() {
               <div className="flex items-center justify-between gap-3 text-xs font-semibold">
                 <span className="truncate">실행 중 ({s.run.index}/{s.run.total}): {s.run.siteName} · {s.run.caseCode} {s.run.caseTitle}</span>
                 <span className="flex items-center gap-2">
+                  <span className={`badge ${MODE[s.run.executionMode].cls}`}>{MODE[s.run.executionMode].label}</span>
                   <span className="badge b-info">{s.run.headed ? 'Headed' : 'Headless'} 실행 중</span>
                   <button className="btn btn-sm btn-danger" onClick={() => void s.attempt(() => api.cancelRun())}>■ 중지</button>
                 </span>

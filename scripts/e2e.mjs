@@ -159,6 +159,9 @@ try {
   await page.getByLabel('시작 경로').fill('/products');
   await page.getByRole('dialog').getByRole('button', { name: '저장' }).click();
   await page.getByRole('dialog').waitFor({ state: 'detached' });
+  // 앞선 실행이 추가한 항목을 지운다. 남아 있으면 캐시 재실행이 판별할 수 없어 '검증 불가'가 된다(e2e-cache에서 확인).
+  const expenses = new URL('/api/expenses', site.url);
+  for (const i of await (await fetch(expenses)).json()) if (i.title === '택시') await fetch(`${expenses}/${i.id}`, { method: 'DELETE' });
   await nav(/통합 대시보드/).click();
   await page.getByRole('button', { name: /전체 사이트 일괄 QA/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: '실행' }).click();

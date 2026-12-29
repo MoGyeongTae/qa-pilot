@@ -79,7 +79,7 @@ export function Dashboard() {
             <div className="text-xs font-bold text-err">주의 필요 · {f.siteName} ({f.caseCode})</div>
             <div className="mt-0.5 line-clamp-2 text-xs text-dim">{f.caseTitle} — {f.summary}</div>
           </div>
-          <button className="btn btn-sm" onClick={() => void openResult(f.resultId)}>실패 리포트 보기</button>
+          <button className="btn btn-sm" onClick={() => void openResult(f.resultId)}>{f.status === 'failed' ? '실패 리포트 보기' : '리포트 보기'}</button>
         </div>
       ))}
 
@@ -89,7 +89,7 @@ export function Dashboard() {
           <ul className="card mb-3 p-3 text-xs">
             {app.sites.filter((s) => s.caseCount > 0).map((s) => <li key={s.id} className="py-0.5">{s.name} <span className="text-dim">· 케이스 {s.caseCount}개 · {s.envs.map((e) => ENV_LABEL[e.kind]).join('/')}</span></li>)}
           </ul>
-          <p className="mb-3 text-[11px] text-warn">운영(Prod) 환경에서는 실제 데이터가 바뀔 수 있고, 케이스마다 AI 사용료가 발생합니다.</p>
+          <p className="mb-3 text-[11px] text-warn">운영(Prod) 환경에서는 실제 데이터가 바뀔 수 있고, 캐시가 없는 케이스마다 AI 사용료가 발생합니다.</p>
           <div className="flex justify-end gap-2">
             <button className="btn btn-sm" onClick={() => setConfirming(false)}>취소</button>
             <button className="btn btn-primary btn-sm" autoFocus onClick={() => { setConfirming(false); void attempt(() => api.startBatch()); }}>실행</button>

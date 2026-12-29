@@ -7,6 +7,7 @@ const over = (top, base) => { const [t, b] = [parse(top), parse(base)]; return `
 const lum = (c) => { const [r, g, b] = parse(c).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
+const CACHE = '캐시 표시';
 function pairs(c) {
   const out = [];
   const add = (group, name, fg, bg) => out.push({ group, name, ratio: ratio(fg, bg) });
@@ -21,6 +22,14 @@ function pairs(c) {
   // 리포트의 실행 기록에서 선택한 행은 info-bg로 칠해지고 그 위에 통과 수 배지가 놓인다.
   for (const s of ['ok', 'err']) add('상태 배지', `${s} / ${s}-bg (선택한 실행 기록 위)`, c[s], over(c[`${s}-bg`], over(c['info-bg'], c.bg)));
   for (const [s, b] of [['ok', 'surface'], ['ok', 'titlebar'], ['err', 'surface'], ['err', 'titlebar'], ['warn', 'surface'], ['info', 'surface'], ['info', 'bg']]) add('상태 글자', `${s} / ${b}`, c[s], c[b]);
+  // 캐시 배지, 캐시 미리보기 패널(surface), 실행 방식 배지. 새로 만든 표시라 모두 4.5:1을 넘어야 한다.
+  add(CACHE, '캐시 0토큰: info / info-bg (케이스 행)', c.info, over(c['info-bg'], c.bg));
+  add(CACHE, '캐시 없음: text / bg (케이스 행)', c.text, c.bg);
+  add(CACHE, '캐시 0토큰: info / info-bg (실행 배너)', c.info, over(c['info-bg'], c.surface));
+  add(CACHE, 'AI 실행: warn / warn-bg (리포트)', c.warn, over(c['warn-bg'], c.bg));
+  add(CACHE, 'AI 실행: warn / warn-bg (실행 배너)', c.warn, over(c['warn-bg'], c.surface));
+  add(CACHE, '캐시 패널: text / surface', c.text, c.surface);
+  add(CACHE, '실행 스텝 오류: err / bg', c.err, c.bg);
   // 예전에 opacity를 걸었던 곳. 지금은 토큰 색 그대로다.
   for (const s of ['err', 'warn']) add('투명도 제거', `${s} / ${s}-bg (로그 "Step N")`, c[s], over(c[`${s}-bg`], c.bg));
   add('투명도 제거', 'text / sidebar (사이트 없을 때 메뉴)', c.text, c.sidebar);
@@ -36,3 +45,4 @@ table[0].forEach((p, i) => {
   if (process.argv.includes('--all') || row.some((r) => r < 4.5)) console.log(`| ${p.group} | ${p.name} | ${row.map((r) => (r < 4.5 ? `**${floor(r)}**` : floor(r))).join(' | ')} |`);
 });
 console.log(`\n조합 ${table[0].length}개 × ${THEMES.length}종 중 4.5:1 미만 ${table.flat().filter((p) => p.ratio < 4.5).length}개 (굵게 표시). ${THEMES.map((t, i) => `${t.name} ${table[i].filter((p) => p.ratio < 4.5).length}`).join(', ')}`);
+if (table.flat().some((p) => p.group === CACHE && p.ratio < 4.5)) { console.error('캐시 표시에 4.5:1 미만인 조합이 있습니다.'); process.exitCode = 1; }
