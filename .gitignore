@@ -11,3 +11,4 @@ storageState*.json
 secrets.json
 *.tmp
 coverage/
+.artifacts/
