@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { shotUrl, type Diagnostic, type ResultDetail, type RunView } from '../../../shared/api';
+import { StepList } from '../StepList';
 import { api, useStore } from '../store';
-import { ago, ENV_LABEL, Header, seconds, STATUS, VIEWPORT_LABEL } from '../util';
+import { ago, ENV_LABEL, Header, MODE, seconds, STATUS, VIEWPORT_LABEL } from '../util';
 
 const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
 const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty;
@@ -21,13 +22,14 @@ function LogLine({ d }: { d: Diagnostic }) {
 
 function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
   const { openResult, openSite } = useStore();
-  const [tab, setTab] = useState<'network' | 'console' | 'replay'>('network');
+  const [tab, setTab] = useState<'network' | 'console' | 'steps' | 'replay'>('network');
   const [index, setIndex] = useState(() => Math.max(0, result.steps.length - 1));
   const step = result.steps[index];
   const network = result.diagnostics.filter(isNetwork);
   const consoles = result.diagnostics.filter((d) => !isNetwork(d));
   const errorsAt = (n: number) => result.diagnostics.filter((d) => d.stepIndex === n && !isSoft(d)).length;
   const st = STATUS[result.status];
+  const cached = result.executionMode === 'cached';
   const current = step ? result.diagnostics.find((d) => d.stepIndex === step.index && !isSoft(d)) : undefined;
   const replay = JSON.stringify(result.steps.map(({ action }) => ({ action: action.type, ...(action.locator ? { locator: action.locator } : {}), ...(action.value !== undefined ? { value: action.value } : {}) })), null, 2);
 
@@ -36,7 +38,9 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
       <Header title={`실행 리포트 · ${result.caseCode} ${st.label}`}
         sub={`${run.siteName} (${ENV_LABEL[run.envKind]} · ${VIEWPORT_LABEL[result.viewport]}) · ${ago(result.startedAt)} · 소요 ${seconds(result.durationMs)} · 콘솔 ${consoles.length}건 · 네트워크 ${network.length}건`}>
         <span className={`badge ${st.cls}`}>{st.label}</span>
-        <span className="badge b-warn" title={`${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`}>AI 탐색 실행 ({result.steps.length}스텝 · LLM {result.llmCalls}회)</span>
+        <span className={`badge ${MODE[result.executionMode].cls}`} title={cached ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`}>
+          {MODE[result.executionMode].label} ({result.steps.length}스텝{!cached && ` · LLM ${result.llmCalls}회`})
+        </span>
         <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
       </Header>
       {run.results.length > 1 && (
@@ -80,18 +84,20 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
             </div>
           )}
           {step?.error && step.error !== result.summary && <div className="text-[11px] text-err select-text">{step.error}</div>}
-          <div className="text-[11px] text-dim select-text"><strong>AI 요약:</strong> {result.summary}</div>
+          <div className="text-[11px] text-dim select-text"><strong>{cached ? '실행 요약' : 'AI 요약'}:</strong> {result.summary}</div>
+          {result.cacheNote && <div className="text-[11px] select-text"><strong>캐시 없음:</strong> {result.cacheNote}</div>}
         </div>
       </div>
 
       <div className="overflow-hidden rounded-lg border border-line">
         <div role="tablist" className="flex border-b border-line bg-titlebar">
-          {([['network', `Network 오류 (${network.length})`], ['console', `Console 에러 (${consoles.length})`], ['replay', '재현 스텝 (JSON)']] as const).map(([k, label]) => (
+          {([['network', `Network 오류 (${network.length})`], ['console', `Console 에러 (${consoles.length})`], ['steps', `실행 스텝 (${result.steps.length})`], ['replay', '재현 스텝 (JSON)']] as const).map(([k, label]) => (
             <button key={k} role="tab" aria-selected={tab === k} className={`border-b-2 px-3 py-[7px] text-[11px] font-semibold ${tab === k ? 'border-info bg-canvas' : 'border-transparent text-dim'}`} onClick={() => setTab(k)}>{label}</button>
           ))}
         </div>
         <div role="tabpanel" className="px-3 py-2.5 font-mono text-[11px] select-text">
           {tab === 'replay' ? <pre className="font-mono whitespace-pre-wrap">{replay}</pre>
+            : tab === 'steps' ? <StepList items={result.steps.map((s) => ({ title: s.title, action: s.action.type, target: s.action.locator ?? null, value: s.action.value ?? null, ...(s.error ? { error: s.error } : {}) }))} />
             : (tab === 'network' ? network : consoles).map((d, i) => <LogLine key={i} d={d} />)}
           {tab === 'network' && !network.length && <div className="rounded-[5px] bg-ok-soft px-2 py-[5px] text-ok">수집된 네트워크 오류가 없습니다.</div>}
           {tab === 'console' && !consoles.length && <div className="rounded-[5px] bg-ok-soft px-2 py-[5px] text-ok">수집된 콘솔 에러가 없습니다.</div>}

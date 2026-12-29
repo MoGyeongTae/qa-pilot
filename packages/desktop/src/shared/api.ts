@@ -1,7 +1,7 @@
-import type { CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
 import type { ThemeId } from './themes';
 
-export type { CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
+export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
 export type ResultStatus = CaseStatus | 'running';
 
 export interface EnvView {
@@ -27,6 +27,19 @@ export interface LatestResult {
   status: ResultStatus;
   startedAt: number;
 }
+export interface CacheView {
+  viewport: ViewportKind;
+  /** 지금 케이스 내용으로 바로 쓸 수 있는 캐시가 있는지 */
+  ready: boolean;
+  stepCount: number;
+  updatedAt: number | null;
+  /** 캐시가 없는 이유. ready인데 값이 있으면 최근 AI 실행이 새 캐시를 만들지 못해 이전 것을 쓰고 있다는 뜻이다. */
+  note: string | null;
+}
+export interface CachePreview {
+  viewport: ViewportKind;
+  steps: { step: CachedStep; target: string | null }[];
+}
 export interface CaseView {
   id: number;
   suiteId: number;
@@ -37,6 +50,7 @@ export interface CaseView {
   path: string;
   enabled: boolean;
   latest: LatestResult | null;
+  caches: CacheView[];
 }
 export interface SuiteView {
   id: number;
@@ -78,6 +92,7 @@ export interface ResultRow {
   viewport: ViewportKind;
   status: ResultStatus;
   durationMs: number;
+  executionMode: ExecutionMode;
 }
 export interface ResultDetail extends ResultRow {
   runId: number;
@@ -89,6 +104,8 @@ export interface ResultDetail extends ResultRow {
   outputTokens: number;
   llmCalls: number;
   startedAt: number;
+  /** AI 실행이 통과했지만 캐시하지 않은 이유 */
+  cacheNote: string | null;
 }
 export interface CliSettings {
   preset: CliPreset;
@@ -153,6 +170,7 @@ export interface RunProgress {
   viewport: ViewportKind;
   stepTitle: string;
   headed: boolean;
+  executionMode: ExecutionMode;
 }
 export interface CaseInput {
   title: string;
@@ -175,9 +193,12 @@ export interface Api {
   updateCase(a: { caseId: number } & CaseInput): Promise<void>;
   setCasesEnabled(a: { caseIds: number[]; enabled: boolean }): Promise<void>;
   deleteCase(a: { caseId: number }): Promise<void>;
+  /** 지금 쓸 수 있는 캐시의 스텝. */
+  getCache(a: { caseId: number }): Promise<CachePreview[]>;
+  clearCache(a: { caseId: number }): Promise<void>;
   importSpec(a: { siteId: number }): Promise<{ added: number; updated: number } | null>;
   exportSpec(a: { siteId: number }): Promise<string | null>;
-  startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean }): Promise<{ runId: number }>;
+  startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean; /** 캐시가 있어도 AI로 실행한다 */ forceAi?: boolean }): Promise<{ runId: number }>;
   startBatch(): Promise<{ runId: number }>;
   cancelRun(): Promise<void>;
   listRuns(): Promise<RunView[]>;
@@ -198,7 +219,7 @@ export interface Api {
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
-  'deleteCase', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
+  'deleteCase', 'getCache', 'clearCache', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
   'clearSession', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 

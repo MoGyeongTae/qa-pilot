@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { EnvKind, ResultStatus, SiteSummary, ViewportKind } from '../../shared/api';
+import type { EnvKind, ExecutionMode, ResultStatus, SiteSummary, ViewportKind } from '../../shared/api';
 
 export const ENV_LABEL: Record<EnvKind, string> = { local: 'Local', staging: 'Staging', prod: 'Prod' };
 export const VIEWPORT_LABEL: Record<ViewportKind, string> = { pc: 'PC (1440×900)', mobile: '모바일 (390×844)' };
@@ -8,6 +8,8 @@ export const STATUS: Record<ResultStatus, { label: string; cls: string }> = {
   blocked: { label: '검증 불가', cls: 'b-warn' }, error: { label: '실행 오류', cls: 'b-err' }, max_steps: { label: '스텝 초과', cls: 'b-warn' },
   timeout: { label: '시간 초과', cls: 'b-warn' }, cancelled: { label: '취소됨', cls: 'b-muted' },
 };
+/** 실행 방식 표시. AI가 쓴 비용이 있었는지를 뜻한다. */
+export const MODE: Record<ExecutionMode, { label: string; cls: string }> = { ai: { label: 'AI 실행', cls: 'b-warn' }, cached: { label: '캐시 0토큰', cls: 'b-info' } };
 export const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 export const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 

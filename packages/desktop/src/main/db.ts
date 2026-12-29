@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
-import { DEFAULT_MODELS, formatCode, hostKey, type CaseRunResult, type CrawlResult, type EnvKind, type QaSpec, type QaSuite, type ViewportKind } from '@qa-pilot/core';
-import type { CaseInput, FailureView, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
+import { DEFAULT_MODELS, describeLocator, formatCode, hostKey, parseCaseCache, specHash, usableCache, type CaseCache, type CaseRunResult, type CrawlResult, type EnvKind, type ExecutionMode, type QaSpec, type QaSuite, type ViewportKind } from '@qa-pilot/core';
+import type { CachePreview, CacheView, CaseInput, FailureView, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
 import { isThemeId, type ThemeId } from '../shared/themes';
 
 /** 스키마 변경은 배열 끝에 추가한다. 적용된 개수를 user_version으로 관리한다. */
@@ -50,8 +50,21 @@ const MIGRATIONS = [
   );
   CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `,
+  // v0.2 A-1: 스텝 캐시. 위의 cached_steps는 예약만 하고 한 번도 쓰지 않은 빈 테이블이라 새로 만든다.
+  `
+  DROP TABLE cached_steps;
+  CREATE TABLE cached_steps (
+    case_id INTEGER NOT NULL REFERENCES test_cases(id) ON DELETE CASCADE, viewport TEXT NOT NULL,
+    format_version INTEGER NOT NULL, spec_hash TEXT NOT NULL, steps_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+    PRIMARY KEY (case_id, viewport)
+  );
+  ALTER TABLE run_results ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'ai';
+  ALTER TABLE run_results ADD COLUMN spec_hash TEXT;
+  ALTER TABLE run_results ADD COLUMN cache_note TEXT;
+  `,
 ];
 
+const VIEWPORTS: ViewportKind[] = ['pc', 'mobile'];
 const NO_CLI = { gemini: '', agy: '', claude: '', codex: '', custom: '' };
 export const DEFAULT_SETTINGS: Settings = {
   connection: 'api',
@@ -170,6 +183,7 @@ export class Store {
         return {
           id: c.id, suiteId: s.id, code: c.code, title: c.title, steps: c.steps, expected: c.expected, path: c.path, enabled: !!c.enabled,
           latest: l ? { id: l.id, status: l.status, startedAt: l.started_at } : null,
+          caches: VIEWPORTS.map((v) => this.cacheView(c, v)),
         };
       }),
     }));
@@ -311,6 +325,47 @@ export class Store {
     })();
   }
 
+  // ── 스텝 캐시 ──
+  private cacheRow(caseId: number, viewport: ViewportKind) {
+    return this.one<{ format_version: number; spec_hash: string; steps_json: string; updated_at: number }>('SELECT * FROM cached_steps WHERE case_id = ? AND viewport = ?', caseId, viewport);
+  }
+  /** 손상되었거나, 모르는 버전이거나, 케이스 내용이 달라졌으면 null. */
+  getCache(c: RunCaseRow, viewport: ViewportKind): CaseCache | null {
+    const row = this.cacheRow(c.id, viewport);
+    return row ? usableCache(readCache(row), c) : null;
+  }
+  /** 실행을 시작한 뒤 케이스가 수정되거나 삭제되었으면 저장하지 않고 false를 돌려준다. */
+  saveCache(caseId: number, viewport: ViewportKind, cache: CaseCache): boolean {
+    return this.db.transaction(() => {
+      const now = this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId);
+      if (!now || specHash(now) !== cache.specHash) return false;
+      this.exec(`INSERT INTO cached_steps (case_id, viewport, format_version, spec_hash, steps_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(case_id, viewport) DO UPDATE SET format_version = excluded.format_version, spec_hash = excluded.spec_hash, steps_json = excluded.steps_json, updated_at = excluded.updated_at`,
+        caseId, viewport, cache.version, cache.specHash, JSON.stringify(cache.steps), Date.now());
+      return true;
+    })();
+  }
+  clearCache(caseId: number) { this.exec('DELETE FROM cached_steps WHERE case_id = ?', caseId); }
+  previewCache(caseId: number): CachePreview[] {
+    const c = this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId);
+    return c ? VIEWPORTS.flatMap((viewport) => {
+      const cache = this.getCache(c, viewport);
+      return cache ? [{ viewport, steps: cache.steps.map((step) => ({ step, target: step.locator ? describeLocator(step.locator) : null })) }] : [];
+    }) : [];
+  }
+  private cacheView(c: RunCaseRow, viewport: ViewportKind): CacheView {
+    const row = this.cacheRow(c.id, viewport);
+    const cache = row ? usableCache(readCache(row), c) : null;
+    // 지금 내용으로 통과한 최근 AI 실행이 캐시를 만들지 못했다면 그 이유를 보여 준다.
+    const last = this.one<{ cache_note: string | null }>(`SELECT cache_note FROM run_results WHERE case_id = ? AND viewport = ? AND execution_mode = 'ai' AND status = 'passed' AND spec_hash = ? ORDER BY id DESC LIMIT 1`, c.id, viewport, specHash(c));
+    const note = last?.cache_note ?? null;
+    if (cache) return { viewport, ready: true, stepCount: cache.steps.length, updatedAt: row!.updated_at, note };
+    return {
+      viewport, ready: false, stepCount: 0, updatedAt: null,
+      note: note ?? (!row ? '저장된 캐시가 없습니다. AI 실행이 통과하면 만듭니다.' : parseCaseCache(readCache(row)) ? '케이스 내용이 바뀌어 이전 캐시를 쓰지 않습니다.' : '저장된 캐시를 읽을 수 없습니다. AI로 다시 실행하면 새로 만듭니다.'),
+    };
+  }
+
   // ── 실행 ──
   casesForRun(siteId: number, ids: number[] | null): RunCaseRow[] {
     const rows = this.all<RunCaseRow & { enabled: number }>(`SELECT c.* FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ? ORDER BY t.sort, t.id, c.sort, c.id`, siteId);
@@ -322,13 +377,13 @@ export class Store {
       env.site_id, env.kind, env.base_url, headed ? 1 : 0, model, Date.now());
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.exec('UPDATE test_runs SET status = ?, finished_at = ? WHERE id = ?', status, Date.now(), runId); }
-  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind): number {
-    return this.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)`,
-      runId, c.id, c.code, c.title, viewport, Date.now());
+  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode): number {
+    return this.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+      runId, c.id, c.code, c.title, viewport, mode, specHash(c), Date.now());
   }
-  finishResult(id: number, r: CaseRunResult) {
-    this.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ? WHERE id = ?`,
-      r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, id);
+  finishResult(id: number, r: CaseRunResult, cacheNote: string | null = null) {
+    this.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ?, execution_mode = ?, cache_note = ? WHERE id = ?`,
+      r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, r.executionMode, cacheNote, id);
   }
 
   listRuns(limit = 30): RunView[] {
@@ -340,7 +395,7 @@ export class Store {
     return {
       id, siteId: r.site_id, siteName: r.site_name, envKind: r.env_kind, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
       startedAt: r.started_at, finishedAt: r.finished_at,
-      results: this.all<any>('SELECT id, case_code, case_title, viewport, status, duration_ms FROM run_results WHERE run_id = ? ORDER BY id', id).map(toRow),
+      results: this.all<any>('SELECT id, case_code, case_title, viewport, status, duration_ms, execution_mode FROM run_results WHERE run_id = ? ORDER BY id', id).map(toRow),
     };
   }
   getResult(id: number): ResultDetail {
@@ -348,7 +403,7 @@ export class Store {
     if (!r) throw new Error('결과를 찾을 수 없습니다.');
     return {
       ...toRow(r), runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: JSON.parse(r.steps_json), diagnostics: JSON.parse(r.diagnostics_json),
-      inputTokens: r.input_tokens, outputTokens: r.output_tokens, llmCalls: r.llm_calls, startedAt: r.started_at,
+      inputTokens: r.input_tokens, outputTokens: r.output_tokens, llmCalls: r.llm_calls, startedAt: r.started_at, cacheNote: r.cache_note,
     };
   }
   latestResultId(): number | null {
@@ -363,5 +418,14 @@ export class Store {
 }
 
 function toRow(r: any): ResultRow {
-  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms };
+  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode };
+}
+
+/** steps_json이 깨져 있으면 그대로 넘겨 검증에서 걸러지게 한다. */
+function readCache(row: { format_version: number; spec_hash: string; steps_json: string }): unknown {
+  try {
+    return { version: row.format_version, specHash: row.spec_hash, steps: JSON.parse(row.steps_json) };
+  } catch {
+    return null;
+  }
 }
