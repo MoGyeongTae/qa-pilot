@@ -58,8 +58,12 @@ const NEEDS: Record<CachedAction, ('locator' | 'value' | 'relativePath')[]> = {
   assert_text_visible: ['value'], assert_text_hidden: ['value'], assert_visible: ['locator'], assert_url: ['relativePath'],
 };
 /** 화면 상태를 바꾸지 않는 동작. 이것만 했다면 아직 첫 화면이다. */
-export const PASSIVE_ACTIONS: ReadonlySet<CachedAction> = new Set<CachedAction>(['wait', 'scroll', 'set_dialog']);
+const PASSIVE_ACTIONS: ReadonlySet<CachedAction> = new Set<CachedAction>(['wait', 'scroll', 'set_dialog']);
 export const isAssertion = (action: string): boolean => action.startsWith('assert_');
+/** 화면 상태를 바꾸는 동작인지. */
+export const isMutation = (action: CachedAction): boolean => !PASSIVE_ACTIONS.has(action) && !isAssertion(action);
+/** 시작 페이지를 연 뒤 화면을 바꾸는 조작이 없는 캐시. */
+export const isFirstScreenOnly = (steps: readonly Pick<CachedStep, 'action'>[]): boolean => !steps.slice(1).some((s) => isMutation(s.action));
 
 const str = (v: unknown): v is string => typeof v === 'string';
 const optStr = (v: unknown) => v === undefined || str(v);

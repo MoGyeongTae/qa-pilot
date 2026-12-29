@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
-import { DEFAULT_MODELS, describeLocator, formatCode, hostKey, parseCaseCache, specHash, usableCache, type CaseCache, type CaseRunResult, type CrawlResult, type EnvKind, type ExecutionMode, type QaSpec, type QaSuite, type ViewportKind } from '@qa-pilot/core';
+import { DEFAULT_MODELS, describeLocator, formatCode, hostKey, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type CaseRunResult, type CrawlResult, type EnvKind, type ExecutionMode, type QaSpec, type QaSuite, type ViewportKind } from '@qa-pilot/core';
 import type { CachePreview, CacheView, CaseInput, FailureView, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
 import { isThemeId, type ThemeId } from '../shared/themes';
 
@@ -350,7 +350,7 @@ export class Store {
     const c = this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId);
     return c ? VIEWPORTS.flatMap((viewport) => {
       const cache = this.getCache(c, viewport);
-      return cache ? [{ viewport, steps: cache.steps.map((step) => ({ step, target: step.locator ? describeLocator(step.locator) : null })) }] : [];
+      return cache ? [{ viewport, firstScreenOnly: isFirstScreenOnly(cache.steps), steps: cache.steps.map((step) => ({ step, target: step.locator ? describeLocator(step.locator) : null })) }] : [];
     }) : [];
   }
   private cacheView(c: RunCaseRow, viewport: ViewportKind): CacheView {

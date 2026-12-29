@@ -30,7 +30,7 @@ export const QA_TOOLS: ToolDef[] = [
     verdict: { type: 'string', enum: ['pass', 'fail', 'blocked'] },
     summary: { type: 'string', description: '판정 근거를 1~3문장 한국어로. 실제로 관찰한 내용만 쓴다.' },
     assertions: {
-      type: 'array', description: 'pass일 때 필수. 기대 결과를 증명하는 조건 1~3개. 현재 화면에서 코드로 확인하고, 다음 실행부터 AI 없이 같은 조건으로 검증한다.',
+      type: 'array', description: 'pass일 때 필수. 기대 결과를 직접 증명하는 조건 1~3개. 늘 떠 있는 메뉴나 로고는 쓰지 않는다. 현재 화면에서 코드로 확인하고, 다음 실행부터 AI 없이 같은 조건으로 검증한다.',
       items: {
         type: 'object', additionalProperties: false, required: ['type', 'value'],
         properties: {
@@ -39,6 +39,7 @@ export const QA_TOOLS: ToolDef[] = [
         },
       },
     },
+    first_screen_only: { type: 'boolean', description: '케이스가 시작 페이지를 열어 처음 보이는 것만 확인하라고 하면 true. 입력, 클릭, 이동, 추가, 삭제 같은 행동이나 그 결과를 말하는 케이스는 동작을 하지 않았어도 false' },
   }, ['verdict', 'summary']),
 ];
 

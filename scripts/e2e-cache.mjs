@@ -1,4 +1,4 @@
-// 스텝 캐시를 실제 Electron 앱으로 확인한다: v0.1 DB 이전 → 캐시 생성 → 0토큰 재실행 → 강제 AI → 문구 수정 무효화 → 요소 변경 실패 → PC·모바일 분리 → 잔존 데이터 검증 불가.
+// 스텝 캐시를 실제 Electron 앱으로 확인한다: v0.1 DB 이전 → 캐시 생성 → 0토큰 재실행 → 강제 AI → 문구 수정 무효화 → 요소 변경 실패 → PC·모바일 분리 → 잔존 데이터 검증 불가 → 첫 화면만 보는 케이스.
 // 모의 LLM과 이 파일의 작은 사이트만 쓰고, 임시 데이터 폴더를 지우고 끝난다.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -19,7 +19,7 @@ const dbFile = join(dataDir, 'qa-pilot.sqlite');
 const KEY = 'test-only-key-0123456789';
 
 // 링크 이름과 상세 제목을 바꿀 수 있는 상품 사이트. Local과 Prod 두 곳에 띄운다.
-const look = { link: '상품 1', heading: '상품 상세' };
+const look = { title: '상품', link: '상품 1', heading: '상품 상세' };
 // 데이터가 서버에 쌓이는 지출 화면. broken이면 추가를 눌러도 아무 일도 하지 않는다.
 const ledger = { items: [], broken: false };
 const LEDGER = `<!doctype html><html lang="ko"><title>가계부</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>가계부</h1>
@@ -37,7 +37,7 @@ const serve = async () => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     if (req.url === '/ledger') return res.end(LEDGER);
     const detail = req.url.startsWith('/product/');
-    res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : '상품'}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p><a href="/product/1">${look.link}</a></p><p><a href="/product/2">상품 2</a></p>`}</html>`);
+    res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : look.title}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p><a href="/product/1">${look.link}</a></p><p><a href="/product/2">상품 2</a></p>`}</html>`);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
@@ -265,7 +265,41 @@ try {
   await qa(() => window.qa.deleteCase({ caseId: 3 }));
   ok('강제 AI가 새 캐시를 못 만들면 기존 캐시를 유지하고 "캐시 미저장"으로 표시');
 
-  // 10. 실행 도중 수정
+  // 10. 조작 없이 첫 화면만 확인하는 케이스
+  await qa(async () => {
+    await window.qa.addCase({ siteId: 1, suiteId: 1, title: '메인 화면에 상품 제목이 보인다' });
+  });
+  const mainId = await qa(async () => (await window.qa.getSite({ siteId: 1 })).suites[0].cases.at(-1).id);
+  const mainRun = () => finished(() => qa((id) => window.qa.startRun({ siteId: 1, envId: 1, caseIds: [id], viewports: ['pc'], headed: false }), mainId));
+  const mainBadge = (state) => page.getByRole('button', { name: new RegExp(`^\\S+ ${state}$`) }).last();
+  await openSite();
+  await mainBadge('캐시 없음').waitFor();
+  const mainAi = await mainRun();
+  assert.deepEqual([mainAi.results[0].status, mainAi.results[0].executionMode, mainAi.llmCalls, mainAi.results[0].cacheNote], ['passed', 'ai', 1, null]);
+  const mainRow = row(mainId);
+  assert.deepEqual(JSON.parse(mainRow.steps_json).map((s) => s.action), ['goto', 'assert_visible']);
+  const mainCached = await mainRun();
+  assert.deepEqual([mainCached.results[0].status, mainCached.results[0].executionMode, mainCached.results[0].inputTokens, mainCached.llmCalls], ['passed', 'cached', 0, 0]);
+  await nav(/최근 실행 리포트/).click();
+  await page.getByText('캐시 0토큰 (2스텝)').waitFor();
+  await page.getByText(/조작 없이 첫 화면만 확인했습니다\./).waitFor();
+  assert.equal(await page.getByText('캐시 미저장:').count(), 0);
+  await openSite();
+  await mainBadge('캐시 0토큰').click();
+  await page.getByText('조작 없이 첫 화면만 확인합니다.').waitFor();
+  await page.getByText(/heading "상품"/).waitFor();
+  await page.getByText('실행이 끝났습니다.').waitFor({ state: 'detached' });
+  await shot('6f-cache-first-screen');
+  look.title = '점검 중';
+  const mainGone = await mainRun();
+  assert.deepEqual([mainGone.results[0].status, mainGone.results[0].executionMode, mainGone.llmCalls], ['failed', 'cached', 0]);
+  assert.match(mainGone.results[0].summary, /^2번 스텝.*heading "상품"/);
+  assert.deepEqual(row(mainId), mainRow);
+  look.title = '상품';
+  await qa((id) => window.qa.deleteCase({ caseId: id }), mainId);
+  ok('첫 화면 케이스: AI 1회로 캐시 생성 → LLM 0회 통과, 제목이 사라지면 2번 스텝 실패');
+
+  // 11. 실행 도중 수정
   await qa(() => window.qa.clearCache({ caseId: 1 }));
   const raced = await finished(async () => {
     await qa(async () => {
@@ -278,7 +312,7 @@ try {
   assert.equal(row(), undefined);
   ok('실행 도중 수정한 케이스에는 옛 내용의 캐시를 저장하지 않음');
 
-  // 11. 손상, 모르는 버전, 초기화, 삭제
+  // 12. 손상, 모르는 버전, 초기화, 삭제
   const again = await finished(() => qa(() => window.qa.startRun({ siteId: 1, envId: 1, caseIds: [1], viewports: ['pc'], headed: false })));
   assert.equal(again.results[0].status, 'passed');
   const ready = () => qa(async () => (await window.qa.getSite({ siteId: 1 })).suites[0].cases[0].caches[0].ready);
