@@ -57,6 +57,8 @@ const NEEDS: Record<CachedAction, ('locator' | 'value' | 'relativePath')[]> = {
   scroll: ['value'], wait: ['value'], set_dialog: ['value'],
   assert_text_visible: ['value'], assert_text_hidden: ['value'], assert_visible: ['locator'], assert_url: ['relativePath'],
 };
+/** 화면 상태를 바꾸지 않는 동작. 이것만 했다면 아직 첫 화면이다. */
+export const PASSIVE_ACTIONS: ReadonlySet<CachedAction> = new Set<CachedAction>(['wait', 'scroll', 'set_dialog']);
 export const isAssertion = (action: string): boolean => action.startsWith('assert_');
 
 const str = (v: unknown): v is string => typeof v === 'string';
@@ -79,7 +81,7 @@ function validStep(v: unknown): v is CachedStep {
   if (!str(s.action) || !Object.hasOwn(NEEDS, s.action) || !str(s.intent)) return false;
   if (s.locator !== undefined && !validLocator(s.locator)) return false;
   if (!optStr(s.value) || !optStr(s.promptText)) return false;
-  if (s.relativePath !== undefined && !(str(s.relativePath) && /^\/(?!\/)/.test(s.relativePath))) return false;
+  if (s.relativePath !== undefined && !(str(s.relativePath) && /^\/(?![/\\])/.test(s.relativePath))) return false;
   if (s.relativeTo !== undefined && s.relativeTo !== 'host') return false;
   return NEEDS[s.action as CachedAction].every((k) => s[k] !== undefined);
 }

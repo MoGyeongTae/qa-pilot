@@ -1,11 +1,9 @@
 import type { Locator, Page } from 'playwright';
-import { CACHE_VERSION, isAssertion, matchesUrl, specHash, toRelativePath } from './cache.js';
+import { CACHE_VERSION, isAssertion, matchesUrl, PASSIVE_ACTIONS, specHash, toRelativePath } from './cache.js';
 import { captureLocator } from './locator.js';
 import { redactText } from './redact.js';
 import type { CachedAction, CachedLocator, CachedStep, CaseCache, QaCase } from './types.js';
 
-/** 화면 상태를 바꾸지 않는 동작. 이것만 했다면 아직 첫 화면이다. */
-const PASSIVE = new Set<CachedAction>(['wait', 'scroll', 'set_dialog']);
 const MAX_VALUE = 5000;
 
 const compact = (s: string) => s.replace(/\s+/g, '').toLowerCase();
@@ -60,7 +58,7 @@ export class StepCompiler {
   /** 조작 직전에 부른다. 조작 뒤에는 요소가 사라질 수 있다. */
   async before(action: CachedAction, page: Page, target: Locator | null, marker = ''): Promise<CachedLocator | null> {
     if (!this.active) return null;
-    if (!PASSIVE.has(action) && !isAssertion(action) && !this.acted) {
+    if (!PASSIVE_ACTIONS.has(action) && !isAssertion(action) && !this.acted) {
       await this.readFirst(page); // 늦게 그려진 첫 화면까지 포함한다
       this.acted = true;
     }

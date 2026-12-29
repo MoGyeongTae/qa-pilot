@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { CaseRunResult } from '../src/index.js';
-import { at, banned, passWith, replay, text, web } from './cache-helpers.js';
+import { at, banned, listPage, passWith, replay, store, text, web } from './cache-helpers.js';
 import { FakeLlm, refOf } from './helpers.js';
 
 describe('캐시 실행의 실패와 오류 판정', () => {
@@ -57,5 +57,41 @@ describe('캐시 실행의 실패와 오류 판정', () => {
     expect((await replay(made, { signal: c.signal })).status).toBe('cancelled');
     expect(Date.now() - t).toBeLessThan(5000);
     expect(await replay(made, { timeoutMs: 3000 })).toMatchObject({ status: 'timeout', failedStep: 2 });
+  });
+});
+
+describe('이전 실행의 데이터가 남은 화면', () => {
+  const reason = '첫 조작 전부터 통과 근거가 이미 모두 충족되어 있어 기능 동작 여부를 판별할 수 없습니다. 이전 실행 데이터가 남아 있는지 확인해 주세요.';
+  const set = (items: string[], add: typeof store.add = 'ok', delay = 0) => { web.html = () => listPage; Object.assign(store, { items, add, delay }); };
+  const click = (name: string, ...a: Parameters<typeof passWith>) => new FakeLlm((s, t) => (t === 1 ? ['click', { ref: refOf(s, `button "${name}"`) }] : passWith(...a)));
+  const added = () => { set([]); return at(click('추가', text('커피 4,500원'))); };
+
+  it.each([['noop', 0], ['400', 0], ['noop', 300], ['noop', 2800]] as const)('추가가 고장(%s)났고 목록이 %dms 늦어도 통과시키지 않는다', async (broken, delay) => {
+    const made = await added();
+    set(['커피 4,500원'], broken, delay);
+    web.hits.length = 0;
+    const llm = banned();
+    const r = await at(llm, { cache: made.cache! });
+    expect(r).toMatchObject({ status: 'blocked', failedStep: 2, summary: reason, executionMode: 'cached', usage: { llmCalls: 0 } });
+    expect(web.hits).not.toContain('/api/add');
+    expect(r.steps.map((s) => s.status)).toEqual(['ok', 'error']);
+    expect(llm.calls).toBe(0);
+  });
+  it('일부만 이미 참이면 정상 진행하고, 기다리지 않는다', async () => {
+    set([]);
+    const made = await at(click('추가', { type: 'url', value: '/' }, text('커피 4,500원')));
+    expect(made.cache!.steps.map((s) => s.action)).toEqual(['goto', 'click', 'assert_url', 'assert_text_visible']);
+    set([]);
+    const r = await replay(made);
+    expect(r.status).toBe('passed');
+    expect(r.durationMs).toBeLessThan(2500);
+  });
+  it('삭제는 한 번 통과하고, 이미 지워진 화면에서는 통과하지 않는다', async () => {
+    set(['버스 1,500원']);
+    const made = await at(click('삭제', { type: 'text_hidden', value: '버스 1,500원' }));
+    expect(made.cache!.steps.map((s) => s.action)).toEqual(['goto', 'assert_text_visible', 'click', 'assert_text_hidden']);
+    set(['버스 1,500원']);
+    expect((await replay(made)).status).toBe('passed');
+    expect(await replay(made)).toMatchObject({ status: 'failed', failedStep: 2 });
   });
 });

@@ -45,6 +45,11 @@ export async function resolveLocator(page: Page, l: CachedLocator, timeoutMs: nu
   }
 }
 
+/** 기다리지 않고 지금 저장할 때와 같은 개수로 찾아지는지만 본다. */
+export async function locatorMatchesNow(page: Page, l: CachedLocator): Promise<boolean> {
+  return (await build(page, l).count().catch(() => -1)) === (l.count ?? 1);
+}
+
 /** 화면에 보이는 문구가 있는지 iframe까지 확인한다. */
 export async function textVisible(page: Page, text: string): Promise<boolean> {
   for (const frame of page.frames()) {
@@ -173,12 +178,38 @@ function collectFacts(node: Node): Facts {
 }
 
 /** 비밀번호·인증번호·카드번호처럼 저장하면 안 되는 입력란인지 본다. */
-export function isSensitiveField(target: Locator): Promise<boolean> {
-  return target.evaluate((el) => {
+export function isSensitiveField(target: Locator | ElementHandle<Element>): Promise<boolean> {
+  const inPage = (el: Node) => {
     const i = el as HTMLInputElement;
     const a = (n: string) => i.getAttribute(n) ?? '';
     if (a('type').toLowerCase() === 'password' || /password|one-time-code|cc-(number|csc|exp)/i.test(a('autocomplete'))) return true;
-    const words = [a('name'), a('id'), a('placeholder'), a('aria-label'), i.labels?.[0]?.innerText ?? ''].join(' ');
+    const root = i.getRootNode() as Document | ShadowRoot;
+    const named = a('aria-labelledby').split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id));
+    const words = [a('name'), a('id'), a('placeholder'), a('aria-label'), ...[...named, ...Array.from(i.labels ?? [])].map((l) => l?.textContent ?? '')].join(' ');
     return /passw|passcode|passwd|(^|[^a-z])(pwd?|otp|cv[cv])([^a-z]|$)|secret|token|api[-_ ]?key|card[-_ ]?(number|no\b)|비밀번호|패스워드|인증 ?번호|카드 ?번호/i.test(words);
-  });
+  };
+  return 'normalize' in target ? target.evaluate(inPage) : target.evaluate(inPage);
+}
+
+/** 키보드 입력을 받는 요소가 민감한 입력란인지 본다. iframe과 shadow DOM 안까지 따라가고, 알 수 없으면 그렇다고 본다. */
+export async function isFocusSensitive(page: Page): Promise<boolean> {
+  try {
+    for (let frame = page.mainFrame(); ; ) {
+      const found = await frame.evaluateHandle(() => {
+        let e = document.activeElement;
+        while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+        return e;
+      });
+      const focused = found.asElement();
+      if (!focused) return false;
+      const kind = await focused.evaluate((e) => (/^I?FRAME$/.test(e.tagName) ? 'frame' : e.tagName.includes('-') && !e.shadowRoot ? 'closed' : 'field'));
+      if (kind === 'closed') return true; // 안쪽을 볼 수 없는 사용자 정의 요소
+      if (kind === 'field') return await isSensitiveField(focused);
+      const inner = await focused.contentFrame();
+      if (!inner) return true;
+      frame = inner;
+    }
+  } catch {
+    return true;
+  }
 }

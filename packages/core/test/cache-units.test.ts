@@ -42,7 +42,7 @@ describe('형식 검증', () => {
     expect(parseCaseCache(JSON.stringify(good))).toEqual(good);
     const [first, last] = good.steps;
     for (const bad of ['', '{', 'null', [], { ...good, version: 2 }, { ...good, steps: [] }, { ...good, steps: [first] }, { ...good, steps: [last, first] },
-      { ...good, steps: [{ ...first, relativePath: '//evil.com' }, last] }, { ...good, steps: [first, { action: 'click', intent: 'i' }, last] },
+      { ...good, steps: [{ ...first, relativePath: '//evil.com' }, last] }, { ...good, steps: [{ ...first, relativePath: '/\\evil.com' }, last] }, { ...good, steps: [first, { action: 'click', intent: 'i' }, last] },
       { ...good, steps: [first, { action: 'click', intent: 'i', locator: { by: 'role', value: 'button', nth: 3, count: 2 } }, last] }, { ...good, steps: [first, { action: 'constructor', intent: 'i' }, last] }]) {
       expect(parseCaseCache(bad)).toBeNull();
     }

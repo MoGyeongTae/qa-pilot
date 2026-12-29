@@ -2,12 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright';
-import { withAbort } from './abort.js';
+import { sleep, withAbort } from './abort.js';
 import { isAssertion, matchesUrl, usableCache } from './cache.js';
 import { CachedRunner } from './cachedRunner.js';
 import { StepCompiler } from './compiler.js';
 import type { ChatMessage, ImageData, LlmProvider, ToolCall, ToolResult } from './llm/index.js';
-import { isSensitiveField } from './locator.js';
+import { isFocusSensitive, isSensitiveField } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
 import { ACTION_TIMEOUT, CaseSession, firstLine, START_TIMEOUT, type Operation, type Outcome, type SessionOptions } from './session.js';
 import { QA_TOOLS, validateToolCall } from './tools.js';
@@ -25,6 +25,8 @@ export interface RunCaseOptions extends SessionOptions {
   maxSteps?: number;
 }
 
+/** 민감한 입력란에서 눌러도 값을 드러내지 않는 키. 나머지는 `Shift+A`, `Digit1`처럼 글자일 수 있다. */
+const SAFE_KEY = /^(Tab|Escape|Arrow\w+|F\d+|Home|End|PageUp|PageDown)$/;
 const MAX_SNAPSHOT = 16_000;
 /** AI가 제시한 검증을 확인할 때 기다리는 시간. 이미 보고 말한 것이므로 길 필요가 없다. */
 const ASSERT_TIMEOUT = 2_000;
@@ -138,6 +140,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   private async verdict(args: Record<string, unknown>): Promise<Outcome> {
     const verdict = args.verdict as 'pass' | 'fail' | 'blocked';
     const summary = truncate(String(args.summary), 1000);
+    await this.collectPasswords(); // 마지막 관찰 뒤에 입력한 값
     if (verdict === 'pass') await this.checkAssertions(args.assertions);
     await this.record('ai', verdict === 'pass' ? '기대 결과 확인' : verdict === 'fail' ? '기대 결과와 다름' : '검증 불가', { type: 'finish', value: verdict }, async () => {
       if (verdict === 'fail') throw new Error(summary);
@@ -201,7 +204,8 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
         if ((await focused.count().catch(() => 0)) === 1 && !(await focused.evaluate((e) => e.tagName === 'IFRAME'))) target = focused;
       }
       const op = this.operation(type, cached, a, action);
-      if ((type === 'fill' || (type === 'press_key' && op.value!.length === 1)) && target && (await isSensitiveField(target))) {
+      const sensitive = type === 'fill' ? await isSensitiveField(target!) : type === 'press_key' && !SAFE_KEY.test(op.value!) && (await isFocusSensitive(page));
+      if (sensitive) {
         action.value = MASK;
         // 한 글자씩 누른 값은 다른 글자까지 가리게 되므로 가림 목록에 넣지 않는다.
         if (type === 'fill' && op.value) this.secrets.add(op.value);
@@ -288,16 +292,20 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     return () => { if (visible) compiler.assertVisibleText(intent, text); else compiler.assertHiddenText(intent, text); };
   }
 
+  /** 비밀번호 칸에 들어 있는 값을 가림 목록에 넣는다. iframe 안까지 본다. */
+  private async collectPasswords(): Promise<void> {
+    const read = Promise.all(this.page.frames().map((f) => f.locator('input[type=password]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])));
+    // 열리지 않는 iframe 때문에 실행이 멈추지 않게 한다.
+    const values = await withAbort(Promise.race([read, sleep(3000, this.signal).then(() => [] as string[][])]), this.signal);
+    for (const v of values.flat()) if (v) this.secrets.add(v);
+  }
+
   private async observe(): Promise<string> {
     let snapshot = await withAbort(
       this.page.ariaSnapshot({ mode: 'ai', timeout: ACTION_TIMEOUT }).catch((e: unknown) => `(스냅샷을 만들지 못했습니다: ${firstLine(e)})`),
       this.signal,
     );
-    const secrets = await withAbort(
-      this.page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input[type=password]')].map((i) => i.value).filter(Boolean)).catch(() => [] as string[]),
-      this.signal,
-    );
-    for (const s of secrets) this.secrets.add(s);
+    await this.collectPasswords();
     snapshot = this.scrub(snapshot);
     if (snapshot.length > MAX_SNAPSHOT) snapshot = `${snapshot.slice(0, MAX_SNAPSHOT)}\n… (이하 생략. 필요하면 scroll이나 screenshot으로 확인)`;
     const dialogs = this.dialogs.splice(0);

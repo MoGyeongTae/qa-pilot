@@ -116,7 +116,10 @@ export abstract class CaseSession<O extends SessionOptions> {
 
   private async open(browser: Browser): Promise<void> {
     const { o } = this;
-    this.context = await withAbort(browser.newContext(contextOptions(o.viewport ?? 'pc', o.storageStatePath)), this.signal);
+    const creating = browser.newContext(contextOptions(o.viewport ?? 'pc', o.storageStatePath));
+    // 만드는 도중 취소되면 늦게 생긴 컨텍스트도 닫는다. 브라우저를 함께 쓰면 다른 곳에서 닫히지 않는다.
+    creating.then((c) => { if (this.signal.aborted) return c.close(); }).catch(() => {});
+    this.context = await withAbort(creating, this.signal);
     this.signal.addEventListener('abort', () => void this.context.close().catch(() => {}), { once: true });
     this.context.setDefaultTimeout(ACTION_TIMEOUT);
     await guardNavigation(this.context, this.allowed, (url) => this.blockedUrls.push(url));
@@ -188,6 +191,16 @@ export abstract class CaseSession<O extends SessionOptions> {
       default:
         throw new Error(`실행할 수 없는 동작입니다: ${op.action}`);
     }
+  }
+
+  /** 응답을 기다리는 API가 있을 때만 끝나기를 기다린다. 기다렸으면 true. */
+  protected async waitForApi(timeoutMs: number): Promise<boolean> {
+    if (!this.collector.apiPending) return false;
+    const end = Date.now() + timeoutMs;
+    // 응답을 화면에 그리거나 이어서 다음 요청을 보낼 틈을 준다.
+    do await sleep(100, this.signal); while (this.collector.apiPending && Date.now() < end);
+    await sleep(100, this.signal);
+    return true;
   }
 
   /** 조건이 참이 될 때까지 기다린다. 끝까지 거짓이면 message로 실패한다. */
