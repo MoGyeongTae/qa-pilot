@@ -21,6 +21,7 @@ const finish = (verdict, summary, ...assertions) => [call('finish', { verdict, s
 const text = (value) => ({ type: 'text_visible', value });
 
 export function decide(caseText, snap, turn) {
+  if (caseText.includes('메인 화면')) return snap.includes('heading "상품"') ? [call('finish', { verdict: 'pass', summary: '메인 화면에 상품 제목이 보입니다.', assertions: [{ type: 'element_visible', value: ref(snap, 'heading "상품"') }], first_screen_only: true })] : finish('fail', '메인 화면에 상품 제목이 없습니다.');
   if (caseText.includes('무한')) return [call('scroll', { intent: '계속 스크롤', direction: 'down' })];
   if (caseText.includes('음수')) return turn === 1 ? add(snap, '테스트 지출', -5000) : finish('fail', '음수 금액을 저장했지만 유효성 안내가 표시되지 않았습니다. 화면은 저장 전과 같은 상태로 남아 있습니다.');
   if (caseText.includes('지출 항목')) return turn === 1 ? add(snap, '택시', 12000) : snap.includes('택시 · 12,000원') ? finish('pass', '택시 12,000원이 목록에 표시되고 월 합계가 갱신되었습니다.', text('택시 · 12,000원')) : finish('fail', '추가한 항목이 목록에 보이지 않습니다.');

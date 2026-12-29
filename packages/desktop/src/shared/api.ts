@@ -38,6 +38,8 @@ export interface CacheView {
 }
 export interface CachePreview {
   viewport: ViewportKind;
+  /** 조작 없이 첫 화면만 확인하는 캐시인지 */
+  firstScreenOnly: boolean;
   steps: { step: CachedStep; target: string | null }[];
 }
 export interface CaseView {
