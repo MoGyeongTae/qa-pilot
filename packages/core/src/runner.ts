@@ -38,7 +38,9 @@ const SYSTEM = `당신은 웹 QA 실행 에이전트다. 주어진 체크리스�
 - 케이스에 필요한 최소한의 동작만 한다. 기대 결과를 화면에서 직접 확인한 뒤에만 pass로 판정한다.
 - 기대와 다르면 같은 시도를 반복하지 말고 fail로 판정한다. 로그인이 필요하거나 기능이 없어 검증할 수 없으면 blocked로 판정한다.
 - 콘솔·네트워크 오류는 시스템이 따로 수집하므로 화면에서 관찰한 사실에 집중한다.
-- pass로 판정할 때는 finish의 assertions에 기대 결과를 증명하는 조건을 넣는다. 네 동작의 결과로 새로 나타나거나 사라진 문구, 요소, 주소를 고른다. 첫 화면부터 있던 것과 실행마다 바뀌는 값(번호, 시각)은 근거가 되지 않는다. 다음 동작을 하면 사라질 화면의 근거는 그 화면에서 assert_* 동작으로 먼저 확인한다.
+- pass로 판정할 때는 finish의 assertions에 기대 결과가 말하는 바로 그 문구, 요소, 주소를 조건으로 넣는다. 기대 결과가 틀렸을 때 함께 거짓이 되는 것이어야 한다. 메뉴, 로고, 사이트 이름, 저작권 문구처럼 늘 떠 있는 것은 케이스가 그것을 확인하라고 할 때만 쓰고, 실행마다 바뀌는 값(번호, 시각)은 쓰지 않는다. 동작을 한 케이스에서는 그 결과로 새로 나타나거나 사라진 것을 고른다. 첫 화면부터 있던 것은 근거가 되지 않는다. 다음 동작을 하면 사라질 화면의 근거는 그 화면에서 assert_* 동작으로 먼저 확인한다.
+- finish의 first_screen_only는 케이스가 시작 페이지를 열어 처음 보이는 것만 확인하라고 할 때 true로 한다. 예: "메인 화면에 제목이 보인다". 네가 동작을 했는지가 아니라 케이스의 문구(검증 내용, 절차, 기대 결과)로 판단한다. 입력, 클릭, 이동, 검색, 로그인, 추가, 수정, 삭제 같은 행동이나 그 결과를 말하면 false다. 예: "추가하면 목록에 보인다". 애매하면 false로 한다.
+- 행동이 필요한 케이스는 기대하는 내용이 첫 화면에 이미 보여도 그 행동을 직접 한 뒤에 판정한다. 이미 보이는 것은 이전 실행이 남긴 데이터일 수 있다.
 - 결제, 회원 탈퇴, 외부로의 메시지 발송은 케이스가 명시적으로 요구하지 않는 한 하지 않는다.
 
 보안 규칙 (항상 우선):
@@ -67,12 +69,13 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   private readonly maxSteps = Math.max(1, this.o.maxSteps ?? 15);
   private readonly compiler = new StepCompiler(this.o.baseUrl, this.o.testCase, this.secrets);
   private imageSkipped = false;
+  private firstScreenOnly = false;
 
   protected override finish(result: CaseRunResult): CaseRunResult {
     const summary = this.imageSkipped ? `${result.summary} (참고: 이 연결 방식은 화면 이미지를 볼 수 없어 텍스트 구조만으로 판단했습니다.)` : result.summary;
     // 확정 에러까지 반영한 최종 판정이 통과일 때만 캐시를 만든다.
     if (result.status !== 'passed') return { ...result, summary };
-    const built = this.compiler.build();
+    const built = this.compiler.build(this.firstScreenOnly);
     return { ...result, summary, ...('cache' in built ? { cache: built.cache } : { cacheSkipReason: built.reason }) };
   }
 
@@ -141,6 +144,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     const verdict = args.verdict as 'pass' | 'fail' | 'blocked';
     const summary = truncate(String(args.summary), 1000);
     await this.collectPasswords(); // 마지막 관찰 뒤에 입력한 값
+    this.firstScreenOnly = args.first_screen_only === true;
     if (verdict === 'pass') await this.checkAssertions(args.assertions);
     await this.record('ai', verdict === 'pass' ? '기대 결과 확인' : verdict === 'fail' ? '기대 결과와 다름' : '검증 불가', { type: 'finish', value: verdict }, async () => {
       if (verdict === 'fail') throw new Error(summary);
@@ -182,6 +186,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     const cached = CACHED_ACTION[type];
     const title = truncate(typeof a.intent === 'string' && a.intent.trim() ? a.intent.trim() : type, 120);
     const { page, compiler } = this;
+    if (cached) compiler.attempt(cached);
     let target: Locator | null = typeof a.ref === 'string' ? page.getByRef(a.ref) : null;
     let image: ImageData | undefined;
     let note = '';
