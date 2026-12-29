@@ -1,5 +1,5 @@
 // 테마 6종의 기본값·전환·저장·복원과 QA 브라우저 격리를 실제 Electron 앱으로 확인한다. 픽스처와 모의 LLM만 사용한다.
-// QA_PILOT_SHOT_DIR을 지정하면 6종 × 5개 화면과 모달·토스트를 그 폴더에 모두 캡처한다. 저장소에는 4종의 주요 화면만 남긴다.
+// QA_PILOT_SHOT_DIR을 지정하면 6종 × 5개 화면과 모달·토스트를 그 폴더에 모두 캡처한다. .artifacts/screenshots/themes에는 4종의 주요 화면만 남긴다.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -28,7 +28,7 @@ const colorsOf = (id) => { const v = PALETTE[id][1].split(' '); assert.equal(v.l
 
 const root = join(import.meta.dirname, '..');
 const desktop = join(root, 'packages/desktop');
-const repoShots = join(root, 'docs/screenshots/themes');
+const shots = join(root, '.artifacts/screenshots/themes');
 const tmp = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-theme-'));
 const allShots = process.env.QA_PILOT_SHOT_DIR || join(tmp, 'shots');
 const executablePath = createRequire(join(desktop, 'package.json'))('electron');
@@ -202,7 +202,7 @@ try {
     mkdirSync(dir, { recursive: true });
     const shot = async (name) => {
       await hiddenUserShot(page, join(dir, `${name}.png`));
-      if (keep[id]?.includes(name)) { mkdirSync(join(repoShots, id), { recursive: true }); copyFileSync(join(dir, `${name}.png`), join(repoShots, id, `${name}.png`)); }
+      if (keep[id]?.includes(name)) { mkdirSync(join(shots, id), { recursive: true }); copyFileSync(join(dir, `${name}.png`), join(shots, id, `${name}.png`)); }
     };
     const screens = {
       settings: async () => {}, dashboard: () => nav(/통합 대시보드/).click(), workspace: () => nav(/월간 가계부/).click(),

@@ -12,7 +12,7 @@ import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
 const desktop = join(root, 'packages/desktop');
-const shots = join(root, 'docs/screenshots');
+const shots = join(root, '.artifacts/screenshots');
 const tmp = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-cli-'));
 const dataDir = join(tmp, 'data');
 const tools = join(tmp, '모의 도구 폴더');
