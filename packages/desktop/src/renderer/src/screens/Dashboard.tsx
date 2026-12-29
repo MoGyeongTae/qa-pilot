@@ -79,7 +79,7 @@ export function Dashboard() {
             <div className="text-xs font-bold text-err">주의 필요 · {f.siteName} ({f.caseCode})</div>
             <div className="mt-0.5 line-clamp-2 text-xs text-dim">{f.caseTitle} — {f.summary}</div>
           </div>
-          <button className="btn btn-sm" onClick={() => void openResult(f.resultId)}>실패 리포트 보기</button>
+          <button className="btn btn-sm" onClick={() => void openResult(f.resultId)}>{f.status === 'failed' ? '실패 리포트 보기' : '리포트 보기'}</button>
         </div>
       ))}
 

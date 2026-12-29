@@ -52,7 +52,7 @@ const MIGRATIONS = [
   `,
   // v0.2 A-1: 스텝 캐시. 위의 cached_steps는 예약만 하고 한 번도 쓰지 않은 빈 테이블이라 새로 만든다.
   `
-  DROP TABLE cached_steps;
+  DROP TABLE IF EXISTS cached_steps;
   CREATE TABLE cached_steps (
     case_id INTEGER NOT NULL REFERENCES test_cases(id) ON DELETE CASCADE, viewport TEXT NOT NULL,
     format_version INTEGER NOT NULL, spec_hash TEXT NOT NULL, steps_json TEXT NOT NULL, updated_at INTEGER NOT NULL,

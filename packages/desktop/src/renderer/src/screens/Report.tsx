@@ -76,7 +76,7 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
             <div className="overflow-hidden rounded-[7px] border border-line bg-canvas">
               <div className="flex justify-between gap-3 border-b border-line bg-titlebar px-2.5 py-1.5 font-mono text-[11px] text-dim">
                 <span className="truncate">{step.url}</span>
-                <span className={`max-w-[50%] shrink-0 truncate font-semibold ${current || step.status === 'error' ? 'text-err' : 'text-ok'}`}>{current ? current.message : step.status === 'error' ? '실패' : '정상'}</span>
+                <span className={`max-w-[50%] shrink-0 truncate font-semibold ${current || step.status === 'error' ? 'text-err' : 'text-ok'}`}>{current ? current.message : step.status === 'error' ? (cached && result.status === 'blocked' ? st.label : '실패') : '정상'}</span>
               </div>
               {step.screenshot
                 ? <div className="max-h-[440px] overflow-auto"><img key={step.screenshot} src={shotUrl(result.runId, result.id, step.screenshot)} alt={`Step ${step.index} 화면`} className={result.viewport === 'mobile' ? 'mx-auto w-[300px]' : 'w-full'} /></div>
@@ -85,7 +85,7 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
           )}
           {step?.error && step.error !== result.summary && <div className="text-[11px] text-err select-text">{step.error}</div>}
           <div className="text-[11px] text-dim select-text"><strong>{cached ? '실행 요약' : 'AI 요약'}:</strong> {result.summary}</div>
-          {result.cacheNote && <div className="text-[11px] select-text"><strong>캐시 없음:</strong> {result.cacheNote}</div>}
+          {result.cacheNote && <div className="text-[11px] select-text"><strong>캐시 미저장:</strong> {result.cacheNote}</div>}
         </div>
       </div>
 

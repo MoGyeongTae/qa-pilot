@@ -34,7 +34,7 @@ export function CachePanel({ item, viewports, onForce }: { item: CaseView; viewp
         return (
           <div key={c.viewport} className="mb-1.5 last:mb-0">
             <div className="font-semibold">{VIEWPORT_LABEL[c.viewport]}{c.ready && <span className="font-normal"> · {c.stepCount}스텝 · {ago(c.updatedAt)} 저장</span>}</div>
-            {c.note && <p className="mt-0.5">{c.ready ? `최근 AI 실행은 새 캐시를 만들지 못해 이전 캐시를 씁니다: ${c.note}` : c.note}</p>}
+            {c.note && <p className="mt-0.5">{c.ready ? `캐시 미저장: ${c.note} 이전 캐시를 계속 씁니다.` : c.note}</p>}
             {c.ready && (json
               ? <pre className="max-h-[320px] overflow-auto font-mono text-[11px] whitespace-pre-wrap select-text">{JSON.stringify(steps.map((s) => s.step), null, 2)}</pre>
               : <StepList items={steps.map(({ step, target }) => ({ title: step.intent, action: step.action, target, value: step.value ?? step.relativePath ?? null }))} />)}
