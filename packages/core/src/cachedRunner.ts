@@ -1,5 +1,5 @@
 import { AbortedError, abortReason } from './abort.js';
-import { fromRelativePath, isAssertion, matchesUrl, PASSIVE_ACTIONS } from './cache.js';
+import { fromRelativePath, isAssertion, isMutation, matchesUrl } from './cache.js';
 import { describeLocator, locatorMatchesNow, resolveLocator, textVisible } from './locator.js';
 import { redactUrl, truncate } from './redact.js';
 import { ACTION_TIMEOUT, CaseSession, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
@@ -26,7 +26,7 @@ export class CachedRunner extends CaseSession<SessionOptions> {
   constructor(options: SessionOptions, private cache: CaseCache) {
     super(options);
     const { steps } = cache;
-    this.firstMutIdx = steps.findIndex((s, i) => i > 0 && !PASSIVE_ACTIONS.has(s.action) && !isAssertion(s.action));
+    this.firstMutIdx = steps.findIndex((s, i) => i > 0 && isMutation(s.action));
     this.postAssertions = this.firstMutIdx < 0 ? [] : steps.slice(this.firstMutIdx + 1).filter((s) => isAssertion(s.action));
   }
 
@@ -50,7 +50,7 @@ export class CachedRunner extends CaseSession<SessionOptions> {
       }
     }
     const checks = steps.filter((s) => isAssertion(s.action)).length;
-    return { status: 'passed', summary: `저장된 스텝 ${steps.length}개를 AI 호출 없이 실행했고, 검증 ${checks}개를 모두 확인했습니다.` };
+    return { status: 'passed', summary: `저장된 스텝 ${steps.length}개를 AI 호출 없이 실행했고, 검증 ${checks}개를 모두 확인했습니다.${this.firstMutIdx < 0 ? ' 조작 없이 첫 화면만 확인했습니다.' : ''}` };
   }
 
   private async play(step: CachedStep, index: number): Promise<string | undefined> {
