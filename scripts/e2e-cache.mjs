@@ -13,7 +13,7 @@ import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
 const desktop = join(root, 'packages/desktop');
-const shots = join(root, 'docs/screenshots');
+const shots = join(root, '.artifacts/screenshots');
 const dataDir = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-cache-'));
 const dbFile = join(dataDir, 'qa-pilot.sqlite');
 const KEY = 'test-only-key-0123456789';
