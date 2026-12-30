@@ -9,7 +9,7 @@ export { describeLocator } from './locatorText.js';
 export * from './errorCollector.js';
 export * from './compare.js';
 export * from './llm/index.js';
-export { AbortedError } from './abort.js';
+export { AbortedError, raceTimeout } from './abort.js';
 export { launchBrowser, openLoginSession, type LoginSession } from './browser.js';
 export { QA_TOOLS } from './tools.js';
 export { redactBody, redactText, redactUrl } from './redact.js';
