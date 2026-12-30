@@ -99,7 +99,7 @@ try {
   ok('API Key 없이 스캔 → 체크리스트 초안 3건');
 
   await page.getByRole('button', { name: /선택 실행 \(3\)/ }).click();
-  await page.getByRole('heading', { name: '실행 리포트 · TC-02 실패' }).waitFor({ timeout: 90_000 });
+  await page.getByRole('heading', { name: /^TC-02 ·/ }).waitFor({ timeout: 90_000 });
   await page.getByText(/\[500 Internal Server Error\] POST/).first().waitFor();
   const run = await page.evaluate(() => window.qa.getRun({ runId: 1 }));
   assert.deepEqual(run.results.map((r) => r.status), ['passed', 'failed', 'passed']);
