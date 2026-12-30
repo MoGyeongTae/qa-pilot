@@ -23,6 +23,7 @@ const server = createServer((req, res) => {
   web.hits.push(req.url!);
   const path = req.url!.replace(/^\/app(?=\/)/, '');
   if (path === '/boom') { res.writeHead(500); return res.end('x'); }
+  if (path === '/drop') return void req.socket.destroy();
   if (path === '/api/items') return void setTimeout(() => res.end(JSON.stringify(store.items)), store.delay);
   if (path === '/api/del') { store.items = []; return res.end(); }
   if (path === '/api/add') {
