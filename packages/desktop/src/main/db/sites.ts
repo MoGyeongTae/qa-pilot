@@ -2,24 +2,19 @@ import { formatCode, hostKey, specHash, type CrawlResult, type EnvKind, type QaS
 import type { CaseInput, Settings, SiteDetail, SuiteView } from '../../shared/api';
 import { isThemeId, type ThemeId } from '../../shared/themes';
 import type { CacheStore } from './cache';
-import type { DbClient } from './client';
+import { isRecord, parseJson, type DbClient } from './client';
 import { latestOf, type Dashboard } from './dashboard';
-import { DEFAULT_SETTINGS, ENV_ORDER, NO_CLI, VIEWPORTS, type CaseRow, type EnvRow, type RunCaseRow } from './schema';
+import { DEFAULT_SETTINGS, ENV_ORDER, VIEWPORTS, type CaseRow, type EnvRow, type RunCaseRow } from './schema';
 
 /** 설정, 사이트, 환경, 체크리스트 */
 export class SiteStore {
   constructor(private db: DbClient, private cache: CacheStore, private dashboard: Dashboard) {}
 
   // ── 설정 ──
+  /** 깨졌거나 형식이 다른 값은 기본값으로 읽는다. 저장된 값은 건드리지 않는다. */
   getSettings(): Settings {
     const row = this.db.one<{ value: string }>(`SELECT value FROM app_settings WHERE key = 'settings'`);
-    if (!row) return structuredClone(DEFAULT_SETTINGS);
-    const saved = JSON.parse(row.value) as Partial<Settings>;
-    const cli = { ...DEFAULT_SETTINGS.cli, ...saved.cli };
-    return {
-      ...DEFAULT_SETTINGS, ...saved, models: { ...DEFAULT_SETTINGS.models, ...saved.models },
-      cli: { ...cli, paths: { ...NO_CLI, ...cli.paths }, models: { ...NO_CLI, ...cli.models } },
-    };
+    return withDefaults(DEFAULT_SETTINGS, parseJson<unknown>(row?.value, null));
   }
   /** 고른 적이 없거나 알 수 없는 값이면 null */
   getTheme(): ThemeId | null {
@@ -65,12 +60,12 @@ export class SiteStore {
         };
       }),
     }));
-    const scan = row.scan_json ? (JSON.parse(row.scan_json) as Pick<CrawlResult, 'map' | 'stats'>) : null;
-    return { ...summary, lastEnvId: this.defaultEnv(id)?.id ?? null, scan: scan ? { at: row.scanned_at!, ...scan.stats } : null, suites };
+    const { stats } = readScan(row.scan_json);
+    return { ...summary, lastEnvId: this.defaultEnv(id)?.id ?? null, scan: stats ? { at: row.scanned_at!, ...stats } : null, suites };
   }
   getScanMap(siteId: number): CrawlResult['map'] | null {
     const row = this.db.one<{ scan_json: string | null }>('SELECT scan_json FROM sites WHERE id = ?', siteId);
-    return row?.scan_json ? (JSON.parse(row.scan_json) as Pick<CrawlResult, 'map'>).map : null;
+    return readScan(row?.scan_json).map;
   }
 
   createSite(name: string, envs: { kind: EnvKind; url: string }[], favicon: string | null = null): number {
@@ -206,4 +201,24 @@ export class SiteStore {
       return { added, updated };
     })();
   }
+}
+
+/** 기본값과 형식이 같은 값만 저장된 것을 쓴다. 기본값에 없는 항목은 그대로 둔다. */
+function withDefaults<T extends object>(base: T, saved: unknown): T {
+  const from = isRecord(saved) ? saved : {};
+  const known = Object.entries(base).map(([key, value]) => {
+    const s = from[key];
+    if (isRecord(value)) return [key, withDefaults(value, s)];
+    if (Array.isArray(value)) return [key, Array.isArray(s) && s.every((x) => typeof x === 'string') ? s : [...value]];
+    return [key, typeof s === typeof value ? s : value];
+  });
+  return { ...base, ...from, ...Object.fromEntries(known) } as T;
+}
+
+/** 스캔 기록. 읽을 수 없으면 스캔하지 않은 것으로 다룬다. */
+function readScan(json: string | null | undefined): { map: CrawlResult['map'] | null; stats: CrawlResult['stats'] | null } {
+  const scan = parseJson<unknown>(json, null);
+  const { map, stats } = isRecord(scan) ? scan : {};
+  const counted = isRecord(stats) && [stats.pages, stats.duplicatesSkipped, stats.mapChars].every(Number.isFinite) && Array.isArray(stats.failed);
+  return { map: isRecord(map) && Array.isArray(map.pages) ? (map as unknown as CrawlResult['map']) : null, stats: counted ? (stats as CrawlResult['stats']) : null };
 }
