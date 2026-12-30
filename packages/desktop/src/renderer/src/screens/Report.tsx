@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { shotUrl, type Diagnostic, type ResultDetail, type RunView } from '../../../shared/api';
+import { HealReview } from '../HealReview';
 import { StepList } from '../StepList';
 import { api, useStore } from '../store';
-import { ago, ENV_LABEL, Header, MODE, seconds, STATUS, VIEWPORT_LABEL } from '../util';
+import { ago, ENV_LABEL, Header, modeOf, seconds, STATUS, VIEWPORT_LABEL } from '../util';
 
 const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
 const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty;
@@ -23,13 +24,15 @@ function LogLine({ d }: { d: Diagnostic }) {
 function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
   const { openResult, openSite } = useStore();
   const [tab, setTab] = useState<'network' | 'console' | 'steps' | 'replay'>('network');
-  const [index, setIndex] = useState(() => Math.max(0, result.steps.length - 1));
+  const [index, setIndex] = useState(() => Math.max(0, result.healPending ? result.steps.findIndex((s) => s.index === result.heals[0]?.stepIndex) : result.steps.length - 1));
   const step = result.steps[index];
   const network = result.diagnostics.filter(isNetwork);
   const consoles = result.diagnostics.filter((d) => !isNetwork(d));
   const errorsAt = (n: number) => result.diagnostics.filter((d) => d.stepIndex === n && !isSoft(d)).length;
   const st = STATUS[result.status];
-  const cached = result.executionMode === 'cached';
+  const cached = result.executionMode !== 'ai';
+  const free = cached && result.llmCalls === 0;
+  const mode = modeOf(result.executionMode, !free);
   const current = step ? result.diagnostics.find((d) => d.stepIndex === step.index && !isSoft(d)) : undefined;
   const replay = JSON.stringify(result.steps.map(({ action }) => ({ action: action.type, ...(action.locator ? { locator: action.locator } : {}), ...(action.value !== undefined ? { value: action.value } : {}) })), null, 2);
 
@@ -38,8 +41,8 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
       <Header title={`실행 리포트 · ${result.caseCode} ${st.label}`}
         sub={`${run.siteName} (${ENV_LABEL[run.envKind]} · ${VIEWPORT_LABEL[result.viewport]}) · ${ago(result.startedAt)} · 소요 ${seconds(result.durationMs)} · 콘솔 ${consoles.length}건 · 네트워크 ${network.length}건`}>
         <span className={`badge ${st.cls}`}>{st.label}</span>
-        <span className={`badge ${MODE[result.executionMode].cls}`} title={cached ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`}>
-          {MODE[result.executionMode].label} ({result.steps.length}스텝{!cached && ` · LLM ${result.llmCalls}회`})
+        <span className={`badge ${mode.cls}`} title={free ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`}>
+          {mode.label} ({result.steps.length}스텝{!free && ` · LLM ${result.llmCalls}회`})
         </span>
         <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
       </Header>
@@ -54,6 +57,10 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
       )}
       <p className="mb-3 text-xs select-text"><b>검증 내용:</b> {result.caseTitle}</p>
 
+      {result.heals.length > 0 && (
+        <HealReview caseId={result.caseId} viewport={result.viewport} pending={result.healPending} onShow={(n) => setIndex(result.steps.findIndex((s) => s.index === n))}
+          heal={{ resultId: result.id, runId: result.runId, envKind: run.envKind, createdAt: result.startedAt, items: result.heals }} />
+      )}
       <div className="mb-3 grid grid-cols-[230px_minmax(0,1fr)] items-start gap-3">
         <ol className="overflow-hidden rounded-lg border border-line" aria-label="스텝 타임라인">
           {result.steps.length === 0 && <li className="p-3 text-xs text-dim">기록된 스텝이 없습니다.</li>}

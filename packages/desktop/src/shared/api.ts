@@ -1,4 +1,4 @@
-import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, HealRecord, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
 import type { ThemeId } from './themes';
 
 export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
@@ -27,6 +27,29 @@ export interface LatestResult {
   status: ResultStatus;
   startedAt: number;
 }
+/** 자가복구 기록. 로케이터는 사람이 읽는 문구로만 넘긴다. */
+export interface HealView extends Omit<HealRecord, 'beforeLocator' | 'afterLocator'> {
+  /** 그 스텝이 끝난 뒤의 화면 */
+  stepShot: string | null;
+}
+/** 수락을 기다리는 복구 제안 */
+export interface PendingHealView {
+  /** 이 제안을 만든 실행 결과 */
+  resultId: number;
+  runId: number;
+  envKind: EnvKind;
+  createdAt: number;
+  items: HealView[];
+}
+export interface PendingHealItem {
+  resultId: number;
+  siteName: string;
+  caseCode: string;
+  caseTitle: string;
+  viewport: ViewportKind;
+  envKind: EnvKind;
+  count: number;
+}
 export interface CacheView {
   viewport: ViewportKind;
   /** 지금 케이스 내용으로 바로 쓸 수 있는 캐시가 있는지 */
@@ -35,6 +58,7 @@ export interface CacheView {
   updatedAt: number | null;
   /** 캐시가 없는 이유. ready인데 값이 있으면 최근 AI 실행이 새 캐시를 만들지 못해 이전 것을 쓰고 있다는 뜻이다. */
   note: string | null;
+  heal: PendingHealView | null;
 }
 export interface CachePreview {
   viewport: ViewportKind;
@@ -97,6 +121,11 @@ export interface ResultRow {
   executionMode: ExecutionMode;
 }
 export interface ResultDetail extends ResultRow {
+  /** 케이스가 삭제되었으면 null */
+  caseId: number | null;
+  heals: HealView[];
+  /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
+  healPending: boolean;
   runId: number;
   summary: string;
   aiVerdict: string | null;
@@ -132,6 +161,8 @@ export interface Settings {
   timeoutSec: number;
   slowApiMs: number;
   failOnHardErrors: boolean;
+  /** 캐시 실행이 요소를 못 찾으면 AI로 다시 찾는다. 결과는 수락해야 캐시에 반영된다. */
+  selfHealingEnabled: boolean;
   defaultViewport: ViewportKind;
   headed: boolean;
   crawlDepth: number;
@@ -141,6 +172,7 @@ export interface AppState {
   version: string;
   sites: SiteSummary[];
   failures: FailureView[];
+  pendingHeals: PendingHealItem[];
   latestResultId: number | null;
   settings: Settings;
   /** 고른 테마. 고른 적이 없으면 OS 설정에 따른 기본값 */
@@ -173,6 +205,8 @@ export interface RunProgress {
   stepTitle: string;
   headed: boolean;
   executionMode: ExecutionMode;
+  /** 이 케이스를 실행하다 자가복구로 AI를 불렀는지 */
+  healing: boolean;
 }
 export interface CaseInput {
   title: string;
@@ -198,6 +232,10 @@ export interface Api {
   /** 지금 쓸 수 있는 캐시의 스텝. */
   getCache(a: { caseId: number }): Promise<CachePreview[]>;
   clearCache(a: { caseId: number }): Promise<void>;
+  /** 복구 제안을 확정 캐시에 반영한다. resultId를 주면 그 실행이 만든 제안일 때만 처리한다. */
+  acceptHeal(a: { caseId: number; viewport: ViewportKind; resultId?: number }): Promise<void>;
+  /** 복구 제안을 버린다. 확정 캐시는 그대로다. */
+  rejectHeal(a: { caseId: number; viewport: ViewportKind; resultId?: number }): Promise<void>;
   importSpec(a: { siteId: number }): Promise<{ added: number; updated: number } | null>;
   exportSpec(a: { siteId: number }): Promise<string | null>;
   startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean; /** 캐시가 있어도 AI로 실행한다 */ forceAi?: boolean }): Promise<{ runId: number }>;
@@ -221,13 +259,13 @@ export interface Api {
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
-  'deleteCase', 'getCache', 'clearCache', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
+  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
   'clearSession', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
 export interface Events {
   scan: ScanProgress;
-  run: RunProgress | { finished: true; runId: number; firstFailure: number | null; error: string | null };
+  run: RunProgress | { finished: true; runId: number; firstFailure: number | null; /** 새로 검토할 복구 제안 수 */ proposals: number; error: string | null };
   /** 저장된 데이터가 바뀌었으니 다시 읽으라는 신호 */
   changed: { login?: { saved: boolean } };
 }

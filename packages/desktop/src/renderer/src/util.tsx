@@ -9,7 +9,9 @@ export const STATUS: Record<ResultStatus, { label: string; cls: string }> = {
   timeout: { label: '시간 초과', cls: 'b-warn' }, cancelled: { label: '취소됨', cls: 'b-muted' },
 };
 /** 실행 방식 표시. AI가 쓴 비용이 있었는지를 뜻한다. */
-export const MODE: Record<ExecutionMode, { label: string; cls: string }> = { ai: { label: 'AI 실행', cls: 'b-warn' }, cached: { label: '캐시 0토큰', cls: 'b-info' } };
+export const MODE: Record<ExecutionMode, { label: string; cls: string }> = { ai: { label: 'AI 실행', cls: 'b-warn' }, cached: { label: '캐시 0토큰', cls: 'b-info' }, 'self-healed': { label: 'Self-Healed', cls: 'b-info' } };
+/** 캐시로 실행했어도 자가복구로 AI를 불렀으면 0토큰이 아니다. */
+export const modeOf = (mode: ExecutionMode, usedAi: boolean) => (mode === 'cached' && usedAi ? { label: '캐시 + AI 복구 시도', cls: 'b-warn' } : MODE[mode]);
 export const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 export const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 

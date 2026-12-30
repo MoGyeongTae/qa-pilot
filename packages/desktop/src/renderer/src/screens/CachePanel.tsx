@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CachePreview, CaseView, ViewportKind } from '../../../shared/api';
+import { HealReview } from '../HealReview';
 import { StepList } from '../StepList';
 import { api, useStore } from '../store';
 import { ago, VIEWPORT_LABEL } from '../util';
@@ -29,13 +30,14 @@ export function CachePanel({ item, viewports, onForce }: { item: CaseView; viewp
           <button className="btn btn-sm" disabled={!!run} onClick={onForce}>AI로 강제 재실행</button>
         </span>
       </div>
-      {item.caches.filter((c) => c.ready || viewports.includes(c.viewport)).map((c) => {
+      {item.caches.filter((c) => c.ready || c.heal || viewports.includes(c.viewport)).map((c) => {
         const preview = previews.find((p) => p.viewport === c.viewport);
         const steps = preview?.steps ?? [];
         return (
           <div key={c.viewport} className="mb-1.5 last:mb-0">
             <div className="font-semibold">{VIEWPORT_LABEL[c.viewport]}{c.ready && <span className="font-normal"> · {c.stepCount}스텝 · {ago(c.updatedAt)} 저장</span>}</div>
             {c.note && <p className="mt-0.5">{c.ready ? `캐시 미저장: ${c.note} 이전 캐시를 계속 씁니다.` : c.note}</p>}
+            {c.heal && <HealReview caseId={item.id} viewport={c.viewport} heal={c.heal} />}
             {c.ready && preview?.firstScreenOnly && <p className="mt-0.5">조작 없이 첫 화면만 확인합니다. 조작이 필요한 케이스라면 캐시를 초기화하고 절차를 자세히 적어 주세요.</p>}
             {c.ready && (json
               ? <pre className="max-h-[320px] overflow-auto font-mono text-[11px] whitespace-pre-wrap select-text">{JSON.stringify(steps.map((s) => s.step), null, 2)}</pre>
