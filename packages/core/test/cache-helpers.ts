@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { afterAll, beforeAll } from 'vitest';
+import { listen } from '../../../fixtures/listen.mjs';
 import type { CaseRunResult, LlmProvider, RunCaseOptions } from '../src/index.js';
 import { run, type Move } from './helpers.js';
 
@@ -34,7 +35,7 @@ const server = createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(`<!doctype html><meta charset="utf-8"><title>t</title>${web.html(path)}`);
 });
-beforeAll(async () => { await new Promise<void>((r) => server.listen(0, '127.0.0.1', r)); web.base = `http://127.0.0.1:${(server.address() as { port: number }).port}`; });
+beforeAll(async () => { web.base = `http://127.0.0.1:${await listen(server)}`; });
 afterAll(() => { server.closeAllConnections(); server.close(); });
 export const at = (llm: LlmProvider, extra: Partial<RunCaseOptions> = {}) => run(llm, '/', { baseUrl: web.base, ...extra });
 export const replay = (r: CaseRunResult, extra: Partial<RunCaseOptions> = {}) => at(banned(), { cache: r.cache!, ...extra });

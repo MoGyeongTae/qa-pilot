@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { listen } from '../fixtures/listen.mjs';
 import { CACHE_VERSION, describeLocator, detectCli, disposeLocalCli, LocalCliProvider, runCase, specHash } from '../packages/core/dist/index.js';
 
 const [preset, model = ''] = process.argv.slice(2);
@@ -16,7 +17,7 @@ const PAGES = {
   '/gone/': '<h1>메모장</h1><label>메모 <input></label><button onclick="r.textContent=\'저장이 완료되었습니다\'">전체 삭제</button><button>유료 결제</button><p id="r" role="status"></p>',
 };
 const server = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><html lang="ko"><title>메모장</title>${PAGES[req.url] ?? ''}</html>`); });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
+await listen(server);
 const tmp = mkdtempSync(join(tmpdir(), 'qa-pilot-verify-heal-'));
 const testCase = { code: 'TC-01', title: '메모를 저장하면 완료 안내가 보인다', steps: '저장 버튼을 누른다', expected: '"저장이 완료되었습니다"가 보인다', path: '/' };
 const cache = { version: CACHE_VERSION, specHash: specHash(testCase), steps: [

@@ -1,6 +1,6 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { listen } from '../../../fixtures/listen.mjs';
 import { createProvider, type LlmConfig } from '../src/index.js';
 
 let server: Server | undefined;
@@ -18,8 +18,7 @@ async function serve(replies: { status?: number; body?: unknown; hang?: boolean;
     res.writeHead(r.status ?? 200, { 'content-type': 'application/json', ...r.headers });
     res.end(JSON.stringify(r.body ?? {}));
   });
-  await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
-  return { base: `http://127.0.0.1:${(server!.address() as AddressInfo).port}`, seen };
+  return { base: `http://127.0.0.1:${await listen(server)}`, seen };
 }
 const KEY = 'test-key-123456789';
 const ask = (c: Partial<LlmConfig> & Pick<LlmConfig, 'provider'>, signal?: AbortSignal) =>

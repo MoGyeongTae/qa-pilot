@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { _electron } from 'playwright';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { startFixture } from '../fixtures/server.mjs';
+import { dumpRun } from './dump-run.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
@@ -192,6 +193,9 @@ try {
   ok('재시작 후 데이터·암호화된 키 유지, 데이터 폴더에 평문 키 없음');
   assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
   console.log('E2E 통과');
+} catch (e) {
+  await dumpRun(app);
+  throw e;
 } finally {
   await app?.close().catch(() => {});
   await Promise.all([site.close(), other.close(), llm.close()]);
