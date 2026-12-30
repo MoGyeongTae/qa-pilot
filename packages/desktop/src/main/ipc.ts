@@ -1,7 +1,8 @@
 import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, parseExpectedErrors, redactText } from '@qa-pilot/core';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { API_METHODS, CONNECTIONS, DRAFT_MODES, ENV_KINDS, OPENAI_APIS, PROVIDERS, VIEWPORT_KINDS, type Api, type Envelope, type ProviderKind, type Settings } from '../shared/api';
+import { API_METHODS, CONNECTIONS, DRAFT_MODES, GUEST, MAX_ENVS, OPENAI_APIS, PROVIDERS, SESSION_DAYS, VIEWPORT_KINDS, type Api, type EnvInput, type Envelope, type ProviderKind, type Settings } from '../shared/api';
 import { THEME_IDS } from '../shared/themes';
+import { isEnvKey, isProfileKey } from './keys';
 import type { Service } from './service';
 import { applyTheme } from './theme';
 
@@ -25,7 +26,10 @@ const bool = (v: unknown): boolean => (typeof v === 'boolean' ? v : bad('boolean
 const oneOf = <T extends string>(v: unknown, values: readonly T[]): T => (values.includes(v as T) ? (v as T) : bad(String(v)));
 const list = <T>(v: unknown, max: number, f: (x: unknown) => T): T[] => (Array.isArray(v) && v.length <= max ? v.map(f) : bad('목록'));
 const cliPath = (v: unknown) => { const p = text(v, 1000, 'CLI 경로'); return p ? checkExecutable(p) : ''; };
-const envs = (v: unknown) => list(v, 3, (e) => { const o = obj(e); return { kind: oneOf(o.kind, ENV_KINDS), url: text(o.url, 2000, 'URL', true) }; });
+const profileKey = (v: unknown): string => (isProfileKey(v) ? v : bad('세션'));
+/** 이름과 메모는 store와 service가 글자 수와 내용을 확인한다. 여기서는 지나치게 긴 값만 막는다. */
+const label = (v: unknown): string => (typeof v === 'string' && v.length <= 1000 ? v : bad('이름'));
+const envs = (v: unknown) => list(v, MAX_ENVS, (e): EnvInput => { const o = obj(e); return { ...(o.key === undefined ? {} : { key: isEnvKey(o.key) ? o.key : bad('환경') }), name: label(o.name), url: text(o.url, 2000, 'URL', true), production: bool(o.production) }; });
 
 function settings(v: unknown): Settings {
   const o = obj(v);
@@ -61,6 +65,7 @@ function settings(v: unknown): Settings {
     headed: bool(o.headed),
     crawlDepth: int(o.crawlDepth, 0, 5, '스캔 깊이'),
     crawlPages: int(o.crawlPages, 1, 100, '스캔 페이지 수'),
+    sessionDays: oneOf(o.sessionDays, SESSION_DAYS),
   };
 }
 
@@ -78,11 +83,11 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     scan: (a) => {
       const o = obj(a);
       const globs = (v: unknown) => list(v, 50, (x) => text(x, 200, '경로 필터')).filter(Boolean);
-      return service.scan(text(o.url, 2000, 'URL', true), globs(o.include), globs(o.exclude));
+      return service.scan(text(o.url, 2000, 'URL', true), globs(o.include), globs(o.exclude), o.envId === undefined ? null : id(o.envId));
     },
     cancelScan: () => service.cancelScan(),
     createSite: (a) => { const o = obj(a); return service.createSite(text(o.name, 100, '사이트 이름'), envs(o.envs)); },
-    updateSite: (a) => { const o = obj(a); return service.updateSite(id(o.siteId), text(o.name, 100, '사이트 이름', true), envs(o.envs)); },
+    updateSite: (a) => { const o = obj(a); return service.updateSite(id(o.siteId), text(o.name, 100, '사이트 이름', true), envs(o.envs), list(o.confirmed, 1000, (x) => text(x, 100, '세션'))); },
     deleteSite: (a) => service.deleteSite(siteId(a)),
     generateDraft: (a) => service.generateDraft(siteId(a)),
     addCase: (a, win) => {
@@ -94,7 +99,8 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       const o = obj(a);
       const path = text(o.path, 300, '시작 경로');
       if (path && !/^\/(?!\/)/.test(path)) throw new Error('시작 경로는 /로 시작해야 합니다.');
-      store.updateCase(id(o.caseId), { title: text(o.title, 300, '케이스 내용', true).replace(/\s+/g, ' '), steps: text(o.steps, 2000, '절차'), expected: text(o.expected, 1000, '기대 결과'), path, ...(o.expectedErrors === undefined ? {} : { expectedErrors: parseExpectedErrors(o.expectedErrors) }) });
+      store.updateCase(id(o.caseId), { title: text(o.title, 300, '케이스 내용', true).replace(/\s+/g, ' '), steps: text(o.steps, 2000, '절차'), expected: text(o.expected, 1000, '기대 결과'), path, ...(o.expectedErrors === undefined ? {} : { expectedErrors: parseExpectedErrors(o.expectedErrors) }),
+        ...(o.sessionKey === undefined ? {} : { sessionKey: o.sessionKey === null || o.sessionKey === GUEST ? o.sessionKey : profileKey(o.sessionKey) }) });
       changed(win);
     },
     addExpectedError: (a) => { const o = obj(a); return service.addExpectedError(id(o.resultId), int(o.index, 0, 100_000, '오류 위치')); },
@@ -124,15 +130,21 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       if (!viewports.length) bad('뷰포트');
       return service.startRun(id(o.siteId), id(o.envId), list(o.caseIds, 2000, id), viewports, bool(o.headed), o.forceAi === undefined ? false : bool(o.forceAi));
     },
+    getBatch: () => service.getBatch(),
     startBatch: () => service.startBatch(),
     cancelRun: () => service.cancelRun(),
     listRuns: () => store.listRuns(),
     getRun: (a) => store.getRun(id(obj(a).runId)),
     getResult: (a) => store.getResult(id(obj(a).resultId)),
     getComparison: (a) => { const o = obj(a); return store.getComparison(id(o.resultId), o.baselineRunId === null ? null : id(o.baselineRunId)); },
-    startLogin: (a) => service.startLogin(id(obj(a).envId)),
+    saveProfile: (a) => { const o = obj(a); return service.saveProfile(id(o.siteId), o.key === undefined ? null : profileKey(o.key), label(o.name), label(o.memo), o.useIn === undefined ? null : id(o.useIn)); },
+    deleteProfile: (a) => { const o = obj(a); return service.deleteProfile(id(o.siteId), profileKey(o.key), int(o.caseCount, 0, 1_000_000, '케이스 수')); },
+    selectSession: (a) => { const o = obj(a); return service.selectSession(id(o.envId), o.key === GUEST ? GUEST : profileKey(o.key)); },
+    startLogin: (a) => { const o = obj(a); return service.startLogin(id(o.envId), profileKey(o.profileKey)); },
     finishLogin: (a) => service.finishLogin(bool(obj(a).save)),
-    clearSession: (a) => service.clearSession(id(obj(a).envId)),
+    clearSession: (a) => { const o = obj(a); return service.clearSession(id(o.envId), profileKey(o.profileKey)); },
+    countSessions: () => service.countSessions(),
+    clearAllSessions: () => service.clearAllSessions(),
     saveSettings: (a) => service.saveSettings(settings(a)),
     setTheme: (a, win) => { const theme = oneOf(obj(a).theme, THEME_IDS); store.saveTheme(theme); applyTheme(win, theme); },
     setApiKey: (a) => {

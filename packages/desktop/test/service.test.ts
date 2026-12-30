@@ -68,7 +68,7 @@ const BROKEN: [string, () => unknown][] = [
 /** 케이스 n개. cached개까지는 지금 내용의 캐시가 있다. */
 function site(n: number, cached = 0) {
   const map = { site: 'a', base: 'http://a/', pages: [], api: [] };
-  const id = service.store.upsertScan({ title: 'a', origin: 'http://a', finalUrl: 'http://a/', favicon: null, map, stats: { pages: 1, duplicatesSkipped: 0, failed: [], mapChars: 1 } } satisfies CrawlResult, 'http://a/', 'local');
+  const id = service.store.upsertScan({ title: 'a', origin: 'http://a', finalUrl: 'http://a/', favicon: null, map, stats: { pages: 1, duplicatesSkipped: 0, failed: [], mapChars: 1 } } satisfies CrawlResult, 'http://a/');
   for (let i = 1; i <= n; i++) service.store.addCase(id, null, `${i}번`);
   const cases = service.store.casesForRun(id, null);
   const steps = [{ action: 'goto', intent: '진입', relativePath: '/' }, { action: 'assert_text_visible', intent: '확인', value: 'x' }] as CachedStep[];
