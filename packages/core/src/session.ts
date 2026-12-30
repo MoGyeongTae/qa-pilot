@@ -3,12 +3,13 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { AbortedError, abortReason, raceTimeout, sleep, withAbort } from './abort.js';
-import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
+import { contextOptions, guardNavigation, launchBrowser, newContext, settle } from './browser.js';
 import { ErrorCollector, isHardError, type ErrorPolicy } from './errorCollector.js';
 import { describeRule } from './expectedErrors.js';
 import type { LlmProvider, LlmRequest, LlmResponse } from './llm/index.js';
 import { textVisible } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
+import type { StorageState } from './storageState.js';
 import type { CachedAction, CaseRunResult, ErrorVerdict, ExecutionMode, ExpectedErrorRule, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
 import { hostKey, isAllowedUrl } from './url.js';
 
@@ -22,6 +23,9 @@ export interface SessionOptions extends Partial<ErrorPolicy> {
   headless?: boolean;
   /** 여러 케이스를 돌릴 때 재사용할 브라우저. 없으면 직접 띄우고 닫는다. */
   browser?: Browser;
+  /** 메모리의 로그인 상태. 있으면 storageStatePath보다 먼저 쓴다. 디스크에 쓰지 않는다. */
+  storageState?: StorageState;
+  /** 평문 로그인 상태 파일. 파일이 없으면 비로그인으로 실행한다. */
   storageStatePath?: string;
   /** 스크린샷을 저장할 폴더. */
   artifactsDir: string;
@@ -146,7 +150,7 @@ export abstract class CaseSession<O extends SessionOptions> {
 
   private async open(browser: Browser): Promise<void> {
     const { o } = this;
-    const creating = browser.newContext(contextOptions(o.viewport ?? 'pc', o.storageStatePath));
+    const creating = newContext(browser, contextOptions(o.viewport ?? 'pc', o.storageState ?? o.storageStatePath));
     // 만드는 도중 취소되면 늦게 생긴 컨텍스트도 닫는다. 브라우저를 함께 쓰면 다른 곳에서 닫히지 않는다.
     creating.then((c) => { if (this.signal.aborted) return c.close(); }).catch(() => {});
     this.context = await withAbort(creating, this.signal);

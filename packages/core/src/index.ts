@@ -11,6 +11,7 @@ export { canExpect, describeRule, formatRule, matchesRule, MAX_ERROR_PATTERN, MA
 export * from './compare.js';
 export * from './llm/index.js';
 export { AbortedError, raceTimeout } from './abort.js';
-export { launchBrowser, openLoginSession, type LoginSession } from './browser.js';
+export { launchBrowser, openLoginSession, type LoginSession, type LoginStorage } from './browser.js';
+export { parseStorageState, type StorageState } from './storageState.js';
 export { QA_TOOLS } from './tools.js';
 export { redactBody, redactText, redactUrl } from './redact.js';
