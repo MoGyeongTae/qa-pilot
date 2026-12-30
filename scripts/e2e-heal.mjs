@@ -84,7 +84,7 @@ const review = scenario('검토', async (x) => {
   const { ok, look, cached, pending, db, run, healed } = x;
   // 1. v2 DB
   const original = cached();
-  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 4);
+  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 5);
   assert.deepEqual(JSON.parse(original.steps_json), STEPS);
   const old = await x.qa(() => window.qa.getResult({ resultId: 1 }));
   assert.deepEqual([old.summary, old.executionMode, old.heals, old.healPending], ['예전 요약', 'cached', [], false]);
@@ -161,7 +161,7 @@ const review = scenario('검토', async (x) => {
   await x.close();
   db((d) => d.exec('PRAGMA user_version = 2')); // 이전을 다시 적용해도 문제가 없어야 한다
   await x.start();
-  assert.deepEqual([db((d) => d.prepare('PRAGMA user_version').get().user_version), cached()], [4, accepted]);
+  assert.deepEqual([db((d) => d.prepare('PRAGMA user_version').get().user_version), cached()], [5, accepted]);
   await x.nav(/설정/);
   assert.equal(await toggle().isChecked(), false);
   ok('끄면 LLM 0회로 바로 실패, 재시작 뒤에도 꺼짐, 이전(v2→v4)을 다시 적용해도 그대로');
