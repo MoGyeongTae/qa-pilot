@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AppState, Bridge, ComparisonView, ResultDetail, RunProgress, RunView, ScanProgress, SiteDetail } from '../../shared/api';
+import { matchesFilter, type AppState, type Bridge, type ComparisonView, type ResultDetail, type ResultFilter, type RunProgress, type RunView, type ScanProgress, type SiteDetail } from '../../shared/api';
 import type { ThemeId } from '../../shared/themes';
 
 declare global {
@@ -21,6 +21,8 @@ interface UiState {
   resultRun: RunView | null;
   /** 보고 있는 결과의 회귀 비교. 읽지 못했으면 null이고, 리포트는 비교 없이 보여 준다. */
   comparison: ComparisonView | null;
+  /** 리포트의 케이스 목록에서 고른 필터 */
+  filter: ResultFilter;
   /** 스크린샷 비교 방법. 다른 스텝이나 결과로 옮겨도 유지한다. */
   shotMode: 'side' | 'toggle';
   shotSide: 'before' | 'now';
@@ -30,7 +32,8 @@ interface UiState {
   refresh(): Promise<void>;
   go(screen: Screen): void;
   openSite(siteId: number): Promise<void>;
-  openResult(resultId: number): Promise<void>;
+  /** 리포트를 연다. keepFilter는 리포트 안에서 옮길 때 쓰고, 그 밖에는 이 결과가 지금 필터에 가려지면 필터를 푼다. */
+  openResult(resultId: number, keepFilter?: boolean): Promise<void>;
   /** 비교 기준 실행을 바꾼다. null이면 자동 */
   setBaseline(runId: number | null): Promise<void>;
   setEnv(envId: number): void;
@@ -56,7 +59,7 @@ function paint(theme: ThemeId) {
 }
 
 export const useStore = create<UiState>((set, get) => ({
-  app: null, theme: null, screen: 'zero', site: null, envId: null, result: null, resultRun: null, comparison: null, shotMode: 'side', shotSide: 'now', scan: null, run: null, toast: null,
+  app: null, theme: null, screen: 'zero', site: null, envId: null, result: null, resultRun: null, comparison: null, filter: 'all', shotMode: 'side', shotSide: 'now', scan: null, run: null, toast: null,
 
   async refresh() {
     const app = await api.getState();
@@ -66,11 +69,13 @@ export const useStore = create<UiState>((set, get) => ({
     // 보고 있는 리포트의 복구 제안이 다른 곳에서 처리되었을 수 있다. 지워진 결과면 그대로 둔다.
     const shown = get().result;
     const live = get().resultRun?.status === 'running';
+    // 복구 제안은 워크스페이스에서도 처리할 수 있으므로 같은 실행의 다른 케이스에 남아 있어도 다시 읽는다.
+    const reviewing = shown?.healPending || get().resultRun?.results.some((r) => r.healPending);
     const seq = reportSeq;
-    const result = shown?.healPending || (shown && live) ? await api.getResult({ resultId: shown.id }).catch(() => null) : null;
+    const result = shown && (reviewing || live) ? await api.getResult({ resultId: shown.id }).catch(() => null) : null;
     // 실행 중에 연 리포트는 나머지 결과와 건수가 계속 바뀐다.
-    const [resultRun, comparison] = result && live
-      ? await Promise.all([api.getRun({ runId: result.runId }).catch(() => null), api.getComparison({ resultId: result.id, baselineRunId: get().comparison?.selectedRunId ?? null }).catch(() => null)])
+    const [resultRun, comparison] = result
+      ? await Promise.all([api.getRun({ runId: result.runId }).catch(() => null), live ? api.getComparison({ resultId: result.id, baselineRunId: get().comparison?.selectedRunId ?? null }).catch(() => null) : null])
       : [null, null];
     // 읽는 동안 사용자가 다른 사이트로 옮겼다면 덮어쓰지 않는다.
     set((s) => ({
@@ -87,15 +92,19 @@ export const useStore = create<UiState>((set, get) => ({
       set((s) => ({ site, screen: 'workspace', envId: s.site?.id === siteId && site.envs.some((e) => e.id === s.envId) ? s.envId : site.lastEnvId }));
     });
   },
-  async openResult(resultId) {
+  async openResult(resultId, keepFilter = false) {
     await get().attempt(async () => {
       const seq = ++reportSeq;
       const result = await api.getResult({ resultId });
       const resultRun = await api.getRun({ runId: result.runId });
       // 고른 기준은 같은 실행의 다른 케이스를 볼 때만 유지한다.
-      const baselineRunId = get().resultRun?.id === resultRun.id ? (get().comparison?.selectedRunId ?? null) : null;
+      const sameRun = get().resultRun?.id === resultRun.id;
+      const baselineRunId = sameRun ? (get().comparison?.selectedRunId ?? null) : null;
       const comparison = await get().attempt(() => api.getComparison({ resultId, baselineRunId })) ?? null;
-      if (seq === reportSeq) set({ result, resultRun, comparison, screen: 'report' });
+      if (seq !== reportSeq) return;
+      const row = resultRun.results.find((r) => r.id === resultId);
+      const hidden = !keepFilter && !(sameRun && row && matchesFilter(get().filter, row, comparison?.changes[resultId]));
+      set({ result, resultRun, comparison, screen: 'report', ...(hidden ? { filter: 'all' } : {}) });
     });
   },
   async setBaseline(baselineRunId) {

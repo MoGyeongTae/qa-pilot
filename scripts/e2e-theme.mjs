@@ -16,14 +16,14 @@ import { dumpRun } from './dump-run.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 // 구현(themes.ts)을 불러오지 않고 확정 값을 따로 적어, 잘못 옮긴 색도 잡는다.
-const KEYS = ['bg', 'surface', 'sidebar', 'titlebar', 'text', 'muted', 'border', 'hover', 'primary', 'primary-fg', 'ok', 'ok-bg', 'err', 'err-bg', 'warn', 'warn-bg', 'info', 'info-bg'];
+const KEYS = ['bg', 'surface', 'sidebar', 'titlebar', 'text', 'muted', 'border', 'hover', 'primary', 'primary-fg', 'ok', 'ok-bg', 'err', 'err-bg', 'warn', 'warn-bg', 'info', 'info-bg', 'heal', 'heal-bg'];
 const PALETTE = {
-  'github-light': ['light', '#FFFFFF #FFFFFF #F6F8FA #F6F8FA #1F2328 #656D76 #D0D7DE #EAECEF #1F883D #FFFFFF #1A7F37 #DAFBE1 #CF222E #FFEBE9 #9A6700 #FFF8C5 #0969DA #DDF4FF'],
-  'catppuccin-latte': ['light', '#EFF1F5 #FFFFFF #E6E9EF #DCE0E8 #4C4F69 #6C6F85 #CCD0DA #DCE0E8 #8839EF #FFFFFF #2A681C rgba(64,160,43,0.14) #AE0C2F rgba(210,15,57,0.12) #815211 rgba(223,142,29,0.16) #094DD5 rgba(30,102,245,0.12)'],
-  'warm-sand': ['light', '#F7F4EE #FFFDF9 #EFEAE0 #E8E1D4 #292524 #78716C #E2D9C8 #E7E0D2 #B45309 #FFFBEB #116731 rgba(21,128,61,0.13) #AE1A1A rgba(185,28,28,0.11) #814E06 rgba(161,98,7,0.14) #9A3412 rgba(154,52,18,0.11)'],
-  'github-dark': ['dark', '#0D1117 #161B22 #010409 #161B22 #E6EDF3 #8B949E #30363D #21262D #238636 #FFFFFF #3FB950 rgba(63,185,80,0.15) #F96F68 rgba(248,81,73,0.16) #D29922 rgba(210,153,34,0.16) #58A6FF rgba(88,166,255,0.15)'],
-  monokai: ['dark', '#272822 #2D2E27 #1E1F1C #1E1F1C #F8F8F2 #90908A #414339 #383A30 #A6E22E #1E1F1C #A6E22E rgba(166,226,46,0.15) #FC8EB5 rgba(249,38,114,0.17) #E6DB74 rgba(230,219,116,0.16) #66D9EF rgba(102,217,239,0.15)'],
-  'crimson-graphite': ['dark', '#0E0E10 #161619 #111114 #1A1A1E #F4F4F5 #9898A2 #27272D #222228 #F43F5E #FFFFFF #4ADE80 rgba(74,222,128,0.14) #FB7B8D rgba(251,113,133,0.17) #FBBF24 rgba(251,191,36,0.15) #FDA4AF rgba(253,164,175,0.14)'],
+  'github-light': ['light', '#FFFFFF #FFFFFF #F6F8FA #F6F8FA #1F2328 #656D76 #D0D7DE #EAECEF #1F883D #FFFFFF #1A7F37 #DAFBE1 #CF222E #FFEBE9 #9A6700 #FFF8C5 #0969DA #DDF4FF #6E40C9 #F3EBFF'],
+  'catppuccin-latte': ['light', '#EFF1F5 #FFFFFF #E6E9EF #DCE0E8 #4C4F69 #6C6F85 #CCD0DA #DCE0E8 #8839EF #FFFFFF #2A681C rgba(64,160,43,0.14) #AE0C2F rgba(210,15,57,0.12) #815211 rgba(223,142,29,0.16) #094DD5 rgba(30,102,245,0.12) #722ED1 rgba(136,57,239,0.13)'],
+  'warm-sand': ['light', '#F7F4EE #FFFDF9 #EFEAE0 #E8E1D4 #292524 #78716C #E2D9C8 #E7E0D2 #B45309 #FFFBEB #116731 rgba(21,128,61,0.13) #AE1A1A rgba(185,28,28,0.11) #814E06 rgba(161,98,7,0.14) #9A3412 rgba(154,52,18,0.11) #6D28D9 rgba(109,40,217,0.11)'],
+  'github-dark': ['dark', '#0D1117 #161B22 #010409 #161B22 #E6EDF3 #8B949E #30363D #21262D #238636 #FFFFFF #3FB950 rgba(63,185,80,0.15) #F96F68 rgba(248,81,73,0.16) #D29922 rgba(210,153,34,0.16) #58A6FF rgba(88,166,255,0.15) #BC8CFF rgba(188,140,255,0.16)'],
+  monokai: ['dark', '#272822 #2D2E27 #1E1F1C #1E1F1C #F8F8F2 #90908A #414339 #383A30 #A6E22E #1E1F1C #A6E22E rgba(166,226,46,0.15) #FC8EB5 rgba(249,38,114,0.17) #E6DB74 rgba(230,219,116,0.16) #66D9EF rgba(102,217,239,0.15) #BE9AFF rgba(174,129,255,0.18)'],
+  'crimson-graphite': ['dark', '#0E0E10 #161619 #111114 #1A1A1E #F4F4F5 #9898A2 #27272D #222228 #F43F5E #FFFFFF #4ADE80 rgba(74,222,128,0.14) #FB7B8D rgba(251,113,133,0.17) #FBBF24 rgba(251,191,36,0.15) #FDA4AF rgba(253,164,175,0.14) #C4B5FD rgba(196,181,253,0.16)'],
 };
 const IDS = Object.keys(PALETTE);
 const colorsOf = (id) => { const v = PALETTE[id][1].split(' '); assert.equal(v.length, KEYS.length); return Object.fromEntries(KEYS.map((k, i) => [k, v[i]])); };
@@ -123,7 +123,7 @@ try {
       const s = await window.qa.getSite({ siteId: id });
       return window.qa.startRun({ siteId: id, envId: s.lastEnvId, caseIds: s.suites.flatMap((x) => x.cases).map((c) => c.id), viewports: ['pc'], headed: false, forceAi: true }); // 두 번의 스크린샷을 비교하므로 같은 방식으로 실행한다
     }, siteId);
-    await page.getByRole('heading', { name: '실행 리포트 · TC-02 실패' }).waitFor({ timeout: 90_000 });
+    await page.getByRole('heading', { name: /^TC-02 ·/ }).waitFor({ timeout: 90_000 });
     await page.waitForFunction((id) => window.qa.getRun({ runId: id }).then((r) => r.status === 'done'), runId);
     return page.evaluate((id) => window.qa.getRun({ runId: id }), runId);
   };
@@ -190,8 +190,8 @@ try {
   await page.reload();
   await page.getByRole('navigation').waitFor();
   await expectTheme(page, 'monokai', '새로고침');
-  const colors = { dashboard: [['실패 KPI', '.card .text-err', 'color', 'err'], ['주의 카드', '.border-l-err', 'borderLeftColor', 'err']], workspace: [['그룹 머리', 'section > div', 'backgroundColor', 'titlebar'], ['통과 배지', 'section .b-ok', 'color', 'ok'], ['통과 배지 배경', 'section .b-ok', 'backgroundColor', 'ok-bg']],
-    report: [['경고 배지', '.b-warn', 'color', 'warn'], ['경고 배지 배경', '.b-warn', 'backgroundColor', 'warn-bg'], ['로그 줄', '[role=tabpanel] .bg-err-soft', 'backgroundColor', 'err-bg'], ['로그 글자', '[role=tabpanel] .bg-err-soft', 'color', 'err'], ['선택 탭', '[role=tab][aria-selected=true]', 'borderBottomColor', 'info'], ['선택 스텝', 'ol [aria-current=true]', 'backgroundColor', 'info-bg']],
+  const colors = { dashboard: [['실패 KPI', '.card .text-err', 'color', 'err'], ['실패 패널', '.border-l-err', 'borderLeftColor', 'err'], ['검토 패널', '.border-l-heal', 'borderLeftColor', 'heal']], workspace: [['그룹 머리', 'section > div', 'backgroundColor', 'titlebar'], ['통과 배지', 'section .b-ok', 'color', 'ok'], ['통과 배지 배경', 'section .b-ok', 'backgroundColor', 'ok-bg']],
+    report: [['지속 실패 배지', '.d-warn', 'color', 'warn'], ['지속 실패 배지 배경', '.d-warn', 'backgroundColor', 'warn-bg'], ['로그 줄', '[role=tabpanel] .bg-err-soft', 'backgroundColor', 'err-bg'], ['로그 글자', '[role=tabpanel] .bg-err-soft', 'color', 'err'], ['선택 탭', '[role=tab][aria-selected=true]', 'borderBottomColor', 'info'], ['선택 스텝', 'ol [aria-current=true]', 'backgroundColor', 'info-bg']],
     zero: [['단계 표시', '.card .text-info', 'color', 'info'], ['URL 입력창', 'form input', 'backgroundColor', 'bg']], settings: [] };
   const main4 = ['settings', 'dashboard', 'workspace', 'report'];
   const keep = { 'github-light': main4, 'catppuccin-latte': ['workspace', 'report'], monokai: main4, 'crimson-graphite': main4 };

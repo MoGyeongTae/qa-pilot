@@ -43,7 +43,7 @@ export class Service {
     const p: ProviderKind[] = ['anthropic', 'gemini', 'openai'];
     const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(p.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
     return {
-      version: this.version, sites: this.store.listSites(), failures: this.store.failures(), pendingHeals: this.store.pendingHeals(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
+      version: this.version, ...this.store.dashboard(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
       hasKey: map((k) => this.secrets.has(k)), llm: this.llmStatus(), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
       scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId } : null,
     };
