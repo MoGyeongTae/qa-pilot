@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CachePreview, CaseView, ViewportKind } from '../../../shared/api';
-import { HealReview } from '../HealReview';
-import { StepList } from '../StepList';
+import { HealReview } from './HealReview';
+import { StepList } from './StepList';
 import { api, useStore } from '../store';
 import { ago, VIEWPORT_LABEL } from '../util';
 

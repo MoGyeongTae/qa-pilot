@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { matchesFilter, type ComparisonView, type Diagnostic, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
-import { ChangeTag, Delta, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../Badges';
-import { BaselinePicker, ResultLanes, StepShots } from '../Compare';
-import { HealReview } from '../HealReview';
-import { StepList } from '../StepList';
+import { ChangeTag, Delta, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
+import { BaselinePicker, ResultLanes, StepShots } from '../components/Compare';
+import { HealReview } from '../components/HealReview';
+import { StepList } from '../components/StepList';
 import { api, useStore } from '../store';
 import { ago, ENV_LABEL, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } from '../util';
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ModeTag, Pill } from './Badges';
+import { ModeTag, Pill } from './components/Badges';
 import { Dashboard } from './screens/Dashboard';
 import { Report } from './screens/Report';
 import { SettingsScreen } from './screens/Settings';

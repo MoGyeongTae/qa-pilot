@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
-import type { ExecutionMode, ResultStatus, StatusChange } from '../../shared/api';
+import type { ExecutionMode, ResultStatus, StatusChange } from '../../../shared/api';
 
 /**
  * 배지는 세 계층이고 모양이 서로 다르다. 화면에서 클래스를 직접 조합하지 말고 여기 있는 것을 쓴다.

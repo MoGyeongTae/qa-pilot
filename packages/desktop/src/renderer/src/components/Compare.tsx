@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { shotUrl, type ComparisonView, type ResultDetail, type RunView } from '../../shared/api';
+import { shotUrl, type ComparisonView, type ResultDetail, type RunView } from '../../../shared/api';
 import { ChangeSummary, ChangeTag, Delta, InfoBadge, ModeTag, modeLabel, ResultBadge, STATUS } from './Badges';
-import { useStore } from './store';
-import { seconds, VIEWPORT_LABEL } from './util';
+import { useStore } from '../store';
+import { seconds, VIEWPORT_LABEL } from '../util';
 
 type Baseline = NonNullable<ComparisonView['baseline']>;
 const at = (ms: number) => new Date(ms).toLocaleString('ko-KR');

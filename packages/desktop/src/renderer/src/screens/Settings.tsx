@@ -2,8 +2,8 @@ import { useState } from 'react';
 import type { ProviderKind, Settings } from '../../../shared/api';
 import { api, useStore } from '../store';
 import { Field, Header, VIEWPORT_LABEL } from '../util';
-import { CliFields } from './CliFields';
-import { ThemePicker } from './ThemePicker';
+import { CliFields } from '../components/CliFields';
+import { ThemePicker } from '../components/ThemePicker';
 
 const PROVIDERS: Record<ProviderKind, string> = { anthropic: 'Anthropic (Claude)', gemini: 'Google (Gemini)', openai: 'OpenAI / OpenAI 호환 (Ollama 등)' };
 

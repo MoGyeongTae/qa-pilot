@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { shotUrl, type HealView, type PendingHealView, type ViewportKind } from '../../shared/api';
+import { shotUrl, type HealView, type PendingHealView, type ViewportKind } from '../../../shared/api';
 import { ReviewTag } from './Badges';
-import { api, useStore } from './store';
-import { ENV_LABEL } from './util';
+import { api, useStore } from '../store';
+import { ENV_LABEL } from '../util';
 
 /** 조작하기 직전 화면에 AI가 고른 요소를 표시한다. 없으면 스텝이 끝난 뒤의 화면을 보여 준다. */
 function Shot({ heal, runId, resultId, mobile }: { heal: HealView; runId: number; resultId: number; mobile: boolean }) {
