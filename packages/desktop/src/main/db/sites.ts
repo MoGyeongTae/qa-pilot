@@ -1,8 +1,8 @@
-import { formatCode, hostKey, specHash, type CrawlResult, type EnvKind, type QaSpec, type QaSuite } from '@qa-pilot/core';
+import { describeRule, formatCode, hostKey, matchesRule, parseExpectedErrors, ruleFromDiagnostic, specHash, type CrawlResult, type EnvKind, type ExpectedErrorRule, type QaSpec, type QaSuite } from '@qa-pilot/core';
 import type { CaseInput, CaseView, Settings, SiteDetail, SuiteView } from '../../shared/api';
 import { isThemeId, type ThemeId } from '../../shared/themes';
 import type { CacheStore } from './cache';
-import { isRecord, parseJson, type DbClient } from './client';
+import { isRecord, parseJson, readDiagnostics, readRules, type DbClient } from './client';
 import type { Dashboard } from './dashboard';
 import { DEFAULT_SETTINGS, ENV_ORDER, SETTING_CHOICES, type CaseRow, type Choices, type EnvRow, type RunCaseRow } from './schema';
 
@@ -60,9 +60,10 @@ export class SiteStore {
     const caches = this.cache.cacheViews(id, cases);
     const bySuite = new Map<number, CaseView[]>();
     for (const c of cases) {
+      const { rules, damaged } = readRules(c.expected_errors_json);
       const view = {
         id: c.id, suiteId: c.suite_id, code: c.code, title: c.title, steps: c.steps, expected: c.expected, path: c.path, enabled: !!c.enabled,
-        latest: found.latest.get(c.id) ?? null, caches: caches.get(c.id)!,
+        expectedErrors: rules, rulesDamaged: damaged, latest: found.latest.get(c.id) ?? null, caches: caches.get(c.id)!,
       };
       const list = bySuite.get(c.suite_id);
       if (list) list.push(view); else bySuite.set(c.suite_id, [view]);
@@ -146,8 +147,8 @@ export class SiteStore {
   }
   private insertCase(suiteId: number, code: string, c: CaseInput, enabled = true) {
     const sort = this.db.one<{ n: number }>('SELECT COALESCE(MAX(sort), 0) + 1 n FROM test_cases WHERE suite_id = ?', suiteId)!.n;
-    this.db.exec('INSERT INTO test_cases (suite_id, code, title, steps, expected, path, enabled, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      suiteId, code, c.title, c.steps, c.expected, c.path, enabled ? 1 : 0, sort);
+    this.db.exec('INSERT INTO test_cases (suite_id, code, title, steps, expected, path, enabled, sort, expected_errors_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      suiteId, code, c.title, c.steps, c.expected, c.path, enabled ? 1 : 0, sort, JSON.stringify(parseExpectedErrors(c.expectedErrors ?? [])));
   }
   addCase(siteId: number, suiteId: number | null, title: string) {
     this.db.transaction(() => {
@@ -167,11 +168,37 @@ export class SiteStore {
       return n;
     })();
   }
+  /** expectedErrors가 없으면 저장된 규칙을 그대로 둔다. 손상된 규칙도 마찬가지다. */
   updateCase(id: number, c: CaseInput) {
     this.db.transaction(() => {
       const old = this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', id);
       this.db.exec('UPDATE test_cases SET title = ?, steps = ?, expected = ?, path = ? WHERE id = ?', c.title, c.steps, c.expected, c.path, id);
+      if (c.expectedErrors) this.setRules(id, c.expectedErrors);
       if (old && specHash(old) !== specHash(c)) this.db.exec('DELETE FROM pending_heals WHERE case_id = ?', id);
+    })();
+  }
+  private setRules(caseId: number, rules: ExpectedErrorRule[]) {
+    const json = JSON.stringify(parseExpectedErrors(rules));
+    const old = this.db.one<{ json: string }>('SELECT expected_errors_json json FROM test_cases WHERE id = ?', caseId)?.json;
+    if (old === undefined || old === json) return;
+    this.db.exec('UPDATE test_cases SET expected_errors_json = ? WHERE id = ?', json, caseId);
+    this.db.exec('DELETE FROM pending_heals WHERE case_id = ?', caseId);
+  }
+  /** 리포트의 오류 하나를 그 케이스의 지금 규칙에 더한다. index는 getResult가 돌려준 diagnostics의 위치다. */
+  addExpectedError(resultId: number, index: number): { code: string; rule: string } {
+    return this.db.transaction(() => {
+      const r = this.db.one<{ case_id: number | null; diagnostics_json: string }>('SELECT case_id, diagnostics_json FROM run_results WHERE id = ?', resultId);
+      if (!r) throw new Error('결과를 찾을 수 없습니다.');
+      const c = r.case_id === null ? undefined : this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', r.case_id);
+      if (!c) throw new Error('삭제된 케이스에는 예상 오류를 추가할 수 없습니다.');
+      const d = readDiagnostics(r.diagnostics_json).items[index];
+      if (!d) throw new Error('오류 기록을 찾을 수 없습니다.');
+      const { rules, damaged } = readRules(c.expected_errors_json);
+      if (damaged) throw new Error(`${c.code}의 예상 오류 규칙이 손상되어 추가할 수 없습니다. 케이스 편집에서 먼저 다시 등록해 주세요.`);
+      if (rules.some((rule) => matchesRule(rule, d))) throw new Error('이미 등록한 예상 오류입니다. 다시 실행하면 적용됩니다.');
+      const rule = ruleFromDiagnostic(d);
+      this.setRules(c.id, [...rules, rule]);
+      return { code: c.code, rule: describeRule(rule) };
     })();
   }
   setCasesEnabled(ids: number[], enabled: boolean) {
@@ -186,6 +213,8 @@ export class SiteStore {
   }
   exportSpec(siteId: number): QaSpec {
     const site = this.getSite(siteId);
+    const damaged = site.suites.flatMap((s) => s.cases).filter((c) => c.rulesDamaged).map((c) => c.code);
+    if (damaged.length) throw new Error(`예상 오류 규칙이 손상된 케이스가 있어 내보내지 않았습니다: ${damaged.join(', ')}. 케이스 편집에서 다시 등록해 주세요.`);
     return { title: site.name, url: site.envs[0]?.url ?? '', suites: site.suites.map((s) => ({ name: s.name, cases: s.cases })) };
   }
   /** 같은 코드의 케이스는 내용을 갱신하고, 없는 코드는 추가한다. 파일에 없는 기존 케이스는 지우지 않는다. */

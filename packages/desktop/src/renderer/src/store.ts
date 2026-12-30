@@ -40,6 +40,8 @@ interface UiState {
   openResult(resultId: number, by?: 'open' | 'case' | 'filter'): Promise<void>;
   /** 비교 기준 실행을 바꾼다. null이면 자동 */
   setBaseline(runId: number | null): Promise<void>;
+  /** 보고 있는 리포트의 오류를 그 케이스의 예상 오류로 등록한다. index는 result.diagnostics의 위치다. */
+  expectError(index: number): Promise<void>;
   setEnv(envId: number): void;
   setTheme(theme: ThemeId): Promise<void>;
   notify(kind: Toast['kind'], text: string): void;
@@ -210,6 +212,17 @@ export const useStore = create<UiState>((set, get) => ({
     autoSeq++;
     set({ comparison });
     if (calls !== refreshCalls) void get().refresh();
+  },
+  async expectError(index) {
+    const resultId = get().result?.id;
+    if (resultId === undefined) return;
+    await get().attempt(async () => {
+      const { code, rule } = await api.addExpectedError({ resultId, index });
+      get().notify('ok', `${code}에 예상 오류 ${rule}을(를) 추가했습니다. 다시 실행하면 적용됩니다.`);
+      // 지난 판정은 그대로이고, 등록했다는 표시만 새로 읽는다.
+      const next = await api.getResult({ resultId });
+      set((s) => (s.result?.id === resultId ? { result: next } : {}));
+    });
   },
   setEnv: (envId) => set({ envId }),
   async setTheme(theme) {

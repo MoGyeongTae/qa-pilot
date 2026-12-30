@@ -3,11 +3,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
-  type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
+  type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type ExecutionMode, type LlmProvider, type LoginSession,
 } from '@qa-pilot/core';
 import { PROVIDERS, type AppState, type Events, type KeyClearReason, type ProviderKind, type RunProgress, type Settings, type ViewportKind } from '../shared/api';
 import type { ThemeId } from '../shared/themes';
 import { Store, type EnvRow, type RunCaseRow } from './db';
+import { readRules } from './db/client';
 import { SecretStore } from './secrets';
 
 type Emit = <K extends keyof Events>(name: K, payload: Events[K]) => void;
@@ -16,6 +17,7 @@ interface Job { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; hea
 /** 필요할 때 한 번만 만든다. 만들지 못하면 이유를 담는다. */
 type Ai = () => Promise<{ provider: LlmProvider } | { problem: string }>;
 const SETTINGS_DAMAGED = '저장된 설정이 손상되어 AI를 호출하지 않았습니다. 설정에서 AI 연결을 확인하고 다시 저장해 주세요.';
+const RULES_DAMAGED = '저장된 예상 오류 규칙이 손상되어 실행하지 않았습니다. 필수 오류를 확인하지 못한 채 통과할 수 있기 때문입니다. 케이스 편집에서 규칙을 다시 등록해 주세요.';
 const CACHE_ONLY = '캐시 (AI 호출 없음)';
 
 export class Service {
@@ -175,12 +177,21 @@ export class Service {
   async importSpec(siteId: number, file: string) {
     if (statSync(file).size > 1_000_000) throw new Error('파일이 너무 큽니다. (최대 1MB)');
     const spec = parseQaSpec(await readFile(file, 'utf8'));
+    if (spec.problems) throw new Error(`예상 오류를 읽지 못해 가져오지 않았습니다. ${spec.problems.slice(0, 3).join(' ')}${spec.problems.length > 3 ? ` 외 ${spec.problems.length - 3}건` : ''}`);
     if (!spec.suites.length) throw new Error('파일에서 체크리스트를 찾지 못했습니다.');
     const result = this.store.importSpec(siteId, spec);
     this.emit('changed', {});
     return result;
   }
   exportSpec(siteId: number, file: string) { return writeFile(file, serializeQaSpec(this.store.exportSpec(siteId)), 'utf8'); }
+
+  /** 실행이 끝난 리포트에서만 등록한다. 실행 중인 케이스는 시작할 때의 규칙을 쓰므로 바꿔도 적용되지 않는다. */
+  addExpectedError(resultId: number, index: number) {
+    if (this.runAbort) throw new Error('실행 중에는 예상 오류를 추가할 수 없습니다. 실행이 끝난 뒤 다시 시도해 주세요.');
+    const added = this.store.addExpectedError(resultId, index);
+    this.emit('changed', {});
+    return added;
+  }
 
   // ── 로그인 세션 ──
   async startLogin(envId: number) {
@@ -253,7 +264,8 @@ export class Service {
     return { runId: firstId };
   }
   private cache(job: Job, c: RunCaseRow, viewport: ViewportKind): CaseCache | null { return job.forceAi ? null : this.store.getCache(c, viewport); }
-  private cachedCount(job: Job): number { return job.cases.flatMap((c) => job.viewports.filter((v) => this.cache(job, c, v))).length; }
+  /** AI 없이 끝나는 실행의 수. 규칙이 손상된 케이스는 실행하지 않는다. */
+  private cachedCount(job: Job): number { return job.cases.flatMap((c) => job.viewports.filter((v) => readRules(c.expected_errors_json).damaged || this.cache(job, c, v))).length; }
   private async modelLabel(job: Job, ai: Ai): Promise<string> {
     if (this.cachedCount(job) === job.cases.length * job.viewports.length) return CACHE_ONLY;
     const r = await ai();
@@ -277,6 +289,7 @@ export class Service {
         const browser = await launchBrowser({ headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) });
         try {
           for (const testCase of job.cases) {
+            const { rules: expectedErrors, damaged: rulesDamaged } = readRules(testCase.expected_errors_json);
             for (const viewport of job.viewports) {
               if (signal.aborted) break;
               const cache = this.cache(job, testCase, viewport);
@@ -288,11 +301,11 @@ export class Service {
               const report = (stepTitle: string) => this.emit('run', (this.progress = { ...base, stepTitle }));
               report(base.stepTitle);
               // 자가복구를 껐으면 AI 연결을 만들지도 않는다. 켰어도 여기서는 준비만 하고 부르지 않으며, 연결할 수 없으면 복구 없이 실행한다.
-              const link: { provider?: LlmProvider; problem?: string } = cache && !s.selfHealingEnabled ? {} : await ai();
-              const result = link.problem !== undefined && !cache ? unavailable(link.problem) : await runCase({
+              const link: { provider?: LlmProvider; problem?: string } = rulesDamaged || (cache && !s.selfHealingEnabled) ? {} : await ai();
+              const result = rulesDamaged ? notRun(RULES_DAMAGED, executionMode) : link.problem !== undefined && !cache ? notRun(`캐시가 없어 AI로 실행해야 하지만 연결할 수 없습니다: ${link.problem}`, 'ai') : await runCase({
                 ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, browser, viewport, signal, baseUrl: job.env.base_url, env: job.env.kind, artifactsDir: this.resultDir(runId, resultId),
                 storageStatePath: this.sessionFile(site.id, job.env.kind), maxSteps: s.maxSteps, timeoutMs: s.timeoutSec * 1000, slowApiMs: s.slowApiMs,
-                failOnHardErrors: s.failOnHardErrors, selfHealingEnabled: s.selfHealingEnabled,
+                failOnHardErrors: s.failOnHardErrors, failOn4xx: s.failOn4xx, failOnConsoleError: s.failOnConsoleError, expectedErrors, selfHealingEnabled: s.selfHealingEnabled,
                 onHeal: (i) => { base.healing = true; report(`${i}번 스텝의 요소를 AI가 다시 찾는 중`); }, onStep: (step) => report(`${step.index}. ${step.title}`),
               });
               const { proposed } = this.store.recordResult({
@@ -369,7 +382,7 @@ export class Service {
   }
 }
 
-/** 캐시 없는 케이스를 AI 연결 없이 만났을 때의 결과. 같은 실행의 캐시 있는 케이스는 계속한다. */
-function unavailable(problem: string): CaseRunResult {
-  return { status: 'error', summary: `캐시가 없어 AI로 실행해야 하지만 연결할 수 없습니다: ${problem}`, steps: [], diagnostics: [], durationMs: 0, usage: { inputTokens: 0, outputTokens: 0, llmCalls: 0 }, executionMode: 'ai' };
+/** 브라우저를 열지 않고 끝낸 케이스의 결과. 같은 실행의 다른 케이스는 계속한다. */
+function notRun(summary: string, executionMode: ExecutionMode): CaseRunResult {
+  return { status: 'error', summary, steps: [], diagnostics: [], durationMs: 0, usage: { inputTokens: 0, outputTokens: 0, llmCalls: 0 }, executionMode };
 }

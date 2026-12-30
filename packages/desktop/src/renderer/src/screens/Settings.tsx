@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ProviderKind, Settings } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { Field, Header, keyClearNotice, VIEWPORT_LABEL } from '../util';
+import { Field, Header, keyClearNotice, keyToSave, VIEWPORT_LABEL } from '../util';
 import { CliFields } from '../components/CliFields';
 import { ThemePicker } from '../components/ThemePicker';
 
@@ -23,7 +23,7 @@ export function SettingsScreen() {
   // API 주소가 바뀌면 이전 키가 지워지므로 설정을 먼저 저장한 뒤 새 키를 등록한다.
   const save = () => attempt(async () => {
     const { keyClearReason } = await api.saveSettings(s);
-    const newKey = key.trim();
+    const newKey = keyToSave(s.connection, key);
     if (newKey) {
       await api.setApiKey({ provider: s.provider, key: newKey }).catch((e: Error) => {
         throw new Error([e.message, keyClearNotice(keyClearReason, null)].filter(Boolean).join(' '));
@@ -56,7 +56,7 @@ export function SettingsScreen() {
           <div role="radiogroup" aria-label="AI 연결 방식" className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-line bg-canvas p-1">
             {([['api', 'API Key (BYOK)'], ['cli', '로컬 CLI']] as const).map(([value, label]) => (
               <label key={value} className={`cursor-pointer rounded-md px-2 py-1.5 text-center text-xs font-semibold has-focus-visible:outline-2 has-focus-visible:outline-info ${s.connection === value ? 'bg-hover inset-ring inset-ring-line' : 'text-dim'}`}>
-                <input type="radio" name="connection" className="sr-only" checked={s.connection === value} onChange={() => patch({ connection: value })} />{label}
+                <input type="radio" name="connection" className="sr-only" checked={s.connection === value} onChange={() => { patch({ connection: value }); setKey(''); }} />{label}
               </label>
             ))}
           </div>
@@ -106,7 +106,13 @@ export function SettingsScreen() {
             <select className="input w-full" value={s.defaultViewport} onChange={(e) => patch({ defaultViewport: e.target.value as Settings['defaultViewport'] })}><option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option></select>
           </Field>
           <label className="mb-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={s.headed} onChange={(e) => patch({ headed: e.target.checked })} />기본으로 브라우저를 보며 실행 (Headed)</label>
-          <label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={s.failOnHardErrors} onChange={(e) => patch({ failOnHardErrors: e.target.checked })} />사이트의 5xx·미처리 예외가 있으면 실패로 처리</label>
+          <fieldset className="mt-3 mb-3 rounded-[7px] border border-line p-2.5" aria-describedby="policy-help">
+            <legend className="px-1 text-xs font-semibold">오류 판정 기준</legend>
+            <p id="policy-help" className="mb-2 text-[11px]">화면 검증을 통과해도 등록 사이트에서 아래 오류가 나면 실패로 처리합니다. 케이스에 예상 오류로 등록한 것과 외부 사이트의 오류는 제외합니다.</p>
+            {([['failOnHardErrors', '5xx · 미처리 예외 발생 시 실패'], ['failOn4xx', '1st-party 4xx(400~499) 발생 시 실패'], ['failOnConsoleError', 'console.error 발생 시 실패']] as const).map(([k, label]) => (
+              <label key={k} className="mb-1.5 flex items-center gap-2 text-xs last:mb-0"><input type="checkbox" checked={s[k]} onChange={(e) => patch({ [k]: e.target.checked })} />{label}</label>
+            ))}
+          </fieldset>
           <label className="mb-1 flex items-center gap-2 text-xs"><input type="checkbox" role="switch" aria-describedby="heal-help" checked={s.selfHealingEnabled} onChange={(e) => patch({ selfHealingEnabled: e.target.checked })} />자가복구 (Self-Healing)</label>
           <p id="heal-help" className="mb-3 pl-5 text-[11px]">캐시로 실행하다 요소를 못 찾으면 AI가 대신할 요소를 찾아 이어서 실행합니다(케이스당 최대 2스텝, AI 사용량 발생). 찾은 요소는 내가 수락한 뒤에만 캐시에 반영됩니다.</p>
           <Field label="로컬 데이터 폴더 (SQLite · 스크린샷 · 세션)">

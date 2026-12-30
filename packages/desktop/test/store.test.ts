@@ -205,7 +205,7 @@ describe('트랜잭션', () => {
       expect(db.raw.pragma('user_version', { simple: true })).toBe(0);
       db.raw.exec('DROP TABLE test_cases');
       migrate(db);
-      expect(db.raw.pragma('user_version', { simple: true })).toBe(4);
+      expect(db.raw.pragma('user_version', { simple: true })).toBe(5);
     } finally { db.close(); }
   });
 });

@@ -385,3 +385,33 @@ describe('실행 기록 목록을 다시 읽는 때', () => {
     expect(key()).not.toBe(before);
   });
 });
+
+describe('예상 오류로 추가', () => {
+  it('보고 있는 결과에 등록하고, 등록 표시만 새로 읽는다', async () => {
+    await start();
+    await openResult(7, run(3, 1, [row(7)]));
+    void store().expectError(2);
+    await take('addExpectedError', { resultId: 7, index: 2 }).resolve({ code: 'TC-01', rule: 'HTTP 403 /api/admin' });
+    expect(store().toast).toEqual(expect.objectContaining({ kind: 'ok', text: expect.stringContaining('TC-01에 예상 오류 HTTP 403 /api/admin') }));
+    await take('getResult', { resultId: 7 }).resolve(result(7, 3, { registered: [2] }));
+    expect(store().result!.registered).toEqual([2]);
+  });
+  it('거절되면 이유를 알리고 화면은 그대로 둔다', async () => {
+    await start();
+    await openResult(7, run(3, 1, [row(7)]));
+    const before = store().result;
+    void store().expectError(0);
+    await take('addExpectedError').reject('이미 등록한 예상 오류입니다.');
+    expect(store()).toMatchObject({ result: before, toast: { kind: 'err', text: '이미 등록한 예상 오류입니다.' } });
+  });
+  it('응답을 기다리는 동안 다른 결과를 열었으면 덮지 않는다', async () => {
+    await start();
+    await openResult(7, run(3, 1, [row(7)]));
+    void store().expectError(0);
+    await take('addExpectedError').resolve({ code: 'TC-01', rule: 'x' });
+    const late = take('getResult', { resultId: 7 });
+    await openResult(8, run(4, 1, [row(8)]));
+    await late.resolve(result(7, 3));
+    expect(store().result!.id).toBe(8);
+  });
+});

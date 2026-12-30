@@ -69,6 +69,8 @@ export class Store {
   addCase(siteId: number, suiteId: number | null, title: string) { this.sites.addCase(siteId, suiteId, title); }
   addSuites(siteId: number, suites: QaSuite[]): number { return this.sites.addSuites(siteId, suites); }
   updateCase(id: number, c: CaseInput) { this.sites.updateCase(id, c); }
+  /** 리포트의 오류 하나를 그 케이스의 예상 오류로 등록한다. */
+  addExpectedError(resultId: number, index: number): { code: string; rule: string } { return this.sites.addExpectedError(resultId, index); }
   setCasesEnabled(ids: number[], enabled: boolean) { this.sites.setCasesEnabled(ids, enabled); }
   deleteCase(id: number) { this.sites.deleteCase(id); }
   exportSpec(siteId: number): QaSpec { return this.sites.exportSpec(siteId); }

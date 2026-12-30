@@ -43,13 +43,15 @@ export class CacheStore {
 
   // ── 복구 제안 ──
   private healRow(caseId: number, viewport: ViewportKind) {
-    return this.db.one<HealRow>('SELECT * FROM pending_heals WHERE case_id = ? AND viewport = ?', caseId, viewport);
+    return this.db.one<HealRow>('SELECT p.*, r.expected_errors_json run_rules FROM pending_heals p JOIN run_results r ON r.id = p.result_id WHERE p.case_id = ? AND p.viewport = ?', caseId, viewport);
   }
   /** 지금 케이스와 확정 캐시에 그대로 적용할 수 있으면 제안한 캐시, 아니면 이유. */
   private checkHeal(row: HealRow, c: RunCaseRow, current: CaseCache | null): { cache: CaseCache } | { problem: string } {
     const proposed = parseCaseCache(readCache(row));
     if (!proposed) return { problem: '복구 제안이 손상되었거나 이 버전에서 읽을 수 없는 형식이라 수락할 수 없습니다.' };
     if (proposed.specHash !== specHash(c)) return { problem: '복구 제안이 나온 뒤 케이스 내용이 바뀌어 수락할 수 없습니다. 다시 실행해 주세요.' };
+    // 제안은 그 실행이 통과했다는 것이 근거다. 규칙이 달라졌으면 지금도 통과하는지 알 수 없다.
+    if ((row.run_rules ?? '[]') !== c.expected_errors_json) return { problem: '복구 제안이 나온 뒤 예상 오류 규칙이 바뀌어 수락할 수 없습니다. 다시 실행해 주세요.' };
     if (!current || JSON.stringify(current.steps) !== row.base_steps_json) return { problem: '복구 제안이 나온 뒤 저장된 캐시가 바뀌어 수락할 수 없습니다. 다시 실행해 주세요.' };
     return { cache: proposed };
   }
@@ -57,7 +59,8 @@ export class CacheStore {
   saveHeal(caseId: number, viewport: ViewportKind, resultId: number, base: CaseCache, proposed: CaseCache): boolean {
     return this.db.transaction(() => {
       const c = this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId);
-      const row: HealRow = { result_id: resultId, format_version: proposed.version, spec_hash: proposed.specHash, base_steps_json: JSON.stringify(base.steps), steps_json: JSON.stringify(proposed.steps), created_at: Date.now() };
+      const run_rules = this.db.one<{ expected_errors_json: string | null }>('SELECT expected_errors_json FROM run_results WHERE id = ?', resultId)?.expected_errors_json ?? null;
+      const row: HealRow = { run_rules, result_id: resultId, format_version: proposed.version, spec_hash: proposed.specHash, base_steps_json: JSON.stringify(base.steps), steps_json: JSON.stringify(proposed.steps), created_at: Date.now() };
       if (!c || 'problem' in this.checkHeal(row, c, this.getCache(c, viewport))) return false;
       this.db.exec(`INSERT OR REPLACE INTO pending_heals (case_id, viewport, result_id, format_version, spec_hash, base_steps_json, steps_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         caseId, viewport, row.result_id, row.format_version, row.spec_hash, row.base_steps_json, row.steps_json, row.created_at);
@@ -92,7 +95,7 @@ export class CacheStore {
   /** 지금 수락할 수 있고 바뀐 요소가 있는 제안만 보여 준다. */
   pendingHeals({ siteId, runId }: HealFilter = {}): PendingHealItem[] {
     return this.db.all<RunCaseRow & HealRow & { viewport: ViewportKind; site_id: number; site_name: string; run_id: number; env_kind: EnvKind; heals_json: string | null; cache_version: number; cache_hash: string; cache_steps: string }>(`
-      SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, p.*, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_kind, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
+      SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, c.expected_errors_json, p.*, r.expected_errors_json run_rules, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_kind, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
       FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id
         JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id JOIN cached_steps k ON k.case_id = p.case_id AND k.viewport = p.viewport
       WHERE (:siteId IS NULL OR t.site_id = :siteId) AND (:runId IS NULL OR r.run_id = :runId) ORDER BY p.created_at DESC, p.result_id DESC`, { siteId: siteId ?? null, runId: runId ?? null }).flatMap((h) => {
@@ -115,7 +118,7 @@ export class CacheStore {
     const index = <T extends { case_id: number; viewport: string }>(rows: T[]) => new Map(rows.map((r) => [key(r), r]));
     const caches = index(this.db.all<CacheRow>(`SELECT k.* FROM cached_steps k JOIN test_cases c ON c.id = k.case_id JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ?`, siteId));
     const heals = index(this.db.all<ProposalRow>(`
-      SELECT p.*, r.run_id, r.steps_json result_steps_json, r.heals_json, run.env_kind
+      SELECT p.*, r.expected_errors_json run_rules, r.run_id, r.steps_json result_steps_json, r.heals_json, run.env_kind
       FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id WHERE t.site_id = ?`, siteId));
     // 지금 내용으로 통과한 최근 AI 실행이 캐시를 만들지 못했다면 그 이유를 보여 준다. 케이스 내용의 해시는 SQL로 구할 수 없어 목록으로 넘긴다.
     const wanted = cases.flatMap((c) => { const hash = specHash(c); return VIEWPORT_KINDS.map((v) => [c.id, v, hash]); });
