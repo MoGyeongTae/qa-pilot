@@ -5,7 +5,7 @@ import {
   crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
   type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
 } from '@qa-pilot/core';
-import { PROVIDERS, type AppState, type Events, type ProviderKind, type RunProgress, type Settings, type ViewportKind } from '../shared/api';
+import { PROVIDERS, type AppState, type Events, type KeyClearReason, type ProviderKind, type RunProgress, type Settings, type ViewportKind } from '../shared/api';
 import type { ThemeId } from '../shared/themes';
 import { Store, type EnvRow, type RunCaseRow } from './db';
 import { SecretStore } from './secrets';
@@ -325,17 +325,17 @@ export class Service {
 
   // ── 설정 ──
   theme(): ThemeId { return this.store.getTheme() ?? this.fallbackTheme; }
-  async saveSettings(next: Settings): Promise<{ keyCleared: boolean }> {
+  async saveSettings(next: Settings): Promise<{ keyClearReason: KeyClearReason | null }> {
     const { settings: prev, damaged } = this.store.readSettings();
     const host = (u: string) => (u ? new URL(u).host : 'api.openai.com');
     // 설정이 손상되었거나 주소로 읽을 수 없으면 이전 서버를 알 수 없다.
     const prevHost = damaged || (prev.openaiBaseUrl && !URL.canParse(prev.openaiBaseUrl)) ? null : host(prev.openaiBaseUrl);
     // 저장된 키가 새 서버로 전송되지 않도록, API 서버가 바뀌었거나 이전 서버를 모르면 키를 지우고 다시 입력받는다.
-    const keyCleared = prevHost !== host(next.openaiBaseUrl) && this.secrets.has('openai');
-    if (keyCleared) await this.secrets.set('openai', '');
+    const keyClearReason = prevHost === host(next.openaiBaseUrl) || !this.secrets.has('openai') ? null : prevHost === null ? 'damaged' : 'host_changed';
+    if (keyClearReason) await this.secrets.set('openai', '');
     this.store.saveSettings(next);
     this.emit('changed', {});
-    return { keyCleared };
+    return { keyClearReason };
   }
   async setApiKey(provider: ProviderKind, key: string) {
     await this.secrets.set(provider, key);

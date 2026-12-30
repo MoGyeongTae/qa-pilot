@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ProviderKind, Settings } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { Field, Header, VIEWPORT_LABEL } from '../util';
+import { Field, Header, keyClearNotice, VIEWPORT_LABEL } from '../util';
 import { CliFields } from '../components/CliFields';
 import { ThemePicker } from '../components/ThemePicker';
 
@@ -22,15 +22,24 @@ export function SettingsScreen() {
 
   // API 주소가 바뀌면 이전 키가 지워지므로 설정을 먼저 저장한 뒤 새 키를 등록한다.
   const save = () => attempt(async () => {
-    const { keyCleared } = await api.saveSettings(s);
-    if (key.trim()) await api.setApiKey({ provider: s.provider, key: key.trim() });
+    const { keyClearReason } = await api.saveSettings(s);
+    const newKey = key.trim();
+    if (newKey) {
+      await api.setApiKey({ provider: s.provider, key: newKey }).catch((e: Error) => {
+        throw new Error([e.message, keyClearNotice(keyClearReason, null)].filter(Boolean).join(' '));
+      });
+    }
     setKey('');
-    notify(keyCleared && !key.trim() ? 'err' : 'ok', keyCleared && !key.trim() ? 'API 주소가 바뀌어 기존 OpenAI 키를 삭제했습니다. 새 키를 등록해 주세요.' : '설정을 이 PC에 저장했습니다.');
-    return true;
+    const notice = keyClearNotice(keyClearReason, newKey ? s.provider : null);
+    notify(notice ? 'err' : 'ok', notice ?? '설정을 이 PC에 저장했습니다.');
+    return { notice };
   });
   const test = async () => {
     setTesting(true);
-    if (await save()) await attempt(async () => notify('ok', (await api.testProvider()).message));
+    const saved = await save();
+    // 결과가 키를 지웠다는 안내를 바로 덮으므로 함께 보인다.
+    const show = (kind: 'ok' | 'err', message: string) => notify(saved?.notice ? 'err' : kind, [message, saved?.notice].filter(Boolean).join(' '));
+    if (saved) await api.testProvider().then((r) => show('ok', r.message), (e: Error) => show('err', e.message));
     setTesting(false);
   };
 

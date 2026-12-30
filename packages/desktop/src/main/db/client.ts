@@ -9,8 +9,10 @@ export class DbClient {
   constructor(file: string) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
     this.raw = new Database(file);
-    this.raw.pragma('journal_mode = WAL');
-    this.raw.pragma('foreign_keys = ON');
+    closeOnError(this, () => {
+      this.raw.pragma('journal_mode = WAL');
+      this.raw.pragma('foreign_keys = ON');
+    });
   }
   close() { this.raw.close(); }
 
@@ -19,6 +21,16 @@ export class DbClient {
   exec(sql: string, ...args: unknown[]) { return Number(this.raw.prepare(sql).run(...args).lastInsertRowid); }
   /** 도중에 던지면 모두 되돌린다. 안에서 다시 불러도 된다. */
   transaction<T>(f: () => T): () => T { return this.raw.transaction(f); }
+}
+
+/** 여는 도중에 실패하면 연결을 닫고 원래 오류를 던진다. 닫다가 난 오류가 원래 오류를 가리지 않게 한다. */
+export function closeOnError(db: { close(): void }, open: () => void) {
+  try {
+    open();
+  } catch (e) {
+    try { db.close(); } catch { /* 원래 오류를 알린다 */ }
+    throw e;
+  }
 }
 
 /** 아직 확인하지 않아 어떤 값이 들어 있는지 모르는 객체 */

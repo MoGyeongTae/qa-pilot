@@ -319,7 +319,20 @@ describe('리포트 열기', () => {
     void store().openResult(12, 'filter');
     await take('getSite').resolve(site(2));
     await take('getResult').resolve(result(12, 1));
+    expect(waiting()).toEqual([]);
     expect(store()).toMatchObject({ screen: 'workspace', site: { id: 2 }, result: { id: 11 } });
+  });
+  it('보던 리포트를 새로 고치던 응답은 새로 연 리포트를 덮어쓰지 않는다', async () => {
+    await start();
+    await openResult(11, run(1, 1, [row(11, { status: 'running' })], 'running'));
+    changed();
+    await take('getState').resolve(app([1]));
+    const slow = take('getResult');
+    await openResult(21, run(2, 1, [row(21)]));
+    await slow.resolve(result(11, 1));
+    void take('getRun').resolve(run(1, 1, [row(11)]));
+    await take('getComparison').resolve(comparison());
+    expect(store()).toMatchObject({ result: { id: 21 }, resultRun: { id: 2 } });
   });
   it('기준을 고른 뒤 다른 케이스로 옮기면 늦게 온 비교와 그 실패를 버린다', async () => {
     await start();
