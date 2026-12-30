@@ -35,7 +35,9 @@ export class Store {
   close() { this.db.close(); }
 
   // ── 설정 ──
-  getSettings(): Settings { return this.sites.getSettings(); }
+  getSettings(): Settings { return this.sites.readSettings().settings; }
+  /** damaged: 저장된 설정을 읽지 못해 일부나 전부가 기본값인지. 이때는 사용자가 고른 AI 연결을 알 수 없다. */
+  readSettings(): { settings: Settings; damaged: boolean } { return this.sites.readSettings(); }
   saveSettings(s: Settings) { this.sites.saveSettings(s); }
   /** 고른 적이 없거나 알 수 없는 값이면 null */
   getTheme(): ThemeId | null { return this.sites.getTheme(); }

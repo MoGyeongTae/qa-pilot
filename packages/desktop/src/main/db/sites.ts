@@ -11,10 +11,15 @@ export class SiteStore {
   constructor(private db: DbClient, private cache: CacheStore, private dashboard: Dashboard) {}
 
   // ── 설정 ──
-  /** 깨졌거나 형식이 다른 값은 기본값으로 읽는다. 저장된 값은 건드리지 않는다. */
-  getSettings(): Settings {
+  /**
+   * 깨졌거나 형식이 다른 값은 기본값으로 읽고 damaged로 알린다. 저장된 값은 건드리지 않는다.
+   * 저장한 적이 없거나 이전 버전에 없던 항목이 빠진 것은 손상이 아니다.
+   */
+  readSettings(): { settings: Settings; damaged: boolean } {
     const row = this.db.one<{ value: string }>(`SELECT value FROM app_settings WHERE key = 'settings'`);
-    return withDefaults(DEFAULT_SETTINGS, parseJson<unknown>(row?.value, null));
+    let damaged = false;
+    const settings = withDefaults(DEFAULT_SETTINGS, row ? parseJson<unknown>(row.value, null) : undefined, () => { damaged = true; });
+    return { settings, damaged };
   }
   /** 고른 적이 없거나 알 수 없는 값이면 null */
   getTheme(): ThemeId | null {
@@ -206,14 +211,16 @@ export class SiteStore {
   }
 }
 
-/** 기본값과 형식이 같은 값만 저장된 것을 쓴다. 기본값에 없는 항목은 그대로 둔다. */
-function withDefaults<T extends object>(base: T, saved: unknown): T {
+/** 기본값과 형식이 같은 값만 저장된 것을 쓴다. 있는 값의 형식이 다르면 onBad를 부른다. 기본값에 없는 항목은 그대로 둔다. */
+function withDefaults<T extends object>(base: T, saved: unknown, onBad: () => void): T {
   const from = isRecord(saved) ? saved : {};
+  if (saved !== undefined && !isRecord(saved)) onBad();
   const known = Object.entries(base).map(([key, value]) => {
     const s = from[key];
-    if (isRecord(value)) return [key, withDefaults(value, s)];
-    if (Array.isArray(value)) return [key, Array.isArray(s) && s.every((x) => typeof x === 'string') ? s : [...value]];
-    return [key, typeof s === typeof value ? s : value];
+    if (isRecord(value)) return [key, withDefaults(value, s, onBad)];
+    if (Array.isArray(value) ? Array.isArray(s) && s.every((x) => typeof x === 'string') : typeof s === typeof value) return [key, s];
+    if (s !== undefined) onBad();
+    return [key, Array.isArray(value) ? [...value] : value];
   });
   return { ...base, ...from, ...Object.fromEntries(known) } as T;
 }
