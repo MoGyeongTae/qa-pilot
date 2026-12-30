@@ -164,7 +164,7 @@ const review = scenario('검토', async (x) => {
   assert.deepEqual([db((d) => d.prepare('PRAGMA user_version').get().user_version), cached()], [7, accepted]);
   await x.nav(/설정/);
   assert.equal(await toggle().isChecked(), false);
-  ok('끄면 LLM 0회로 바로 실패, 재시작 뒤에도 꺼짐, 이전(v2→v6)을 다시 적용해도 그대로');
+  ok('끄면 LLM 0회로 바로 실패, 재시작 뒤에도 꺼짐, 이전(v2→v7)을 다시 적용해도 그대로');
 
   // 6. 켰지만 연결이 없음
   await x.qa(async () => { const { settings } = await window.qa.getState(); await window.qa.saveSettings({ ...settings, provider: 'anthropic', selfHealingEnabled: true }); });

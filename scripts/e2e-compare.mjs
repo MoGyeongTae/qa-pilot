@@ -297,12 +297,12 @@ await e2e({ name: 'compare', done: '회귀 비교 E2E 통과', calm: true, missi
   await badge('비교 대상 없음').waitFor();
   ok('깨진 JSON과 삭제된 케이스가 있어도 리포트가 열리고 이유를 표시');
 
-  // 9. 이전(v3→v6)을 다시 적용
+  // 9. 이전(v3→v7)을 다시 적용
   await t.close();
   const saved = () => db((d) => JSON.stringify(d.prepare('SELECT * FROM run_results ORDER BY id').all()));
   const before = saved();
   db((d) => d.exec('PRAGMA user_version = 3'));
   await open();
   assert.deepEqual([db((d) => d.prepare('PRAGMA user_version').get().user_version), saved()], [7, before]);
-  ok('이전(v3→v6)을 다시 적용해도 결과가 그대로');
+  ok('이전(v3→v7)을 다시 적용해도 결과가 그대로');
 });

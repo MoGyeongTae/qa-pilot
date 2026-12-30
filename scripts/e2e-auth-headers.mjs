@@ -1,6 +1,7 @@
 // 인증 헤더를 실제 Electron 앱으로 확인한다. 유출은 서버가 실제로 받은 요청 헤더로 본다.
 // [실행] v6 DB → 비로그인은 401 → 헤더만 등록한 프로필로 200 통과(AI, 캐시), 외부 서버에는 0건 → 화면·IPC·이벤트·AI 요청에 값 없음 → 로그인만 삭제
 //        → 손상·만료 차단 → 재스캔 → 주소 변경 때 파기 → 전체 삭제 → 데이터 폴더와 로그에 평문 없음.
+// [키보드] 버튼이 사라진 뒤에도 Esc가 맨 위의 창 하나만 닫는지, 옮긴 포커스를 뺏지 않는지 본다.
 // [화면] 이름이 64자인 헤더 10개를 최소 창에서 본다. QA_PILOT_SHOT_DIR을 지정하면 6종 테마로 캡처한다.
 // 가짜 토큰, 이 파일의 작은 사이트 두 개, 모의 LLM만 쓴다. 임시 데이터 폴더를 지우고 끝난다. 로그인 창이 잠깐 뜬다.
 import assert from 'node:assert/strict';
@@ -316,6 +317,161 @@ flows.push(e2e({ name: 'auth-headers', label: '화면', calm: true, missingShots
   await t.themes('13l-auth-headers-settings');
   await t.narrow('13l-auth-headers-settings-narrow');
   ok('64자 이름 10개: 워크스페이스, 세션 메뉴, 헤더 관리, 리포트, 대시보드, 설정이 최소 창에서 넘치지 않음');
+}));
+
+flows.push(e2e({ name: 'auth-headers', label: '키보드', calm: true, missingShots: true }, async (t) => {
+  const { qa, nav, ok, dataDir } = t;
+  const url = await t.serve((_req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'sid=fake-cookie; Path=/; Max-Age=864000' }).end('<!doctype html><title>가게</title><link rel="icon" href="data:,"><h1>주문 목록</h1>'); });
+  t.db((d) => seed(d, url));
+  const page = await t.open();
+  const names = Array.from({ length: 10 }, (_, i) => `X-Key-${'ABCDEFGHIJ'[i]}`);
+  const { key: profileKey } = await qa(() => window.qa.saveProfile({ siteId: 1, name: '관리자', memo: '', useIn: 1 }));
+  const file = join(dirname(sessionFile(dataDir, 1, ENV, profileKey)), 'headers.enc');
+  const add = (list) => qa(async ([key, l]) => { for (const name of l) await window.qa.saveHeader({ envId: 1, profileKey: key, name, value: 'fake-value-1', replace: false }); }, [profileKey, list]);
+  const login = async () => {
+    await page.reload();
+    await nav(/내 가게/);
+    await qa((key) => window.qa.startLogin({ envId: 1, profileKey: key }), profileKey);
+    await page.getByRole('button', { name: '로그인 완료 · 저장' }).click();
+    await page.getByText('로그인 창이 열려 있습니다.').waitFor({ state: 'detached' });
+  };
+  const menu = page.getByRole('button', { name: /^세션 선택:/ });
+  const box = page.getByRole('dialog', { name: '세션 선택' });
+  const manager = page.getByRole('dialog', { name: '인증 헤더' });
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const esc = () => page.keyboard.press('Escape');
+  const shown = async (...expected) => {
+    await page.waitForTimeout(150);
+    assert.deepEqual([await box.isVisible(), await manager.isVisible()], expected, '[세션 메뉴, 헤더 관리]가 열려 있는지');
+  };
+  const focused = (locator) => locator.evaluate((e) => e === document.activeElement);
+  const openManager = async () => { await menu.click(); await button('관리자 인증 헤더').press('Enter'); await manager.waitFor(); };
+  /** 헤더 관리에서 Esc 한 번에 그 창만, 다시 한 번에 세션 메뉴만 닫히는지 */
+  const closesOneByOne = async () => { await esc(); await shown(true, false); await esc(); await shown(false, false); assert.ok(await focused(menu), '메뉴를 닫으면 버튼으로 돌아가야 한다'); };
+  // 하나가 실패해도 나머지를 확인해 한꺼번에 알린다. 시작할 때마다 화면을 새로 연다.
+  const failed = [];
+  const check = async (what, body) => {
+    await page.reload();
+    await nav(/내 가게/);
+    await menu.waitFor();
+    page.setDefaultTimeout(5000);
+    try { await body(); } catch (e) { failed.push(`${what}: ${String(e.message).split('\n').slice(0, 1)}`); } finally { page.setDefaultTimeout(20_000); }
+  };
+
+  await add(names);
+  await check('10개가 찬 상태에서 교체', async () => {
+    await openManager();
+    await button('X-Key-A 새 값으로 교체').press('Enter');
+    await manager.getByLabel('X-Key-A의 새 값').fill('fake-value-2');
+    await page.keyboard.press('Enter');
+    await manager.getByText('암호화해 저장했습니다.').waitFor();
+    await closesOneByOne();
+  });
+  await check('저장하는 사이에 옮긴 포커스', async () => {
+    await openManager();
+    await button('X-Key-B 새 값으로 교체').press('Enter');
+    await manager.getByLabel('X-Key-B의 새 값').fill('fake-value-2');
+    // 저장을 보낸 바로 뒤, 답이 오기 전에 다른 버튼으로 옮긴다.
+    await manager.getByRole('button', { name: '교체', exact: true }).evaluate((b) => { b.form.requestSubmit(); [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent === '닫기').focus(); });
+    await manager.getByText('암호화해 저장했습니다.').waitFor();
+    assert.ok(await focused(button('닫기')), '사용자가 옮긴 포커스를 뺏으면 안 된다');
+  });
+  await check('10개가 찬 상태에서 삭제', async () => {
+    await openManager();
+    await button('X-Key-J 삭제').press('Enter');
+    await button('X-Key-J 정말 삭제').press('Enter');
+    await manager.getByText('X-Key-J 헤더를 삭제했습니다.').waitFor();
+    await closesOneByOne();
+  });
+  await check('겹친 창과 누르고 있는 Esc', async () => {
+    await openManager();
+    await page.keyboard.down('Escape');
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    await shown(true, false);
+    await button('관리자 편집').click();
+    const form = page.getByRole('dialog', { name: '세션 편집' });
+    await form.waitFor();
+    await esc();
+    await form.waitFor({ state: 'detached' });
+    await shown(true, false);
+    await esc();
+    await shown(false, false);
+  });
+  await check('한글 조합 중의 Esc', async () => {
+    await openManager();
+    await manager.getByLabel('헤더 이름').evaluate((e) => e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })));
+    await shown(true, true);
+    await closesOneByOne();
+  });
+  await check('메뉴 밖으로 옮긴 포커스', async () => {
+    await menu.click();
+    await button('환경 편집').focus();
+    await esc();
+    await shown(false, false);
+    assert.ok(await focused(button('환경 편집')), '사용자가 옮긴 포커스를 뺏으면 안 된다');
+  });
+  await check('펼친 select', async () => {
+    await page.getByRole('button', { name: 'TC-01 편집' }).click();
+    const editor = page.getByRole('dialog', { name: 'TC-01 편집' });
+    await editor.locator('select').first().click();
+    await page.waitForTimeout(300);
+    await esc();
+    await page.waitForTimeout(150);
+    assert.ok(await editor.isVisible(), '선택 목록만 닫혀야 한다');
+    await esc();
+    await editor.waitFor({ state: 'detached' });
+  });
+  await check('다른 화면의 창에서 사라진 포커스', async () => {
+    await nav('설정');
+    await button('저장된 모든 세션 삭제').click();
+    const dialog = page.getByRole('dialog', { name: '저장된 모든 세션 삭제' });
+    await dialog.waitFor();
+    await page.evaluate(() => document.activeElement.blur());
+    await esc();
+    await dialog.waitFor({ state: 'detached' });
+  });
+  await login();
+  await check('로그인 삭제 확인을 띄운 채 닫기', async () => {
+    for (const close of [esc, () => page.getByRole('heading', { name: '내 가게' }).click()]) {
+      await menu.click();
+      await button('관리자 로그인 삭제').press('Enter');
+      await box.getByText('로그인만 삭제').waitFor();
+      await close();
+      await shown(false, false);
+      await menu.click();
+      assert.equal(await button('관리자 로그인 삭제').innerText(), '로그인 삭제');
+      await menu.click();
+    }
+  });
+  await check('헤더가 있을 때 로그인 삭제', async () => {
+    await menu.click();
+    await button('관리자 로그인 삭제').press('Enter');
+    await box.getByText('로그인만 삭제').waitFor();
+    await button('관리자 로그인 삭제').press('Enter');
+    await button('관리자 로그인 삭제').waitFor({ state: 'detached' });
+    await esc();
+    await shown(false, false);
+    assert.ok(await focused(menu));
+  });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), data: 'AAAA' }));
+  await check('손상된 헤더 모두 삭제', async () => {
+    await openManager();
+    await button('인증 헤더 모두 삭제').press('Enter');
+    await manager.getByText('인증 헤더를 모두 삭제했습니다.').waitFor();
+    await closesOneByOne();
+  });
+  await qa((key) => window.qa.clearHeaders({ envId: 1, profileKey: key }).catch(() => {}), profileKey);
+  await login();
+  await check('헤더가 없을 때 로그인 삭제', async () => {
+    await menu.click();
+    await button('관리자 로그인 삭제').press('Enter');
+    await button('관리자 로그인 삭제').waitFor({ state: 'detached' });
+    await esc();
+    await shown(false, false);
+  });
+  assert.deepEqual(failed, []);
+  ok('Esc: 교체·삭제·모두 삭제·로그인 삭제로 버튼이 사라져도 맨 위의 창 하나만 닫힘. 조합 중이거나 select를 펼쳤으면 닫지 않고, 옮긴 포커스는 그대로');
 }));
 
 if ((await Promise.all(flows)).every(Boolean)) console.log('인증 헤더 E2E 통과');
