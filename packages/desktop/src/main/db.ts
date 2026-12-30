@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import { compareResults, DEFAULT_MODELS, describeLocator, formatCode, hostKey, initialStep, isFirstScreenOnly, matchStep, mostNotable, parseCaseCache, specHash, statusChange, usableCache, type CaseCache, type CaseRunResult, type Comparable, type CrawlResult, type Diagnostic, type EnvKind, type ExecutionMode, type HealRecord, type QaSpec, type QaSuite, type StatusChange, type StepRecord, type ViewportKind } from '@qa-pilot/core';
-import type { BaselineRun, CachePreview, CacheView, CaseInput, ComparisonView, FailureView, HealView, LatestResult, PendingHealView, PendingHealItem, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
+import type { BaselineRun, CachePreview, CacheView, CaseInput, ComparisonView, DashboardView, FailureView, HealView, LatestResult, Overview, PendingHealView, PendingHealItem, ResultDetail, ResultRow, RunPoint, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
 import { isThemeId, type ThemeId } from '../shared/themes';
 
 /** 스키마 변경은 배열 끝에 추가한다. 적용된 개수를 user_version으로 관리한다. */
@@ -98,15 +98,16 @@ export const DEFAULT_SETTINGS: Settings = {
 export interface EnvRow { id: number; site_id: number; kind: EnvKind; base_url: string; host: string }
 export interface RunCaseRow { id: number; code: string; title: string; steps: string; expected: string; path: string }
 
-/** 같은 케이스의 결과 중 뷰포트별 최신 결과만 남긴 뷰. 케이스 상태는 그중 나쁜 쪽을 따른다. */
-const LATEST = `
-  SELECT * FROM (
-    SELECT r.*, s.id AS sid, s.name AS site_name,
-      ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY (r.run_id) DESC, (r.status = 'passed'), r.id DESC) AS rn
-    FROM run_results r JOIN test_cases c ON c.id = r.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id
-    WHERE r.status NOT IN ('running', 'cancelled')
-  ) WHERE rn = 1`;
+/** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
+interface LatestRow {
+  id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultRow['status']; summary: string;
+  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_kind: EnvKind; prev_status: ResultRow['status'] | null; prev_at: number | null; change: StatusChange | null;
+}
+interface DoneRun { id: number; site_id: number; env_kind: EnvKind; started_at: number; n: number; prev_id: number | null; total: number; passed: number; free: number; healed: number; failed_id: number | null; first_id: number }
+/** 대시보드의 추이에 보여 줄 완료 실행 수 */
+const TREND = 5;
 
+const ENV_ORDER = `CASE kind WHEN 'prod' THEN 0 WHEN 'staging' THEN 1 ELSE 2 END`;
 /** 취소되었거나 실행 중인 기록은 비교 기준이 되지 않는다. */
 const COMPLETED = `b.status NOT IN ('running', 'cancelled')`;
 /**
@@ -170,25 +171,57 @@ export class Store {
   }
 
   // ── 사이트 ──
-  listSites(): SiteSummary[] {
-    return this.all<{ id: number }>('SELECT id FROM sites ORDER BY created_at, id').map((r) => this.summary(r.id));
+  listSites(): SiteSummary[] { return this.dashboard().sites; }
+
+  /** 대시보드에 필요한 집계. 사이트가 많아도 쿼리 수는 같고, 결과의 스텝·진단 JSON은 읽지 않는다. */
+  dashboard(): DashboardView {
+    const latest = this.latestRows(null);
+    const runs = this.doneRuns(null);
+    const pendingHeals = this.pendingHeals();
+    return { sites: this.summaries(null, latest, runs, pendingHeals), failures: failuresOf(latest), pendingHeals, overview: overviewOf(runs) };
   }
 
-  private summary(id: number): SiteSummary {
-    const s = this.one<{ id: number; name: string; favicon: string | null }>('SELECT id, name, favicon FROM sites WHERE id = ?', id);
-    if (!s) throw new Error('사이트를 찾을 수 없습니다.');
-    const cases = this.one<{ n: number }>('SELECT COUNT(*) n FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ?', id)!.n;
-    const stat = this.one<{ executed: number; passed: number | null }>(`SELECT COUNT(*) executed, SUM(status = 'passed') passed FROM (${LATEST}) WHERE sid = ?`, id)!;
-    const last = this.one<{ at: number | null }>('SELECT MAX(started_at) at FROM test_runs WHERE site_id = ?', id)!;
-    return {
-      ...s,
-      envs: this.envs(id).map((e) => ({ id: e.id, kind: e.kind, url: e.base_url, sessionAt: this.sessionAt(id, e.kind) })),
-      caseCount: cases, executed: stat.executed, passed: stat.passed ?? 0, lastRunAt: last.at,
-    };
+  private summaries(siteId: number | null, latest: Map<number, LatestRow[]>, runs: DoneRun[], heals: PendingHealItem[]): SiteSummary[] {
+    const bySite = <T extends { site_id: number }>(rows: T[]) => { const m = new Map<number, T[]>(); for (const r of rows) (m.get(r.site_id) ?? m.set(r.site_id, []).get(r.site_id)!).push(r); return m; };
+    const where = (column: string) => (siteId === null ? '' : `WHERE ${column} = ${Number(siteId)}`);
+    const envs = bySite(this.all<EnvRow>(`SELECT * FROM site_environments ${where('site_id')} ORDER BY ${ENV_ORDER}`));
+    const cases = bySite(this.all<{ site_id: number; n: number }>(`SELECT t.site_id, COUNT(*) n FROM test_cases c JOIN test_suites t ON t.id = c.suite_id ${where('t.site_id')} GROUP BY t.site_id`));
+    const last = bySite(this.all<{ site_id: number; at: number }>(`SELECT site_id, MAX(started_at) at FROM test_runs ${where('site_id')} GROUP BY site_id`));
+    const results = bySite([...latest.values()].map((rows) => ({ site_id: rows[0]!.site_id, rows })));
+    const done = bySite(runs);
+    const reviewing = new Set(heals.map((h) => h.runId));
+    return this.all<{ id: number; name: string; favicon: string | null }>(`SELECT id, name, favicon FROM sites ${where('id')} ORDER BY created_at, id`).map((s) => {
+      const mine = results.get(s.id) ?? [];
+      const changes: SiteSummary['changes'] = {};
+      for (const { rows } of mine) { const { change } = mostNotable(rows)!; if (change) changes[change] = (changes[change] ?? 0) + 1; }
+      return {
+        ...s, changes,
+        envs: (envs.get(s.id) ?? []).map((e) => ({ id: e.id, kind: e.kind, url: e.base_url, sessionAt: this.sessionAt(s.id, e.kind) })),
+        caseCount: cases.get(s.id)?.[0]!.n ?? 0, executed: mine.length, passed: mine.filter(({ rows }) => rows[0]!.status === 'passed').length, lastRunAt: last.get(s.id)?.[0]!.at ?? null,
+        reviews: heals.filter((h) => h.siteId === s.id).length,
+        runs: (done.get(s.id) ?? []).filter((r) => r.n <= TREND).sort((a, b) => a.id - b.id).map((r): RunPoint => ({
+          runId: r.id, resultId: r.failed_id ?? r.first_id, envKind: r.env_kind, startedAt: r.started_at, passed: r.passed, total: r.total, free: r.free,
+          state: r.passed < r.total ? 'failed' : r.healed || reviewing.has(r.id) ? 'healed' : 'passed',
+        })),
+      };
+    });
+  }
+  /** 사이트마다 최근 완료 실행 TREND회(n이 1이면 가장 최근)와, 가장 최근 실행과 같은 환경의 직전 완료 실행. 취소되었거나 실행 중인 실행은 빠진다. */
+  private doneRuns(siteId: number | null): DoneRun[] {
+    return this.all<DoneRun>(`
+      WITH done AS (
+        SELECT t.id, t.site_id, t.env_kind, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n,
+          LEAD(t.id) OVER (PARTITION BY t.site_id, t.env_kind ORDER BY t.id DESC) prev_id
+        FROM test_runs t WHERE t.status = 'done' ${siteId === null ? '' : `AND t.site_id = ${Number(siteId)}`} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
+      )
+      SELECT d.*, COUNT(*) total, SUM(b.status = 'passed') passed, SUM(b.execution_mode = 'cached' AND b.llm_calls = 0) free, SUM(b.execution_mode = 'self-healed') healed,
+        MIN(CASE WHEN b.status <> 'passed' THEN b.id END) failed_id, MIN(b.id) first_id
+      FROM done d JOIN run_results b ON b.run_id = d.id AND ${COMPLETED}
+      WHERE d.n <= ${TREND} OR d.id IN (SELECT prev_id FROM done WHERE n = 1) GROUP BY d.id`);
   }
 
   private envs(siteId: number) {
-    return this.all<EnvRow>(`SELECT * FROM site_environments WHERE site_id = ? ORDER BY CASE kind WHEN 'prod' THEN 0 WHEN 'staging' THEN 1 ELSE 2 END`, siteId);
+    return this.all<EnvRow>(`SELECT * FROM site_environments WHERE site_id = ? ORDER BY ${ENV_ORDER}`, siteId);
   }
   getEnv(envId: number): EnvRow {
     const e = this.one<EnvRow>('SELECT * FROM site_environments WHERE id = ?', envId);
@@ -203,9 +236,11 @@ export class Store {
   }
 
   getSite(id: number): SiteDetail {
-    const summary = this.summary(id);
+    const rows = this.latestRows(id);
+    const [summary] = this.summaries(id, rows, this.doneRuns(id), this.pendingHeals('t.site_id = ?', id));
+    if (!summary) throw new Error('사이트를 찾을 수 없습니다.');
     const row = this.one<{ last_env_id: number | null; scan_json: string | null; scanned_at: number | null }>('SELECT last_env_id, scan_json, scanned_at FROM sites WHERE id = ?', id)!;
-    const latest = this.latestResults(id);
+    const latest = latestOf(rows);
     const suites: SuiteView[] = this.all<{ id: number; name: string }>('SELECT id, name FROM test_suites WHERE site_id = ? ORDER BY sort, id', id).map((s) => ({
       ...s,
       cases: this.all<any>('SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort, id', s.id).map((c) => {
@@ -219,26 +254,26 @@ export class Store {
     const scan = row.scan_json ? (JSON.parse(row.scan_json) as Pick<CrawlResult, 'map' | 'stats'>) : null;
     return { ...summary, lastEnvId: this.defaultEnv(id)?.id ?? null, scan: scan ? { at: row.scanned_at!, ...scan.stats } : null, suites };
   }
-  /** 케이스별 최근 결과와 상태 변화. 케이스가 많아도 쿼리는 한 번이고, 기록 전체에서는 JSON 뒤에 저장된 열을 읽지 않는다. 최근 결과를 고르는 순서는 LATEST와 같다. */
-  private latestResults(siteId: number): Map<number, LatestResult> {
-    const rows = this.all<{ id: number; case_id: number; viewport: ViewportKind; status: ResultRow['status']; started_at: number; env_kind: EnvKind; prev_status: ResultRow['status'] | null; prev_at: number | null }>(`
-      SELECT x.*, p.status prev_status, p.started_at prev_at FROM (
-        SELECT r.id, r.case_id, r.viewport, r.status, r.started_at, cur.env_kind, ${AUTO_BASELINE} prev_id
+  /**
+   * 케이스별로 최근 실행의 결과와 상태 변화. 첫 행이 그 케이스의 상태다(뷰포트가 여럿이면 통과하지 못한 쪽).
+   * 워크스페이스와 대시보드가 함께 쓴다. 케이스가 많아도 쿼리는 한 번이고, 기록 전체에서는 JSON 뒤에 저장된 열을 읽지 않는다.
+   */
+  private latestRows(siteId: number | null): Map<number, LatestRow[]> {
+    const rows = this.all<Omit<LatestRow, 'change'>>(`
+      SELECT x.*, s.name site_name, p.status prev_status, p.started_at prev_at FROM (
+        SELECT r.id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, cur.site_id, cur.env_kind, ${AUTO_BASELINE} prev_id
         FROM (
           SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
-          WHERE t.site_id = ? AND b.case_id IS NOT NULL AND ${COMPLETED}
+          WHERE ${siteId === null ? '' : `t.site_id = ${Number(siteId)} AND`} b.case_id IS NOT NULL AND ${COMPLETED}
         ) l JOIN run_results r ON r.id = l.id JOIN test_runs cur ON cur.id = r.run_id WHERE l.run_id = l.last_run
-      ) x LEFT JOIN run_results p ON p.id = x.prev_id ORDER BY (x.status = 'passed'), x.id DESC`, siteId);
-    const byCase = new Map<number, typeof rows>();
-    for (const r of rows) byCase.set(r.case_id, [...(byCase.get(r.case_id) ?? []), r]);
-    return new Map([...byCase].map(([caseId, results]) => {
-      const { id, status, started_at } = results[0]!;
-      const top = mostNotable(results.map((r) => ({ ...r, change: statusChange(r.status, r.prev_status) })))!;
-      return [caseId, {
-        id, status, startedAt: started_at,
-        change: top.change && { kind: top.change, resultId: top.id, viewport: top.viewport, envKind: top.env_kind, baselineAt: top.prev_at },
-      }];
-    }));
+      ) x JOIN sites s ON s.id = x.site_id LEFT JOIN run_results p ON p.id = x.prev_id ORDER BY (x.status = 'passed'), x.id DESC`);
+    const byCase = new Map<number, LatestRow[]>();
+    for (const r of rows) {
+      const row = { ...r, change: statusChange(r.status, r.prev_status) };
+      const list = byCase.get(r.case_id);
+      if (list) list.push(row); else byCase.set(r.case_id, [row]);
+    }
+    return byCase;
   }
   getScanMap(siteId: number): CrawlResult['map'] | null {
     const row = this.one<{ scan_json: string | null }>('SELECT scan_json FROM sites WHERE id = ?', siteId);
@@ -413,11 +448,10 @@ export class Store {
     return this.one<HealRow>('SELECT * FROM pending_heals WHERE case_id = ? AND viewport = ?', caseId, viewport);
   }
   /** 지금 케이스와 확정 캐시에 그대로 적용할 수 있으면 제안한 캐시, 아니면 이유. */
-  private checkHeal(row: HealRow, c: RunCaseRow, viewport: ViewportKind): { cache: CaseCache } | { problem: string } {
+  private checkHeal(row: HealRow, c: RunCaseRow, current: CaseCache | null): { cache: CaseCache } | { problem: string } {
     const proposed = parseCaseCache(readCache(row));
     if (!proposed) return { problem: '복구 제안이 손상되었거나 이 버전에서 읽을 수 없는 형식이라 수락할 수 없습니다.' };
     if (proposed.specHash !== specHash(c)) return { problem: '복구 제안이 나온 뒤 케이스 내용이 바뀌어 수락할 수 없습니다. 다시 실행해 주세요.' };
-    const current = this.getCache(c, viewport);
     if (!current || JSON.stringify(current.steps) !== row.base_steps_json) return { problem: '복구 제안이 나온 뒤 저장된 캐시가 바뀌어 수락할 수 없습니다. 다시 실행해 주세요.' };
     return { cache: proposed };
   }
@@ -426,7 +460,7 @@ export class Store {
     return this.db.transaction(() => {
       const c = this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId);
       const row: HealRow = { result_id: resultId, format_version: proposed.version, spec_hash: proposed.specHash, base_steps_json: JSON.stringify(base.steps), steps_json: JSON.stringify(proposed.steps), created_at: Date.now() };
-      if (!c || 'problem' in this.checkHeal(row, c, viewport)) return false;
+      if (!c || 'problem' in this.checkHeal(row, c, this.getCache(c, viewport))) return false;
       this.exec(`INSERT OR REPLACE INTO pending_heals (case_id, viewport, result_id, format_version, spec_hash, base_steps_json, steps_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         caseId, viewport, row.result_id, row.format_version, row.spec_hash, row.base_steps_json, row.steps_json, row.created_at);
       return true;
@@ -443,7 +477,8 @@ export class Store {
   acceptHeal(caseId: number, viewport: ViewportKind, resultId?: number) {
     this.db.transaction(() => {
       const row = this.takeHeal(caseId, viewport, resultId);
-      const checked = this.checkHeal(row, this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId)!, viewport);
+      const c = this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId)!;
+      const checked = this.checkHeal(row, c, this.getCache(c, viewport));
       if ('problem' in checked) throw new Error(checked.problem); // 되돌려져 아무것도 바뀌지 않는다
       this.saveCache(caseId, viewport, checked.cache);
     })();
@@ -454,16 +489,22 @@ export class Store {
   /** 지금 수락할 수 있는 제안만 보여 준다. 손상되거나 오래된 제안은 없는 것으로 다룬다. */
   private pendingHeal(c: RunCaseRow, viewport: ViewportKind): PendingHealView | null {
     const row = this.healRow(c.id, viewport);
-    if (!row || 'problem' in this.checkHeal(row, c, viewport)) return null;
+    if (!row || 'problem' in this.checkHeal(row, c, this.getCache(c, viewport))) return null;
     const r = this.one<{ run_id: number; steps_json: string; heals_json: string | null; env_kind: EnvKind }>('SELECT r.run_id, r.steps_json, r.heals_json, t.env_kind FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', row.result_id);
     const items = r ? healViews(r.heals_json, r.steps_json).items.filter((h) => h.afterText) : [];
     return r && items.length ? { resultId: row.result_id, runId: r.run_id, envKind: r.env_kind, createdAt: row.created_at, items } : null;
   }
-  pendingHeals(): PendingHealItem[] {
-    return this.all<RunCaseRow & { viewport: ViewportKind; sid: number; site_name: string }>(`SELECT c.*, p.viewport, s.id sid, s.name site_name FROM pending_heals p
-      JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id ORDER BY p.created_at DESC`).flatMap((c) => {
-      const heal = this.pendingHeal(c, c.viewport);
-      return heal ? [{ resultId: heal.resultId, siteName: c.site_name, caseCode: c.code, caseTitle: c.title, viewport: c.viewport, envKind: heal.envKind, count: heal.items.length }] : [];
+  /** pendingHeal과 같은 조건으로 고른 목록. where는 t(그룹)와 r(결과)로 좁힌다. */
+  pendingHeals(where = '1', ...args: unknown[]): PendingHealItem[] {
+    return this.all<RunCaseRow & HealRow & { viewport: ViewportKind; site_id: number; site_name: string; run_id: number; env_kind: EnvKind; heals_json: string | null; cache_version: number; cache_hash: string; cache_steps: string }>(`
+      SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, p.*, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_kind, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
+      FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id
+        JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id JOIN cached_steps k ON k.case_id = p.case_id AND k.viewport = p.viewport
+      WHERE ${where} ORDER BY p.created_at DESC, p.result_id DESC`, ...args).flatMap((h) => {
+      const cache = usableCache(readCache({ format_version: h.cache_version, spec_hash: h.cache_hash, steps_json: h.cache_steps }), h);
+      if ('problem' in this.checkHeal(h, h, cache)) return [];
+      const changes = readList(h.heals_json ?? '[]', isHeal).items.flatMap((x) => (x.afterText ? [{ before: x.beforeText, after: x.afterText }] : []));
+      return changes.length ? [{ resultId: h.result_id, runId: h.run_id, siteId: h.site_id, siteName: h.site_name, caseCode: h.code, caseTitle: h.title, viewport: h.viewport, envKind: h.env_kind, changes }] : [];
     });
   }
   previewCache(caseId: number): CachePreview[] {
@@ -527,10 +568,11 @@ export class Store {
   getRun(id: number): RunView {
     const r = this.one<any>('SELECT r.*, s.name site_name FROM test_runs r JOIN sites s ON s.id = r.site_id WHERE r.id = ?', id);
     if (!r) throw new Error('실행 기록을 찾을 수 없습니다.');
+    const reviewing = new Set(this.pendingHeals('r.run_id = ?', id).map((h) => h.resultId));
     return {
       id, siteId: r.site_id, siteName: r.site_name, envKind: r.env_kind, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
       startedAt: r.started_at, finishedAt: r.finished_at,
-      results: this.all<any>('SELECT id, case_code, case_title, viewport, status, duration_ms, execution_mode FROM run_results WHERE run_id = ? ORDER BY id', id).map(toRow),
+      results: this.all<any>('SELECT id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls FROM run_results WHERE run_id = ? ORDER BY id', id).map((x) => toRow(x, reviewing.has(x.id))),
     };
   }
   getResult(id: number): ResultDetail {
@@ -542,9 +584,9 @@ export class Store {
     const steps = readList(r.steps_json, isStep);
     const diagnostics = readList(r.diagnostics_json, isDiagnostic);
     return {
-      ...toRow(r), caseId: r.case_id, heals, healPending, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: steps.items, diagnostics: diagnostics.items, damaged: steps.damaged || diagnostics.damaged || healsDamaged,
+      ...toRow(r, healPending), caseId: r.case_id, heals, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: steps.items, diagnostics: diagnostics.items, damaged: steps.damaged || diagnostics.damaged || healsDamaged,
       initialStep: initialStep(r.status, steps.items, healPending ? heals.find((h) => h.afterText)?.stepIndex : undefined), apiCount: r.api_count,
-      inputTokens: r.input_tokens, outputTokens: r.output_tokens, llmCalls: r.llm_calls, startedAt: r.started_at, cacheNote: r.cache_note,
+      inputTokens: r.input_tokens, outputTokens: r.output_tokens, startedAt: r.started_at, cacheNote: r.cache_note,
     };
   }
 
@@ -595,16 +637,43 @@ export class Store {
   latestResultId(): number | null {
     return this.one<{ id: number }>(`SELECT id FROM run_results WHERE run_id = (SELECT MAX(run_id) FROM run_results) ORDER BY (status = 'passed'), id LIMIT 1`)?.id ?? null;
   }
-  /** 주의 필요: 케이스별 최신 결과가 통과가 아닌 것. */
-  failures(limit = 5): FailureView[] {
-    return this.all<any>(`SELECT * FROM (${LATEST}) WHERE status <> 'passed' ORDER BY id DESC LIMIT ?`, limit).map((r) => ({
-      resultId: r.id, siteId: r.sid, siteName: r.site_name, caseCode: r.case_code, caseTitle: r.case_title, status: r.status, summary: r.summary, startedAt: r.started_at,
-    }));
-  }
 }
 
-function toRow(r: any): ResultRow {
-  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode };
+/** 워크스페이스의 케이스별 최근 결과. 변화는 뷰포트 중 가장 중요한 것 하나다. */
+function latestOf(latest: Map<number, LatestRow[]>): Map<number, LatestResult> {
+  return new Map([...latest].map(([caseId, rows]) => {
+    const { id, status, started_at } = rows[0]!;
+    const top = mostNotable(rows)!;
+    return [caseId, {
+      id, status, startedAt: started_at,
+      change: top.change && { kind: top.change, resultId: top.id, viewport: top.viewport, envKind: top.env_kind, baselineAt: top.prev_at },
+    }];
+  }));
+}
+/** 최근 결과가 통과가 아닌 케이스 전부. 신규 실패가 먼저고 그 안에서는 최근 것부터다. */
+function failuresOf(latest: Map<number, LatestRow[]>): FailureView[] {
+  return [...latest.values()].flatMap((rows): FailureView[] => {
+    const failed = rows.filter((r) => r.status !== 'passed');
+    const r = mostNotable(failed);
+    return r ? [{
+      resultId: r.id, siteId: r.site_id, siteName: r.site_name, caseCode: r.case_code, caseTitle: r.case_title, status: r.status, summary: r.summary, startedAt: r.started_at,
+      envKind: r.env_kind, viewports: VIEWPORTS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
+    }] : [];
+  }).sort((a, b) => Number(b.change === 'new_failure') - Number(a.change === 'new_failure') || b.resultId - a.resultId);
+}
+/** 사이트마다 가장 최근의 완료 실행 하나씩을 합한다. 증감은 같은 환경의 직전 완료 실행이 있는 사이트만 양쪽에서 똑같이 센다. */
+function overviewOf(runs: DoneRun[]): Overview {
+  const add = (list: DoneRun[]) => ({ sites: list.length, passed: list.reduce((n, r) => n + r.passed, 0), total: list.reduce((n, r) => n + r.total, 0) });
+  const latest = runs.filter((r) => r.n === 1);
+  const pairs = latest.flatMap((now) => { const before = runs.find((r) => r.id === now.prev_id); return before ? [{ now, before }] : []; });
+  return {
+    ...add(latest), free: latest.reduce((n, r) => n + r.free, 0),
+    trend: pairs.length ? { now: add(pairs.map((p) => p.now)), before: add(pairs.map((p) => p.before)) } : null,
+  };
+}
+
+function toRow(r: any, healPending: boolean): ResultRow {
+  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending };
 }
 
 /** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */
