@@ -45,7 +45,7 @@ function put(value: unknown) {
   try { db.prepare("INSERT OR REPLACE INTO app_settings VALUES ('settings', ?)").run(typeof value === 'string' ? value : JSON.stringify(value)); } finally { db.close(); }
 }
 const openai = (extra: object = {}) => ({ ...defaults, provider: 'openai' as const, openaiBaseUrl: COMPAT, ...extra });
-/** 1: 주소만 형식이 다름, 2: 전체가 깨짐, 3: CLI를 쓰던 설정에서 연결 방식이나 CLI 항목이 깨짐 */
+/** 주소만 형식이 다름, 전체가 깨짐, CLI를 쓰던 설정에서 연결 방식이나 CLI 항목이 깨짐, 고를 수 없는 값 */
 const BROKEN: [string, () => unknown][] = [
   ['주소의 타입이 틀림', () => openai({ openaiBaseUrl: 5 })],
   ['주소가 null', () => openai({ openaiBaseUrl: null })],
@@ -57,6 +57,12 @@ const BROKEN: [string, () => unknown][] = [
   ['CLI 설정의 타입이 틀림', () => ({ ...defaults, connection: 'cli', cli: 'codex' })],
   ['CLI 인자의 타입이 틀림', () => ({ ...defaults, connection: 'cli', cli: { ...defaults.cli, customArgs: [1] } })],
   ['모델 이름의 타입이 틀림', () => ({ ...defaults, models: { ...defaults.models, gemini: { run: 'g', draft: 3 } } })],
+  ['모르는 연결 방식', () => ({ ...defaults, connection: 'mcp' })],
+  ['모르는 제공자', () => openai({ provider: 'mistral' })],
+  ['모르는 CLI', () => ({ ...defaults, connection: 'cli', cli: { ...defaults.cli, preset: 'toString' } })],
+  ['모르는 초안 방식', () => openai({ draftMode: '' })],
+  ['모르는 API 형식', () => openai({ openaiApi: 'Chat' })],
+  ['모르는 화면 크기', () => openai({ defaultViewport: 'tablet' })],
 ];
 
 /** 케이스 n개. cached개까지는 지금 내용의 캐시가 있다. */
@@ -113,19 +119,39 @@ describe('저장된 설정이 손상된 동안', () => {
 describe('손상된 설정을 다시 저장', () => {
   it.each(BROKEN)('%s: 새 주소가 비어 있어도 openai 키를 지우고 정상으로 돌아온다', async (_name, value) => {
     put(value());
-    expect(await service.saveSettings({ ...defaults, provider: 'openai' })).toEqual({ keyCleared: true });
+    expect(await service.saveSettings({ ...defaults, provider: 'openai' })).toEqual({ keyClearReason: 'damaged' });
     expect(service.getState()).toMatchObject({ hasKey: { openai: false, anthropic: true }, llm: { label: 'API (OpenAI 호환)', problem: 'API Key 필요' } });
     expect(readFileSync(join(dir, 'secrets.json'), 'utf8')).not.toContain('openai');
     await service.setApiKey('openai', 'new-key');
     await service.testProvider();
     expect(vi.mocked(createProvider).mock.calls.map(([c]) => c)).toEqual([expect.objectContaining({ provider: 'openai', apiKey: 'new-key' })]);
-    expect(await service.saveSettings({ ...defaults, provider: 'openai' })).toEqual({ keyCleared: false });
+    expect(await service.saveSettings({ ...defaults, provider: 'openai' })).toEqual({ keyClearReason: null });
   });
   it('이전과 같은 호환 서버 주소를 넣어도 지우고, 지울 키가 없으면 알리지 않는다', async () => {
     put('{깨짐');
-    expect(await service.saveSettings(openai())).toEqual({ keyCleared: true });
+    expect(await service.saveSettings(openai())).toEqual({ keyClearReason: 'damaged' });
     put('{깨짐');
-    expect(await service.saveSettings(openai())).toEqual({ keyCleared: false });
+    expect(await service.saveSettings(openai())).toEqual({ keyClearReason: null });
+  });
+  it('손상과 주소 변경이 겹치면 이유는 손상이다', async () => {
+    put(openai({ provider: 'mistral' }));
+    expect(await service.saveSettings(openai({ openaiBaseUrl: 'https://other.example/v1' }))).toEqual({ keyClearReason: 'damaged' });
+  });
+  it('새 openai 키를 함께 저장하면 옛 키만 지워진다', async () => {
+    put('{깨짐');
+    expect(await service.saveSettings(openai())).toEqual({ keyClearReason: 'damaged' });
+    await service.setApiKey('openai', 'new-key');
+    await service.testProvider();
+    expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'new-key', baseUrl: COMPAT }));
+    expect(service.getState().hasKey).toMatchObject({ openai: true, anthropic: true });
+  });
+  it('다른 제공자의 키를 함께 저장해도 지운 이유를 알리고, 그 키는 남는다', async () => {
+    put('{깨짐');
+    expect(await service.saveSettings(defaults)).toEqual({ keyClearReason: 'damaged' });
+    await service.setApiKey('anthropic', 'new-anthropic');
+    await service.testProvider();
+    expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ provider: 'anthropic', apiKey: 'new-anthropic' }));
+    expect(service.getState().hasKey.openai).toBe(false);
   });
   it('CLI로 저장하면 다시 CLI로 연결한다', async () => {
     put({ ...defaults, connection: 1 });
@@ -157,7 +183,7 @@ describe('손상이 아닌 설정', () => {
     expect(service.getState().llm).toEqual({ label: 'API (Claude)', problem: null });
     await service.testProvider();
     expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ provider: 'anthropic', apiKey: 'anthropic-key' }));
-    expect(await service.saveSettings(defaults)).toEqual({ keyCleared: false });
+    expect(await service.saveSettings(defaults)).toEqual({ keyClearReason: null });
   });
   it.each([
     ['항목이 빠진 이전 설정', () => { const { connection, cli, selfHealingEnabled, ...old } = openai(); return old; }],
@@ -168,13 +194,21 @@ describe('손상이 아닌 설정', () => {
     expect(service.getState().llm.problem).toBeNull();
     await service.testProvider();
     expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openai', apiKey: KEY, baseUrl: COMPAT }));
-    expect(await service.saveSettings(openai({ maxSteps: 3 }))).toEqual({ keyCleared: false });
+    expect(await service.saveSettings(openai({ maxSteps: 3 }))).toEqual({ keyClearReason: null });
     expect(service.getState().hasKey.openai).toBe(true);
   });
   it.each(['주소 아님', 'http://', '/v1'])('주소로 읽을 수 없는 %j가 저장되어 있어도 키를 지우고 저장된다', async (openaiBaseUrl) => {
     put(openai({ openaiBaseUrl }));
-    expect(await service.saveSettings({ ...defaults, provider: 'openai' })).toEqual({ keyCleared: true });
+    expect(await service.saveSettings({ ...defaults, provider: 'openai' })).toEqual({ keyClearReason: 'damaged' });
     expect(service.store.getSettings().openaiBaseUrl).toBe('');
     expect(service.getState().hasKey.openai).toBe(false);
+  });
+  it('API 서버가 바뀌면 키를 지우고 이유를 알린다. 경로만 바뀌거나 지울 키가 없으면 알리지 않는다', async () => {
+    await service.saveSettings(openai());
+    await service.setApiKey('openai', KEY);
+    expect(await service.saveSettings(openai({ openaiBaseUrl: 'https://compat.example/v2' }))).toEqual({ keyClearReason: null });
+    expect(await service.saveSettings(openai({ openaiBaseUrl: 'https://other.example/v1' }))).toEqual({ keyClearReason: 'host_changed' });
+    expect(service.getState().hasKey.openai).toBe(false);
+    expect(await service.saveSettings(openai())).toEqual({ keyClearReason: null });
   });
 });

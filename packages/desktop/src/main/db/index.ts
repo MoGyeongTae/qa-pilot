@@ -2,7 +2,7 @@ import type { CaseCache, CrawlResult, EnvKind, ExecutionMode, QaSpec, QaSuite, V
 import type { CachePreview, CaseInput, ComparisonView, DashboardView, PendingHealItem, ResultDetail, RunView, Settings, SiteDetail } from '../../shared/api';
 import type { ThemeId } from '../../shared/themes';
 import { CacheStore, type HealFilter } from './cache';
-import { DbClient } from './client';
+import { closeOnError, DbClient } from './client';
 import { Dashboard } from './dashboard';
 import { RunStore, type RecordInput } from './runs';
 import { migrate, type EnvRow, type RunCaseRow } from './schema';
@@ -23,10 +23,12 @@ export class Store {
 
   constructor(file: string, sessionAt: (siteId: number, kind: EnvKind) => number | null) {
     this.db = new DbClient(file);
-    migrate(this.db);
-    // 앱이 비정상 종료되며 남은 실행을 정리한다.
-    this.db.raw.exec(`UPDATE run_results SET status = 'cancelled', summary = '앱이 종료되어 중단되었습니다.' WHERE status = 'running';
-      UPDATE test_runs SET status = 'cancelled' WHERE status = 'running';`);
+    closeOnError(this.db, () => {
+      migrate(this.db);
+      // 앱이 비정상 종료되며 남은 실행을 정리한다.
+      this.db.raw.exec(`UPDATE run_results SET status = 'cancelled', summary = '앱이 종료되어 중단되었습니다.' WHERE status = 'running';
+        UPDATE test_runs SET status = 'cancelled' WHERE status = 'running';`);
+    });
     this.cache = new CacheStore(this.db);
     this.aggregates = new Dashboard(this.db, this.cache, sessionAt);
     this.sites = new SiteStore(this.db, this.cache, this.aggregates);

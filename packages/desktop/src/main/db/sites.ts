@@ -4,7 +4,7 @@ import { isThemeId, type ThemeId } from '../../shared/themes';
 import type { CacheStore } from './cache';
 import { isRecord, parseJson, type DbClient } from './client';
 import type { Dashboard } from './dashboard';
-import { DEFAULT_SETTINGS, ENV_ORDER, type CaseRow, type EnvRow, type RunCaseRow } from './schema';
+import { DEFAULT_SETTINGS, ENV_ORDER, SETTING_CHOICES, type CaseRow, type Choices, type EnvRow, type RunCaseRow } from './schema';
 
 /** 설정, 사이트, 환경, 체크리스트 */
 export class SiteStore {
@@ -12,13 +12,13 @@ export class SiteStore {
 
   // ── 설정 ──
   /**
-   * 깨졌거나 형식이 다른 값은 기본값으로 읽고 damaged로 알린다. 저장된 값은 건드리지 않는다.
+   * 깨졌거나, 형식이 다르거나, 고를 수 없는 값은 기본값으로 읽고 damaged로 알린다. 저장된 값은 건드리지 않는다.
    * 저장한 적이 없거나 이전 버전에 없던 항목이 빠진 것은 손상이 아니다.
    */
   readSettings(): { settings: Settings; damaged: boolean } {
     const row = this.db.one<{ value: string }>(`SELECT value FROM app_settings WHERE key = 'settings'`);
     let damaged = false;
-    const settings = withDefaults(DEFAULT_SETTINGS, row ? parseJson<unknown>(row.value, null) : undefined, () => { damaged = true; });
+    const settings = withDefaults(DEFAULT_SETTINGS, SETTING_CHOICES, row ? parseJson<unknown>(row.value, null) : undefined, () => { damaged = true; });
     return { settings, damaged };
   }
   /** 고른 적이 없거나 알 수 없는 값이면 null */
@@ -211,14 +211,15 @@ export class SiteStore {
   }
 }
 
-/** 기본값과 형식이 같은 값만 저장된 것을 쓴다. 있는 값의 형식이 다르면 onBad를 부른다. 기본값에 없는 항목은 그대로 둔다. */
-function withDefaults<T extends object>(base: T, saved: unknown, onBad: () => void): T {
+/** 기본값과 형식이 같고 choices에 있는 값만 저장된 것을 쓴다. 있는 값이 그렇지 않으면 onBad를 부른다. 기본값에 없는 항목은 그대로 둔다. */
+function withDefaults<T extends object>(base: T, choices: Choices, saved: unknown, onBad: () => void): T {
   const from = isRecord(saved) ? saved : {};
   if (saved !== undefined && !isRecord(saved)) onBad();
   const known = Object.entries(base).map(([key, value]) => {
     const s = from[key];
-    if (isRecord(value)) return [key, withDefaults(value, s, onBad)];
-    if (Array.isArray(value) ? Array.isArray(s) && s.every((x) => typeof x === 'string') : typeof s === typeof value) return [key, s];
+    const allowed = choices[key];
+    if (isRecord(value)) return [key, withDefaults(value, isRecord(allowed) ? allowed : {}, s, onBad)];
+    if (Array.isArray(value) ? Array.isArray(s) && s.every((x) => typeof x === 'string') : typeof s === typeof value && (!Array.isArray(allowed) || allowed.includes(s))) return [key, s];
     if (s !== undefined) onBad();
     return [key, Array.isArray(value) ? [...value] : value];
   });

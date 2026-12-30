@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
-import { DEFAULT_MODELS, type EnvKind, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
-import type { ResultStatus, RunView, Settings } from '../../shared/api';
+import { CLI_PRESETS, DEFAULT_MODELS, type EnvKind, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
+import { CONNECTIONS, DRAFT_MODES, OPENAI_APIS, PROVIDERS, VIEWPORT_KINDS, type ResultStatus, type RunView, type Settings } from '../../shared/api';
 import type { DbClient } from './client';
 
 /** 스키마 변경은 배열 끝에 추가한다. 적용된 개수를 user_version으로 관리한다. */
@@ -100,6 +100,11 @@ export const DEFAULT_SETTINGS: Settings = {
   draftMode: 'auto', openaiBaseUrl: '', openaiApi: 'auto', maxSteps: 15, timeoutSec: 180, slowApiMs: 3000,
   failOnHardErrors: true, selfHealingEnabled: true, defaultViewport: 'pc', headed: true, crawlDepth: 2, crawlPages: 20,
 };
+/** 정해진 값만 쓸 수 있는 설정. 항목의 위치는 Settings와 같다. */
+export const SETTING_CHOICES: Choices = {
+  connection: CONNECTIONS, cli: { preset: CLI_PRESETS }, provider: PROVIDERS, draftMode: DRAFT_MODES, openaiApi: OPENAI_APIS, defaultViewport: VIEWPORT_KINDS,
+};
+export interface Choices { readonly [key: string]: readonly string[] | Choices }
 
 export interface EnvRow { id: number; site_id: number; kind: EnvKind; base_url: string; host: string }
 /** 저장된 케이스 가운데 실행과 캐시에 필요한 열 */
