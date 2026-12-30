@@ -5,6 +5,7 @@ import { CaseSessionTag, CHANGE, ChangeSummary, ChangeTag, ContextTags, ModeTag,
 import { ago, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
 import { ExpectedErrorsEditor } from '../components/ExpectedErrors';
+import { PlaywrightExport } from '../components/PlaywrightExport';
 import { SessionMenu } from '../components/SessionMenu';
 import { SiteForm } from '../components/SiteForm';
 
@@ -82,6 +83,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
   const [editing, setEditing] = useState<CaseView | null>(null);
   const [siteForm, setSiteForm] = useState(false);
   const [openCache, setOpenCache] = useState<number | null>(null);
+  /** 미리 볼 Playwright 코드의 범위 */
+  const [exporting, setExporting] = useState<{ item: CaseView | null } | null>(null);
   const [busy, setBusy] = useState<'scan' | 'draft' | null>(null);
 
   const env = site.envs.find((e) => e.id === envId) ?? site.envs[0];
@@ -214,7 +217,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
                     : <Pill tone="muted">미실행</Pill>}
                 </span>
               </div>
-              {openCache === c.id && env && <CachePanel item={c} viewports={viewports} roles={site.profiles.length > 0} onForce={() => void force(c)} />}
+              {openCache === c.id && env && <CachePanel item={c} viewports={viewports} roles={site.profiles.length > 0} onForce={() => void force(c)} onExport={() => setExporting({ item: c })} />}
               </Fragment>
             ))}
           </section>
@@ -230,13 +233,15 @@ export function Workspace({ site }: { site: SiteDetail }) {
         <input className="input flex-1" aria-label="새 QA 케이스" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="한글로 새 QA 케이스 추가 (예: 월 이동 버튼 클릭 시 해당 월 내역으로 전환)" />
         <button className="btn btn-sm" disabled={!title.trim()}>+ 케이스 추가</button>
       </form>
-      <div className="mt-3 flex items-center gap-2 text-[11px] text-dim">
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-dim">
         <button className="btn btn-sm" onClick={() => void attempt(async () => { const r = await api.importSpec({ siteId: site.id }); if (r) notify(r.missing.length ? 'err' : 'ok', `가져오기 완료: ${r.added}개 추가, ${r.updated}개 갱신${r.missing.length ? `\n파일에 적힌 세션을 찾지 못한 케이스는 세션을 다시 고를 때까지 실행하지 않습니다: ${r.missing.slice(0, 5).join(', ')}${r.missing.length > 5 ? ` 외 ${r.missing.length - 5}개` : ''}` : ''}`); })}>qa-spec.md 가져오기</button>
         <button className="btn btn-sm" disabled={!cases.length} onClick={() => void attempt(async () => { const f = await api.exportSpec({ siteId: site.id }); if (f) notify('ok', `저장했습니다: ${f}`); })}>내보내기</button>
+        <button className="btn btn-sm" disabled={!cases.length || !env} title="캐시가 있는 케이스를 고른 환경의 Playwright 테스트 코드로 바꿉니다." onClick={() => setExporting({ item: null })}>Playwright .spec.ts 내보내기</button>
         {site.scan && cases.length > 0 && <button className="btn btn-sm" disabled={!!busy} onClick={() => void draft()}>{busy === 'draft' ? '생성 중...' : '✨ AI 초안 더 추가 (LLM 1회)'}</button>}
       </div>
 
       {editing && <CaseEditor item={editing} site={site} onClose={() => setEditing(null)} />}
+      {exporting && env && <PlaywrightExport siteId={site.id} envId={env.id} item={exporting.item} onClose={() => setExporting(null)} />}
       {siteForm && <SiteForm site={site} onClose={() => setSiteForm(false)} />}
     </>
   );

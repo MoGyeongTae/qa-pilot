@@ -8,7 +8,7 @@ import { ago, VIEWPORT_LABEL } from '../util';
 /** 고른 뷰포트 전부에 캐시가 있을 때만 0토큰이다. */
 export const isCached = (c: CaseView, viewports: ViewportKind[]) => viewports.every((v) => c.caches.find((x) => x.viewport === v)?.ready);
 
-export function CachePanel({ item, viewports, roles, onForce }: { item: CaseView; viewports: ViewportKind[]; /** 세션을 바꿔 가며 실행하는 사이트인지 */ roles: boolean; onForce: () => void }) {
+export function CachePanel({ item, viewports, roles, onForce, onExport }: { item: CaseView; viewports: ViewportKind[]; /** 세션을 바꿔 가며 실행하는 사이트인지 */ roles: boolean; onForce: () => void; /** 이 케이스의 Playwright 코드를 미리 본다 */ onExport: () => void }) {
   const attempt = useStore((s) => s.attempt);
   const notify = useStore((s) => s.notify);
   const running = useStore((s) => s.run !== null);
@@ -27,8 +27,9 @@ export function CachePanel({ item, viewports, roles, onForce }: { item: CaseView
     <div role="region" aria-label={`${item.code} 캐시`} className="border-b border-line bg-surface px-3 py-2.5 text-xs last:border-b-0">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <strong>저장된 스텝</strong>
-        <span className="flex gap-1.5">
+        <span className="flex flex-wrap gap-1.5">
           {any && <button className="btn btn-sm" aria-pressed={json} onClick={() => setJson(!json)}>{json ? '단계 보기' : 'JSON 보기'}</button>}
+          {any && <button className="btn btn-sm" onClick={onExport}>.spec.ts 보기 / 내보내기</button>}
           <button className="btn btn-sm" disabled={!any || running} onClick={() => void attempt(() => api.clearCache({ caseId: item.id }))}>캐시 초기화</button>
           <button className="btn btn-sm" disabled={running} onClick={onForce}>AI로 강제 재실행</button>
         </span>

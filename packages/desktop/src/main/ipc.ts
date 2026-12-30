@@ -1,5 +1,5 @@
 import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, parseExpectedErrors, redactText } from '@qa-pilot/core';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { API_METHODS, CONNECTIONS, DRAFT_MODES, GUEST, MAX_ENVS, OPENAI_APIS, PROVIDERS, SESSION_DAYS, VIEWPORT_KINDS, type Api, type EnvInput, type Envelope, type ProviderKind, type Settings } from '../shared/api';
 import { THEME_IDS } from '../shared/themes';
 import { isEnvKey, isProfileKey } from './keys';
@@ -125,6 +125,28 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       if (r.canceled || !r.filePath) return null;
       await service.exportSpec(site, r.filePath);
       return r.filePath;
+    },
+    previewPlaywright: (a) => { const o = obj(a); return service.playwright.preview({ siteId: id(o.siteId), envId: id(o.envId), ...(o.caseId === undefined ? {} : { caseId: id(o.caseId) }) }); },
+    // 복사하고 저장할 코드는 renderer에서 받지 않고, 미리 본 것의 id로만 찾는다.
+    copyPlaywright: async (a) => {
+      const seen = await service.playwright.fresh(text(obj(a).id, 100, '미리보기', true));
+      if (!seen) return false;
+      await clipboard.writeText(seen.code);
+      // 다른 프로그램이 클립보드를 잡고 있으면 오류 없이 실패한다.
+      if ((await clipboard.readText()).replace(/\r\n/g, '\n') !== seen.code) throw new Error('클립보드에 복사하지 못했습니다. 다른 프로그램이 클립보드를 쓰고 있을 수 있습니다. 잠시 뒤 다시 눌러 주세요.');
+      return true;
+    },
+    savePlaywright: async (a, win) => {
+      const seenId = text(obj(a).id, 100, '미리보기', true);
+      const seen = await service.playwright.fresh(seenId);
+      if (!seen) return { status: 'changed' };
+      const r = await dialog.showSaveDialog(win, { title: 'Playwright 테스트 저장', defaultPath: seen.fileName, filters: [{ name: 'Playwright 테스트', extensions: ['ts'] }] });
+      if (r.canceled || !r.filePath) return { status: 'cancelled' };
+      // 저장 창이 열려 있는 동안 바뀌었을 수 있다.
+      const now = await service.playwright.fresh(seenId);
+      if (!now) return { status: 'changed' };
+      await service.playwright.write(r.filePath, now.code);
+      return { status: 'saved', file: r.filePath };
     },
     startRun: (a) => {
       const o = obj(a);

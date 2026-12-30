@@ -93,12 +93,12 @@ export function useLayer(open: boolean, close: () => void, box: RefObject<HTMLEl
   });
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, wide = false, children }: { title: string; onClose: () => void; /** 코드처럼 넓은 내용 */ wide?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   useLayer(true, onClose, box);
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-scrim p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="outline-none max-h-full w-full max-w-lg overflow-auto rounded-[10px] border border-line bg-surface p-5 shadow-xl">
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className={`outline-none max-h-full w-full ${wide ? 'max-w-4xl' : 'max-w-lg'} overflow-auto rounded-[10px] border border-line bg-surface p-5 shadow-xl`}>
         <h2 className="mb-3.5 text-sm font-bold">{title}</h2>
         {children}
       </div>

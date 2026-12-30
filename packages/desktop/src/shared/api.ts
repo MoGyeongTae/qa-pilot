@@ -422,6 +422,26 @@ export interface BatchItem {
   sessions: string[];
 }
 
+/** 내보내지 않은 케이스. viewport가 있으면 그 화면 크기만 뺐다. */
+export interface PlaywrightExclusion { code: string; title: string; viewport: ViewportKind | null; reason: string }
+/** 저장된 캐시로 만든 Playwright 코드. 비밀 값은 들어 있지 않다. */
+export interface PlaywrightPreview {
+  /** 복사하거나 저장할 때 보낼 이름. 코드는 다시 보내지 않는다. */
+  id: string;
+  /** 내보낼 케이스가 없으면 null */
+  code: string | null;
+  fileName: string;
+  envName: string;
+  /** 코드에 넣은 케이스 수 */
+  cases: number;
+  /** 화면 크기마다 하나씩 센 테스트 수 */
+  tests: number;
+  /** 쓸 수 있는 캐시가 하나도 없어 뺀 케이스 수. excluded에도 있다. */
+  uncached: number;
+  excluded: PlaywrightExclusion[];
+  notices: string[];
+}
+
 /** 요청/응답 IPC. 채널 이름은 `qa:<키>`이고 인자는 객체 하나다. */
 export interface Api {
   getState(): Promise<AppState>;
@@ -450,6 +470,12 @@ export interface Api {
   /** missing은 파일에 적힌 세션을 찾지 못해 다시 고를 때까지 실행하지 않는 케이스다. */
   importSpec(a: { siteId: number }): Promise<{ added: number; updated: number; missing: string[] } | null>;
   exportSpec(a: { siteId: number }): Promise<string | null>;
+  /** caseId가 없으면 사이트의 케이스 전부다. 선택 상태와 상관없이 쓸 수 있는 캐시가 있는 것을 모두 넣는다. */
+  previewPlaywright(a: { siteId: number; envId: number; caseId?: number }): Promise<PlaywrightPreview>;
+  /** 미리 본 코드를 클립보드에 복사한다. false면 그사이 내용이 바뀌어 복사하지 않은 것이다. */
+  copyPlaywright(a: { id: string }): Promise<boolean>;
+  /** 저장할 곳은 OS의 저장 창에서 고른다. changed면 그사이 내용이 바뀌어 저장하지 않은 것이다. */
+  savePlaywright(a: { id: string }): Promise<{ status: 'saved'; file: string } | { status: 'cancelled' | 'changed' }>;
   startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean; /** 캐시가 있어도 AI로 실행한다 */ forceAi?: boolean }): Promise<{ runId: number }>;
   getBatch(): Promise<BatchItem[]>;
   startBatch(): Promise<{ runId: number }>;
@@ -490,7 +516,7 @@ export interface Api {
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'addExpectedError', 'setCasesEnabled',
-  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'getBatch', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'finishLogin',
+  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'previewPlaywright', 'copyPlaywright', 'savePlaywright', 'startRun', 'getBatch', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'finishLogin',
   'clearSession', 'saveHeader', 'deleteHeader', 'clearHeaders', 'countSessions', 'clearAllSessions', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
