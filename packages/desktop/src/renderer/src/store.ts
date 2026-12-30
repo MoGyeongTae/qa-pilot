@@ -271,7 +271,8 @@ export async function scanSite(input: Parameters<typeof api.scan>[0]): ReturnTyp
 
 export async function init() {
   const { getState: get, setState: set } = useStore;
-  api.on('scan', (scan) => set({ scan }));
+  // 진행 이벤트는 스캔 응답보다 늦게 도착할 수 있다. 이미 끝난 스캔은 되살리지 않는다.
+  api.on('scan', (scan) => set((s) => (s.scan ? { scan } : {})));
   api.on('run', (p) => {
     runEvents++;
     if (!('finished' in p)) return set({ run: p });
