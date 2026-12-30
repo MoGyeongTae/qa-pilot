@@ -1,10 +1,12 @@
 import type { Locator, Page } from 'playwright';
+import { hasSecret } from './authHeaders.js';
 import { CACHE_VERSION, isAssertion, isMutation, matchesUrl, specHash, toRelativePath } from './cache.js';
 import { captureLocator } from './locator.js';
 import { hasSecretQuery, redactText } from './redact.js';
 import type { CachedAction, CachedLocator, CachedStep, CaseCache, QaCase } from './types.js';
 
 const MAX_VALUE = 5000;
+const SECRET_FOUND = '비밀번호나 키처럼 저장하면 안 되는 값이 스텝에 들어 있습니다.';
 
 const compact = (s: string) => s.replace(/\s+/g, '').toLowerCase();
 const squeeze = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -40,6 +42,8 @@ export class StepCompiler {
   /** 첫 화면만 확인하는 케이스에서 셀 수 있는 근거의 수. 시작 주소와 같은 주소는 열기만 해도 참이라 세지 않는다. */
   private onFirstScreen = 0;
   private startUrl = '';
+  /** AI가 적은 그대로의 의도. 스텝에는 가리고 줄인 것을 저장한다. */
+  private readonly rawIntents: string[] = [];
   private readonly first: Screen[] = [];
   /** 스텝을 pos개 실행한 뒤의 화면 문구. */
   private readonly seen: { pos: number; lines: string[] }[] = [];
@@ -82,6 +86,10 @@ export class StepCompiler {
 
   add(step: CachedStep): void {
     if (this.active) this.steps.push(step);
+  }
+  /** 저장할 스텝의 의도를 가리거나 줄이기 전에 알린다. 비밀 값이 있으면 가려서 저장하지 않고 캐시를 거부한다. */
+  noteIntent(raw: string): void {
+    this.rawIntents.push(raw);
   }
   addPath(action: 'goto' | 'assert_url', intent: string, url: string): void {
     const path = toRelativePath(url, this.baseUrl);
@@ -138,7 +146,7 @@ export class StepCompiler {
   /** firstScreenOnly는 케이스가 첫 화면 확인만 요구한다는 AI의 선언이다. 실제로 조작이 없었을 때만 받아들인다. */
   build(firstScreenOnly: boolean): { cache: CaseCache } | { reason: string } {
     if (this.reason === null) {
-      const problem = storeProblem(this.steps, this.secrets);
+      const problem = storeProblem(this.steps, this.secrets) ?? (this.rawIntents.some((s) => hasSecret(s, this.secrets)) ? SECRET_FOUND : null);
       if (problem) this.refuse(problem);
       else if (!this.steps.some((s) => isAssertion(s.action))) this.refuse('코드로 확인한 검증이 없습니다.');
       else if (!this.meaningful) {
@@ -152,10 +160,16 @@ export class StepCompiler {
   }
 }
 
+/** 저장할 값에 든 모든 문자열. 스텝에 필드가 늘어도 빠지지 않게 이름을 적지 않고 모두 모은다. 정해진 낱말만 들어가는 action, by, relativeTo는 뺀다. */
+function stringsIn(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([k, v]) => (['action', 'by', 'relativeTo'].includes(k) ? [] : stringsIn(v)));
+}
 /** 스텝에 저장하면 안 되는 값이 있으면 그 이유. */
 export function storeProblem(steps: readonly CachedStep[], secrets: ReadonlySet<string>): string | null {
-  const strings = steps.flatMap((s) => [s.intent, s.value, s.promptText, s.relativePath, s.locator?.value, s.locator?.name, s.locator?.hasText, s.locator?.within?.hasText].filter((x) => x !== undefined));
-  if (strings.some((s) => redactText(s) !== s || [...secrets].some((x) => s.includes(x) || s.includes(encodeURIComponent(x))))) return '비밀번호나 키처럼 저장하면 안 되는 값이 스텝에 들어 있습니다.';
+  const strings = stringsIn(steps);
+  if (strings.some((s) => redactText(s) !== s || hasSecret(s, secrets))) return SECRET_FOUND;
   if (steps.some((s) => s.relativePath && hasSecretQuery(s.relativePath))) return '주소에 토큰처럼 보이는 값이 있습니다.';
   return strings.some((s) => s.length > MAX_VALUE) ? '입력값이 너무 깁니다.' : null;
 }

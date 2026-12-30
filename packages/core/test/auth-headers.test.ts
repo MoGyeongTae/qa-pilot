@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { HeaderGate } from '../src/authHeaders.js';
 import { crawlSite, launchBrowser, type RunCaseOptions } from '../src/index.js';
 import { html, holds, recorder, type Handler, type Recorder } from './auth-headers-helpers.js';
@@ -8,7 +8,8 @@ import { FakeLlm, pass, run } from './helpers.js';
 const TOKEN = 'tok-3f9a7c51e2d84b06';
 const HEADERS = { Authorization: `Bearer ${TOKEN}`, 'X-Tenant-Key': 'tenant-9f2c7a11' };
 const open: Recorder[] = [];
-afterEach(async () => { await Promise.all(open.splice(0).map((s) => s.close())); });
+// 동시에 도는 테스트가 있어, 하나가 끝날 때 닫으면 다른 테스트의 서버까지 닫힌다.
+afterAll(async () => { await Promise.all(open.splice(0).map((s) => s.close())); });
 const serve = async (h: Handler) => { const s = await recorder(h); open.push(s); return s; };
 const extra = (origin: string) => ({ origin, headers: HEADERS });
 const wait = (seconds: number) => ['wait', { seconds }] as ['wait', Record<string, unknown>];
@@ -239,6 +240,14 @@ describe('스캔', () => {
     expect(ext.of('/icon').length).toBeGreaterThan(0);
     clean(ext);
     expect(JSON.stringify([r, progress])).not.toContain(TOKEN.slice(0, 8));
+  });
+  it.each(['data:image/png;base64,AQID', 'file:///icon.png', 'ftp://127.0.0.1/icon.png', 'http://['])('파비콘이 %s로 이어지면 따라가지 않고, 스캔은 계속한다', async (location) => {
+    const own = await serve((req, res) => {
+      if (req.url === '/icon') return void res.writeHead(302, { location, 'content-type': 'image/png' }).end();
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<title>t</title><link rel="icon" href="/icon"><h1>안</h1>');
+    });
+    const r = await crawlSite({ url: own.url, maxPages: 1, extraHeaders: extra(own.url) });
+    expect([r.stats.pages, r.favicon]).toEqual([1, null]);
   });
   it('헤더가 없으면 화면을 열지 못한다', async () => {
     const own = await serve((req, res) => (req.headers.authorization ? html(res, 'ok') : void res.writeHead(401).end()));

@@ -36,12 +36,17 @@ const SYSTEM = `당신은 웹 QA 자동화의 요소 복구 도우미다. 저장
 
 const ACTION_LABEL: Partial<Record<CachedAction, string>> = { click: '클릭', fill: '입력', select: '드롭다운에서 선택', press: '키 누르기' };
 
-/** 입력값은 보내지 않는다. 의도와 기존 요소 이름은 예전 화면에서 온 말이라 페이지 데이터로 감싼다. */
-export function buildHealRequest(c: Pick<QaCase, 'title' | 'steps' | 'expected'>, step: CachedStep, asPageData: (text: string) => string, screen: string): Omit<LlmRequest, 'signal'> {
+/** 비밀 값을 가리는 방법. 사용자가 적은 케이스와 페이지에서 온 말은 가리는 범위가 다르다. */
+export interface HealMasks { forAi(text: string): string; scrubForAi(text: string): string; asPageData(text: string): string }
+
+/** 입력값은 보내지 않는다. 의도와 기존 요소 이름은 예전 화면에서 온 말이라 페이지 데이터로 감싼다. 먼저 자르면 비밀 값의 앞부분만 남으므로 가린 뒤에 자른다. */
+export function buildHealRequest(c: Pick<QaCase, 'title' | 'steps' | 'expected'>, step: CachedStep, masks: HealMasks, screen: string): Omit<LlmRequest, 'signal'> {
+  const written = (s: string, max: number) => truncate(masks.forAi(s), max);
+  const seen = (s: string, max: number) => truncate(masks.scrubForAi(s), max);
   const text = [
-    '<test_case>', `검증 내용: ${truncate(c.title, 300)}`, ...(c.steps.trim() ? [`절차: ${truncate(c.steps, 500)}`] : []), ...(c.expected.trim() ? [`기대 결과: ${truncate(c.expected, 300)}`] : []), '</test_case>',
+    '<test_case>', `검증 내용: ${written(c.title, 300)}`, ...(c.steps.trim() ? [`절차: ${written(c.steps, 500)}`] : []), ...(c.expected.trim() ? [`기대 결과: ${written(c.expected, 300)}`] : []), '</test_case>',
     '', `찾지 못한 스텝 (동작: ${ACTION_LABEL[step.action] ?? step.action})`,
-    asPageData(`의도: ${truncate(step.intent, 300)}\n기존 요소: ${truncate(describeLocator(step.locator!), 500)}`),
+    masks.asPageData(`의도: ${seen(step.intent, 300)}\n기존 요소: ${seen(describeLocator(step.locator!), 500)}`),
     '', '현재 화면', screen,
   ].join('\n');
   return { system: SYSTEM, messages: [{ role: 'user', text }], jsonSchema: { name: 'heal_element', schema: ANSWER } };

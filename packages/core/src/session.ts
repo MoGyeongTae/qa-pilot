@@ -197,14 +197,12 @@ export abstract class CaseSession<O extends SessionOptions> {
 
   /** 기록하면 안 되는 값을 가린다. 주소와 JSON 안에서 바뀐 표기도 함께 찾는다. */
   protected scrub(text: string): string {
-    let out = this.headerSecrets.length ? replaceSecrets(text, this.headerSecrets).replace(HIDDEN, MASK) : text;
-    for (const s of this.secrets) for (const form of new Set([s, encodeURIComponent(s), JSON.stringify(s).slice(1, -1)])) out = out.split(form).join(MASK);
-    return out;
+    return replaceSecrets(this.headerSecrets.length ? replaceSecrets(text, this.headerSecrets).replace(HIDDEN, MASK) : text, this.secrets);
   }
   /** 비밀 값을 먼저 가리고 길이를 줄인다. 먼저 자르면 값의 앞부분만 남아 찾을 수 없다. */
-  protected cut(text: string, max: number): string { return truncate(this.headerSecrets.length ? this.scrub(text) : text, max); }
-  protected lineOf(e: unknown): string { return firstLine(this.headerSecrets.length ? this.scrub(e instanceof Error ? e.message : String(e)) : e); }
-  protected urlOf(url: string): string { return this.headerSecrets.length ? redactUrl(url, (s) => this.scrub(s)) : redactUrl(url); }
+  protected cut(text: string, max: number): string { return truncate(this.scrub(text), max); }
+  protected lineOf(e: unknown): string { return firstLine(this.scrub(e instanceof Error ? e.message : String(e))); }
+  protected urlOf(url: string): string { return redactUrl(url, (s) => this.scrub(s)); }
   protected get hidesHeaders(): boolean { return this.headerSecrets.length > 0; }
   /** 앱이 시킨 이동. 외부 화면에 있다가 돌아올 때도 인증 헤더를 붙인다. */
   private go<T>(page: Page, move: () => Promise<T>): Promise<T> { return this.gate ? this.gate.drive(page, move) : move(); }
@@ -301,7 +299,7 @@ export abstract class CaseSession<O extends SessionOptions> {
     return `<${tag}>\n${this.scrubForAi(text).split(tag).join('page_data')}\n</${tag}>`;
   }
 
-  private scrubForAi(text: string): string {
+  protected scrubForAi(text: string): string {
     return this.headerSecrets.length ? this.forAi(text).split(HIDDEN).map((part, i) => (i % 2 ? `[가려진 값 ${part}]` : this.scrub(part))).join('') : this.scrub(text);
   }
 

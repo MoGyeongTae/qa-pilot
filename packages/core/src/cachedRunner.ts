@@ -159,7 +159,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
       const screen = await this.observe();
       if (!isAllowedUrl(page.url(), this.allowed)) throw new Error('등록된 사이트 밖으로 이동해 화면을 AI에 보내지 않았습니다.');
       if (!screen.includes('[ref=')) throw new Error('현재 화면을 읽지 못했습니다.');
-      const res = await this.ask(this.o.provider!, buildHealRequest(this.o.testCase, step, (t) => this.asPageData(t), screen));
+      const res = await this.ask(this.o.provider!, buildHealRequest(this.o.testCase, step, { forAi: (t) => this.forAi(t), scrubForAi: (t) => this.scrubForAi(t), asPageData: (t) => this.asPageData(t) }, screen));
       if (res.stop === 'refusal') throw new Error('AI가 답을 거절했습니다.');
       if (res.stop === 'length') throw new Error('AI 응답이 길이 제한으로 잘렸습니다.');
       const answer = parseHealAnswer(res.text);

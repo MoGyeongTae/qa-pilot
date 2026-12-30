@@ -73,7 +73,14 @@ function formsOf(secret: string): string[] {
   const uri = encodeURIComponent(secret);
   const lower = (s: string) => s.replace(/%[0-9A-F]{2}/g, (x) => x.toLowerCase());
   const form = new URLSearchParams([['', secret]]).toString().slice(1);
-  return [...new Set([secret, uri, lower(uri), form, lower(form), encodeURI(secret), JSON.stringify(secret).slice(1, -1)])];
+  // 화면은 이어진 공백을 하나로 보여 준다.
+  const shown = secret.replace(/\s+/g, ' ');
+  return [...new Set([secret, uri, lower(uri), form, lower(form), encodeURI(secret), JSON.stringify(secret).slice(1, -1), ...(shown.length >= MIN_MASKED ? [shown] : [])])];
+}
+/** 가릴 표기가 하나라도 있는지. CSS 선택자에서 역슬래시로 바뀐 글자는 되돌려서도 본다. */
+export function hasSecret(text: string, secrets: Iterable<string>): boolean {
+  const plain = text.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_m, hex: string | undefined, c: string) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : c));
+  return [...secrets].some((s) => formsOf(s).some((form) => text.includes(form) || plain.includes(form)));
 }
 /** 글에서 비밀 값을 찾아 바꾼다. */
 export function replaceSecrets(text: string, secrets: Iterable<string>, by: (index: number) => string = () => MASK): string {
@@ -148,7 +155,11 @@ export class HeaderGate {
     await context.route('**/*', (route) => {
       const r = route.request();
       const h = r.headers();
-      this.waiting.set(r, { key: keyOf(r.method(), r.url(), h.referer, h.origin), allow: this.fromSite(r, context) });
+      try {
+        this.waiting.set(r, { key: keyOf(r.method(), r.url(), h.referer, h.origin), allow: this.fromSite(r, context) });
+      } catch {
+        return route.abort().catch(() => {});
+      }
       return route.fallback().catch(() => {});
     });
   }
@@ -159,11 +170,11 @@ export class HeaderGate {
   }
 
   private async pass(e: Paused): Promise<void> {
-    const list = this.headersFor(e);
     try {
+      const list = this.headersFor(e);
       await this.cdp.send('Fetch.continueRequest', { requestId: e.requestId, ...(list ? { headers: list } : {}) });
     } catch {
-      // 이미 취소된 요청이면 이것도 실패한다. 헤더를 넣지 못한 요청을 멈춘 채로 두지 않는다.
+      // 붙일지 정하지 못한 요청은 헤더 없이 보내지 않고 실패시킨다. 이미 취소된 요청이면 이것도 실패한다.
       await this.cdp.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'Failed' }).catch(() => {});
     }
   }

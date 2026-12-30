@@ -8,7 +8,7 @@ import { CachedRunner, type HealOptions } from './cachedRunner.js';
 import { StepCompiler } from './compiler.js';
 import type { ChatMessage, ImageData, LlmProvider, ToolCall, ToolResult } from './llm/index.js';
 import { isFocusSensitive, isSensitiveField } from './locator.js';
-import { MASK, redactUrl, truncate } from './redact.js';
+import { MASK, redactUrl } from './redact.js';
 import { CaseSession, START_TIMEOUT, type Operation, type Outcome } from './session.js';
 import { QA_TOOLS, validateToolCall } from './tools.js';
 import type { CachedAction, CachedLocator, CaseCache, CaseRunResult, EnvKind, StepAction, StepActionType } from './types.js';
@@ -158,7 +158,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     for (const a of (input as { type?: unknown; value?: unknown }[]).slice(0, 5)) {
       if (!a || typeof a.type !== 'string' || typeof a.value !== 'string') continue;
       const v = a.value.trim();
-      const short = truncate(v, 60);
+      const short = this.cut(v, 60);
       const call = {
         text_visible: { name: 'assert_text_visible', args: { intent: `'${short}' 문구 표시 확인`, text: v } },
         text_hidden: { name: 'assert_text_hidden', args: { intent: `'${short}' 문구 사라짐 확인`, text: v } },
@@ -174,7 +174,8 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     const a = this.reveal(call.args, isAssertion(type));
     const action: StepAction = { type };
     const cached = cachedActionOf(type);
-    const title = truncate(typeof a.intent === 'string' && a.intent.trim() ? a.intent.trim() : type, 120);
+    const intent = typeof a.intent === 'string' && a.intent.trim() ? a.intent.trim() : type;
+    const title = this.cut(intent, 120);
     const { page, compiler } = this;
     if (cached) compiler.attempt(cached);
     let target: Locator | null = typeof a.ref === 'string' ? page.getByRef(a.ref) : null;
@@ -213,7 +214,10 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     }, !isAssertion(type));
     const ok = step.status === 'ok';
     if (this.leftSite) compiler.refuse('등록된 사이트 밖으로 나가려 한 실행은 캐시하지 않습니다.');
-    else if (ok) commit();
+    else if (ok) {
+      if (cached) compiler.noteIntent(intent);
+      commit();
+    }
     // 실패했어도 화면을 바꿨을 수 있는 동작은 빼고 재현할 수 없다.
     else if (['navigate', 'reload', 'go_back', 'press_key'].includes(type) || (type === 'fill' && a.submit === true)) compiler.refuse('화면을 바꿀 수 있는 동작이 중간에 실패해 그대로 재현할 수 없습니다.');
     if (cached) await withAbort(compiler.look(this.page), this.signal);

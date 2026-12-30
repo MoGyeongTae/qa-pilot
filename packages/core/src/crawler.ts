@@ -122,6 +122,7 @@ async function getIcon(context: BrowserContext, href: string, extra: ExtraHeader
     const next = res.status() >= 300 && res.status() < 400 ? res.headers().location : undefined;
     if (!next || !left) return res;
     url = new URL(next, url).href;
+    if (!/^https?:/.test(url)) return res;
   }
 }
 async function readFavicon(page: Page, context: BrowserContext, extra: ExtraHeaders | undefined): Promise<string | null> {
