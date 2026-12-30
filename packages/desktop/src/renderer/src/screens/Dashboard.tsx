@@ -1,6 +1,6 @@
 import { useState, type ReactNode, type SyntheticEvent } from 'react';
 import type { FailureView, Overview, PendingHealItem, RunPoint, SiteSummary } from '../../../shared/api';
-import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag } from '../components/Badges';
+import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, SessionBadge } from '../components/Badges';
 import { api, useStore } from '../store';
 import { ago, ENV_LABEL, formatDateTime, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
 
@@ -97,7 +97,7 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
         {s.reviews > 0 && (fresh || s.executed > s.passed) && <ReviewTag>복구 검토 {s.reviews}</ReviewTag>}
         {first && <ChangeTag change="first" count={first} />}
         <InfoBadge>{s.envs.map((e) => ENV_LABEL[e.kind]).join(' · ')}</InfoBadge>
-        <InfoBadge>{s.envs.some((e) => e.sessionAt) ? '🔐 세션 저장됨' : '비로그인'}</InfoBadge>
+        <SessionBadge envs={s.envs} labels={{ none: '비로그인', ready: '🔐 세션 저장됨', damaged: '⚠ 세션 손상', unavailable: '⚠ 세션 확인 불가' }} />
       </div>
       {s.executed > 0 && (
         <div className="relative flex flex-wrap items-center justify-between gap-x-2 gap-y-1">

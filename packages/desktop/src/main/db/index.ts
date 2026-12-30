@@ -3,7 +3,7 @@ import type { CachePreview, CaseInput, ComparisonView, DashboardView, PendingHea
 import type { ThemeId } from '../../shared/themes';
 import { CacheStore, type HealFilter } from './cache';
 import { closeOnError, DbClient } from './client';
-import { Dashboard } from './dashboard';
+import { Dashboard, type SessionLookup } from './dashboard';
 import { RunStore, type RecordInput } from './runs';
 import { migrate, type EnvRow, type RunCaseRow } from './schema';
 import { SiteStore } from './sites';
@@ -21,7 +21,7 @@ export class Store {
   private sites: SiteStore;
   private runs: RunStore;
 
-  constructor(file: string, sessionAt: (siteId: number, kind: EnvKind) => number | null) {
+  constructor(file: string, session: SessionLookup) {
     this.db = new DbClient(file);
     closeOnError(this.db, () => {
       migrate(this.db);
@@ -30,7 +30,7 @@ export class Store {
         UPDATE test_runs SET status = 'cancelled' WHERE status = 'running';`);
     });
     this.cache = new CacheStore(this.db);
-    this.aggregates = new Dashboard(this.db, this.cache, sessionAt);
+    this.aggregates = new Dashboard(this.db, this.cache, session);
     this.sites = new SiteStore(this.db, this.cache, this.aggregates);
     this.runs = new RunStore(this.db, this.cache);
   }
@@ -52,12 +52,13 @@ export class Store {
   dashboard(): DashboardView { return this.aggregates.dashboard(); }
   getSite(id: number): SiteDetail { return this.sites.getSite(id); }
   getEnv(envId: number): EnvRow { return this.sites.getEnv(envId); }
+  listEnvs(siteId?: number): EnvRow[] { return this.sites.listEnvs(siteId); }
   findEnvByHost(host: string): EnvRow | undefined { return this.sites.findEnvByHost(host); }
   defaultEnv(siteId: number): EnvRow | undefined { return this.sites.defaultEnv(siteId); }
   setLastEnv(siteId: number, envId: number) { this.sites.setLastEnv(siteId, envId); }
   createSite(name: string, envs: { kind: EnvKind; url: string }[], favicon: string | null = null): number { return this.sites.createSite(name, envs, favicon); }
   /** 바뀐(호스트가 달라졌거나 삭제된) 환경의 kind 목록을 돌려준다. 호출자가 그 세션 파일을 지운다. */
-  updateSite(siteId: number, name: string, envs: { kind: EnvKind; url: string }[]): EnvKind[] { return this.sites.updateSite(siteId, name, envs); }
+  updateSite(siteId: number, name: string, envs: { kind: EnvKind; url: string }[], dropSession: (kind: EnvKind) => void) { this.sites.updateSite(siteId, name, envs, dropSession); }
   /** 함께 지운 실행의 id를 돌려준다. 호출자가 그 산출물 폴더를 지운다. */
   deleteSite(siteId: number): number[] { return this.sites.deleteSite(siteId); }
   getScanMap(siteId: number): CrawlResult['map'] | null { return this.sites.getScanMap(siteId); }

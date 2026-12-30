@@ -73,8 +73,8 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
   const siteId = (a: unknown) => id(obj(a).siteId);
 
   const handlers: Handlers = {
-    getState: () => service.getState(),
-    getSite: (a) => store.getSite(siteId(a)),
+    getState: async () => { await service.checkSessions(); return service.getState(); },
+    getSite: async (a) => { const site = siteId(a); await service.checkSessions(site); return store.getSite(site); },
     scan: (a) => {
       const o = obj(a);
       const globs = (v: unknown) => list(v, 50, (x) => text(x, 200, '경로 필터')).filter(Boolean);

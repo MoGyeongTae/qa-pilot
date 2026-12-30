@@ -11,12 +11,20 @@ export const DRAFT_MODES = ['auto', 'single'] as const satisfies readonly Settin
 export const OPENAI_APIS = ['auto', 'responses', 'chat'] as const satisfies readonly Settings['openaiApi'][];
 export type ResultStatus = CaseStatus | 'running';
 
+export const ENV_LABEL: Record<EnvKind, string> = { local: 'Local', staging: 'Staging', prod: 'Prod' };
+
+/** none: 저장한 적 없음. damaged: 파일은 있지만 되돌릴 수 없음. unavailable: 파일이나 OS의 암호화 저장소를 지금 쓸 수 없음(세션은 정상일 수 있음) */
+export type SessionStatus = 'none' | 'ready' | 'damaged' | 'unavailable';
+/** 쿠키, 토큰, localStorage의 값은 절대 넘기지 않고 상태만 알린다. */
 export interface EnvView {
   id: number;
   kind: EnvKind;
   url: string;
-  /** 저장된 로그인 세션의 시각(ms). 없으면 null. */
+  /** 로그인한 시각(ms). ready일 때만 값이 있다. */
   sessionAt: number | null;
+  sessionStatus: SessionStatus;
+  /** 세션에 문제가 있거나 예전 평문 파일이 남아 있을 때의 안내 */
+  sessionNote: string | null;
 }
 export interface SiteSummary {
   id: number;
@@ -377,7 +385,7 @@ export interface Events {
   scan: ScanProgress;
   run: RunProgress | { finished: true; runId: number; firstFailure: number | null; /** 새로 검토할 복구 제안 수 */ proposals: number; error: string | null };
   /** 저장된 데이터가 바뀌었으니 다시 읽으라는 신호 */
-  changed: { login?: { saved: boolean } };
+  changed: { login?: { saved: boolean; /** 저장하지 못한 이유 */ error?: string } };
 }
 export const EVENT_NAMES = ['scan', 'run', 'changed'] as const satisfies readonly (keyof Events)[];
 export type Bridge = Api & { on<K extends keyof Events>(name: K, cb: (payload: Events[K]) => void): () => void };

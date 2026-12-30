@@ -45,6 +45,8 @@ export class SiteStore {
     if (!e) throw new Error('환경을 찾을 수 없습니다.');
     return e;
   }
+  /** 등록된 환경 전부, 또는 한 사이트의 것 */
+  listEnvs(siteId?: number): EnvRow[] { return siteId === undefined ? this.db.all<EnvRow>('SELECT * FROM site_environments') : this.envs(siteId); }
   findEnvByHost(host: string) { return this.db.one<EnvRow>('SELECT * FROM site_environments WHERE host = ? ORDER BY id LIMIT 1', host); }
   defaultEnv(siteId: number): EnvRow | undefined {
     const last = this.db.one<{ last_env_id: number | null }>('SELECT last_env_id FROM sites WHERE id = ?', siteId)?.last_env_id;
@@ -90,9 +92,9 @@ export class SiteStore {
     if (owner && owner.site_id !== siteId) throw new Error(`${host}은(는) 이미 다른 사이트에 등록되어 있습니다.`);
     this.db.exec('INSERT INTO site_environments (site_id, kind, base_url, host) VALUES (?, ?, ?, ?)', siteId, kind, url, host);
   }
-  /** 바뀐(호스트가 달라졌거나 삭제된) 환경의 kind 목록을 돌려준다. 호출자가 그 세션 파일을 지운다. */
-  updateSite(siteId: number, name: string, envs: { kind: EnvKind; url: string }[]): EnvKind[] {
-    return this.db.transaction(() => {
+  /** 호스트가 달라졌거나 삭제된 환경마다 dropSession을 부른다. 세션을 지우지 못해 던지면 환경도 바꾸지 않는다. */
+  updateSite(siteId: number, name: string, envs: { kind: EnvKind; url: string }[], dropSession: (kind: EnvKind) => void) {
+    this.db.transaction(() => {
       const before = this.envs(siteId);
       if (!before.length && !this.db.one('SELECT 1 FROM sites WHERE id = ?', siteId)) throw new Error('사이트를 찾을 수 없습니다.');
       this.db.exec('UPDATE sites SET name = ? WHERE id = ?', name, siteId);
@@ -111,7 +113,7 @@ export class SiteStore {
           this.db.exec('UPDATE site_environments SET base_url = ?, host = ? WHERE id = ?', e.url, hostKey(e.url), old.id);
         }
       }
-      return stale;
+      for (const kind of stale) dropSession(kind);
     })();
   }
   deleteSite(siteId: number): number[] {

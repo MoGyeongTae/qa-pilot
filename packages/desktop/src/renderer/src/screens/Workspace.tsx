@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, STATUS } from '../components/Badges';
+import { CHANGE, ChangeSummary, ChangeTag, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, STATUS } from '../components/Badges';
 import { ago, ENV_LABEL, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
 import { ExpectedErrorsEditor } from '../components/ExpectedErrors';
@@ -75,6 +75,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
   const start = () => attempt(() => api.startRun({ siteId: site.id, envId: env!.id, caseIds: selected.map((c) => c.id), viewports, headed }));
   const force = (c: CaseView) => attempt(() => api.startRun({ siteId: site.id, envId: env!.id, caseIds: [c.id], viewports, headed, forceAi: true }));
 
+  const clearSession = () => void attempt(() => api.clearSession({ envId: env!.id }));
+
   return (
     <>
       <Header title={<><SiteIcon site={site} size={20} />{site.name}<button className="text-xs font-normal text-dim hover:text-fg" aria-label="사이트 설정" onClick={() => setSiteForm(true)}>✎</button></>}
@@ -91,18 +93,25 @@ export function Workspace({ site }: { site: SiteDetail }) {
           <select className="input" aria-label="뷰포트" value={viewport} onChange={(e) => setViewport(e.target.value as ViewportKind | 'both')}>
             <option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option><option value="both">PC + 모바일 모두</option>
           </select>
-          {env?.sessionAt
-            ? <InfoBadge title={formatDateTime(env.sessionAt)}>🔐 로그인 세션 저장됨 <button aria-label="세션 삭제" onClick={() => void attempt(() => api.clearSession({ envId: env.id }))}>✕</button></InfoBadge>
-            : <InfoBadge>🔓 비로그인</InfoBadge>}
+          {env && (
+            <SessionBadge envs={[env]} labels={{ none: '🔓 비로그인', ready: '🔐 로그인 세션 저장됨', damaged: '⚠ 세션 손상 · 재로그인 필요', unavailable: '⚠ 세션 확인 불가' }}>
+              {(env.sessionStatus === 'ready' || env.sessionStatus === 'unavailable') && <button aria-label="세션 삭제" onClick={clearSession}>✕</button>}
+            </SessionBadge>
+          )}
+          {env?.sessionStatus === 'damaged' && <button className="btn btn-sm" disabled={!!login || running} onClick={clearSession}>세션 삭제</button>}
           {env?.kind === 'prod' && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
         </div>
         <div className="flex items-center gap-2">
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-[11px]">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} />브라우저 보며 실행 (Headed)
           </label>
-          <button className="btn btn-sm" disabled={!env || !!login || running} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionAt ? '세션 갱신' : '로그인 세션 저장'}</button>
+          <button className="btn btn-sm" disabled={!env || !!login || running} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionStatus === 'damaged' ? '다시 로그인' : !env || env.sessionStatus === 'none' ? '로그인 세션 저장' : '세션 갱신'}</button>
         </div>
       </div>
+
+      {env?.sessionNote && (
+        <p role="status" className="card mb-3.5 border-warn px-3.5 py-2.5 text-xs"><b>{env.sessionStatus === 'ready' ? '예전 세션 파일이 남아 있습니다.' : '이 환경은 실행하거나 스캔할 수 없습니다.'}</b> {env.sessionNote}</p>
+      )}
 
       {cases.some((c) => c.latest) && (
         <section aria-label="최근 결과의 변화" className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
@@ -113,7 +122,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
 
       {login && (
         <div className="card mb-3.5 flex items-center justify-between gap-3 border-info px-3.5 py-3 text-xs">
-          <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 이 PC에 보관합니다.</span>
+          <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 암호화해 이 PC에 보관합니다.</span>
           <span className="flex gap-2">
             <button className="btn btn-sm" onClick={() => void attempt(() => api.finishLogin({ save: false }))}>취소</button>
             <button className="btn btn-primary btn-sm" onClick={() => void attempt(() => api.finishLogin({ save: true }))}>로그인 완료 · 저장</button>

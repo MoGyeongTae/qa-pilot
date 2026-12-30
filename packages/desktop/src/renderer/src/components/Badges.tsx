@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
-import type { ExecutionMode, ResultStatus, StatusChange } from '../../../shared/api';
+import { ENV_LABEL, type EnvView, type ExecutionMode, type ResultStatus, type SessionStatus, type StatusChange } from '../../../shared/api';
 
 /**
  * 배지는 세 계층이고 모양이 서로 다르다. 화면에서 클래스를 직접 조합하지 말고 여기 있는 것을 쓴다.
@@ -19,6 +19,16 @@ export const Pill = ({ tone, ...p }: Props & { tone: Tone }) => make(`badge b-${
 export const ResultBadge = ({ status, children = STATUS[status].label, ...p }: Props & { status: ResultStatus }) => <Pill tone={STATUS[status].tone} {...p}>{children}</Pill>;
 /** 판정이 아닌 상태(세션, 환경 등). 판정과 헷갈리지 않도록 채우지 않는다. */
 export const InfoBadge = (p: Props) => <Pill tone="muted" {...p} />;
+
+/**
+ * 로그인 세션의 상태. 환경이 여럿이면 가장 먼저 손봐야 할 것 하나를 보인다. 문제는 색 말고도 ⚠와 글자로 구분한다.
+ * labels는 상태마다 보일 말이다. children에는 배지 안에 넣을 버튼을 준다.
+ */
+export function SessionBadge({ envs, labels, children }: { envs: EnvView[]; labels: Record<SessionStatus, string>; children?: ReactNode }) {
+  const status = (['damaged', 'unavailable', 'ready'] as const).find((s) => envs.some((e) => e.sessionStatus === s)) ?? 'none';
+  const title = envs.filter((e) => e.sessionStatus !== 'none').map((e) => `${ENV_LABEL[e.kind]}: ${[e.sessionAt && new Date(e.sessionAt).toLocaleString('ko-KR'), e.sessionNote].filter(Boolean).join(' · ')}`).join('\n');
+  return <Pill tone={status === 'damaged' ? 'warn' : 'muted'} {...(title ? { title } : {})}>{labels[status]}{children}</Pill>;
+}
 
 /** 실행 방식 표시. AI가 쓴 비용이 있었는지를 뜻한다. 캐시로 실행했어도 자가복구로 AI를 불렀으면 0토큰이 아니다. */
 const MODE = {
