@@ -29,6 +29,9 @@ export function describeLocator(l: CachedLocator): string {
   ].join(' > ');
 }
 
+/** 기다려도 요소가 없거나 하나로 정해지지 않았다. 찾은 요소의 조작이 실패한 것과 구분한다. */
+export class LocatorMissError extends Error {}
+
 /** 정확히 하나로 정해질 때까지 기다린다. 끝까지 없거나 모호하면 던진다. */
 export async function resolveLocator(page: Page, l: CachedLocator, timeoutMs: number, signal: AbortSignal): Promise<Locator> {
   const all = build(page, l);
@@ -38,8 +41,8 @@ export async function resolveLocator(page: Page, l: CachedLocator, timeoutMs: nu
     const n = await all.count().catch(() => 0); // 이동 중에는 셀 수 없다
     if (n === want) return l.nth === undefined ? all : all.nth(l.nth);
     if (Date.now() >= end) {
-      if (n === 0) throw new Error(`요소를 찾지 못했습니다: ${describeLocator(l)}`);
-      throw new Error(`요소를 하나로 특정할 수 없습니다: ${describeLocator(l)} — 저장할 때 ${want}개, 지금 ${n}개`);
+      if (n === 0) throw new LocatorMissError(`요소를 찾지 못했습니다: ${describeLocator(l)}`);
+      throw new LocatorMissError(`요소를 하나로 특정할 수 없습니다: ${describeLocator(l)} — 저장할 때 ${want}개, 지금 ${n}개`);
     }
     await sleep(100, signal);
   }

@@ -1,5 +1,5 @@
 // 스텝 캐시를 실제 Electron 앱으로 확인한다: v0.1 DB 이전 → 캐시 생성 → 0토큰 재실행 → 강제 AI → 문구 수정 무효화 → 요소 변경 실패 → PC·모바일 분리 → 잔존 데이터 검증 불가 → 첫 화면만 보는 케이스.
-// 모의 LLM과 이 파일의 작은 사이트만 쓰고, 임시 데이터 폴더를 지우고 끝난다.
+// 자가복구는 끄고 확인한다(켠 상태는 e2e-heal.mjs). 모의 LLM과 이 파일의 작은 사이트만 쓰고, 임시 데이터 폴더를 지우고 끝난다.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron } from 'playwright';
+import { listen } from '../fixtures/listen.mjs';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
+import { dumpRun } from './dump-run.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
@@ -39,8 +41,7 @@ const serve = async () => {
     const detail = req.url.startsWith('/product/');
     res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : look.title}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p><a href="/product/1">${look.link}</a></p><p><a href="/product/2">상품 2</a></p>`}</html>`);
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+  return { url: `http://127.0.0.1:${await listen(server)}/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 };
 const [local, prod] = await Promise.all([serve(), serve()]);
 const llm = await startMockLlm();
@@ -97,7 +98,7 @@ try {
   await page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor();
   const old = await qa(() => window.qa.getResult({ resultId: 1 }));
   assert.deepEqual([old.summary, old.executionMode, old.status], ['예전 요약', 'ai', 'passed']);
-  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 2);
+  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 3);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
   await nav(/최근 실행 리포트/).click();
   await page.getByText(/^AI 실행 \(0스텝/).waitFor();
@@ -108,7 +109,7 @@ try {
   // 2. 캐시 생성
   await qa(async ([url, key]) => {
     const { settings } = await window.qa.getState();
-    await window.qa.saveSettings({ ...settings, provider: 'openai', openaiBaseUrl: url, headed: false, models: { ...settings.models, openai: { run: 'mock-model', draft: 'mock-draft' } } });
+    await window.qa.saveSettings({ ...settings, provider: 'openai', openaiBaseUrl: url, headed: false, selfHealingEnabled: false, models: { ...settings.models, openai: { run: 'mock-model', draft: 'mock-draft' } } });
     await window.qa.setApiKey({ provider: 'openai', key });
   }, [llm.url, KEY]);
   await page.getByLabel(/Headed/).uncheck();
@@ -337,6 +338,9 @@ try {
   ok('손상된 JSON·모르는 버전은 캐시 없음, 초기화, 케이스 삭제 시 함께 삭제');
   assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
   console.log('스텝 캐시 E2E 통과');
+} catch (e) {
+  await dumpRun(app);
+  throw e;
 } finally {
   await app?.close().catch(() => {});
   await Promise.all([local.close(), prod.close(), llm.close()]);

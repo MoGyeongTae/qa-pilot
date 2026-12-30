@@ -5,7 +5,7 @@
 //   hang <파일>           자식 프로세스를 띄우고 두 PID를 <파일>에 남긴 뒤 멈춰 있는다
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { decide, DRAFT } from './mock-llm.mjs';
+import { decide, DRAFT, heal } from './mock-llm.mjs';
 
 const [mode, file, ...rest] = process.argv.slice(2);
 const chunks = [];
@@ -32,5 +32,6 @@ if (mode === 'reply') {
     const snap = messages.findLast((m) => m.text.includes('<page_data_')).text;
     const calls = decide(caseText, snap, messages.filter((m) => m.role === 'assistant').length + 1);
     process.stdout.write(`다음 동작입니다. {참고}\n\`\`\`json\n${JSON.stringify({ tool_calls: calls }, null, 2)}\n\`\`\`\n이상입니다.\n`);
-  } else process.stdout.write(input.includes('JSON 스키마에 맞는') ? `초안입니다.\n\`\`\`json\n${JSON.stringify(DRAFT)}\n\`\`\`` : '확인');
+  } else if (input.includes('찾지 못한 스텝 (')) process.stdout.write(`찾았습니다.\n\`\`\`json\n${JSON.stringify(heal(messages.at(-1).text))}\n\`\`\``);
+  else process.stdout.write(input.includes('JSON 스키마에 맞는') ? `초안입니다.\n\`\`\`json\n${JSON.stringify(DRAFT)}\n\`\`\`` : '확인');
 }

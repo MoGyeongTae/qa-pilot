@@ -1,22 +1,19 @@
-import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright';
-import { sleep, withAbort } from './abort.js';
+import { withAbort } from './abort.js';
 import { isAssertion, matchesUrl, usableCache } from './cache.js';
-import { CachedRunner } from './cachedRunner.js';
+import { CachedRunner, type HealOptions } from './cachedRunner.js';
 import { StepCompiler } from './compiler.js';
 import type { ChatMessage, ImageData, LlmProvider, ToolCall, ToolResult } from './llm/index.js';
 import { isFocusSensitive, isSensitiveField } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
-import { ACTION_TIMEOUT, CaseSession, firstLine, START_TIMEOUT, type Operation, type Outcome, type SessionOptions } from './session.js';
+import { CaseSession, START_TIMEOUT, type Operation, type Outcome } from './session.js';
 import { QA_TOOLS, validateToolCall } from './tools.js';
 import type { CachedAction, CachedLocator, CaseCache, CaseRunResult, EnvKind, StepAction, StepActionType } from './types.js';
 import { isAllowedUrl } from './url.js';
 
-export interface RunCaseOptions extends SessionOptions {
-  /** 쓸 수 있는 캐시가 있으면 없어도 된다. */
-  provider?: LlmProvider;
+export interface RunCaseOptions extends HealOptions {
   /** 이전 실행이 돌려준 캐시. 케이스 내용이 달라졌거나 형식이 맞지 않으면 쓰지 않는다. */
   cache?: CaseCache | null;
   /** 캐시가 있어도 AI로 실행한다. */
@@ -27,7 +24,7 @@ export interface RunCaseOptions extends SessionOptions {
 
 /** 민감한 입력란에서 눌러도 값을 드러내지 않는 키. 나머지는 `Shift+A`, `Digit1`처럼 글자일 수 있다. */
 const SAFE_KEY = /^(Tab|Escape|Arrow\w+|F\d+|Home|End|PageUp|PageDown)$/;
-const MAX_SNAPSHOT = 16_000;
+const CUT_NOTE = '. 필요하면 scroll이나 screenshot으로 확인';
 /** AI가 제시한 검증을 확인할 때 기다리는 시간. 이미 보고 말한 것이므로 길 필요가 없다. */
 const ASSERT_TIMEOUT = 2_000;
 
@@ -65,7 +62,6 @@ const CACHED_ACTION: Partial<Record<StepActionType, CachedAction>> = {
 class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   protected readonly mode = 'ai';
   protected readonly passedBy = 'AI는 통과로 판단했지만';
-  private readonly nonce = randomBytes(6).toString('hex');
   private readonly maxSteps = Math.max(1, this.o.maxSteps ?? 15);
   private readonly compiler = new StepCompiler(this.o.baseUrl, this.o.testCase, this.secrets);
   private imageSkipped = false;
@@ -91,10 +87,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     let nudges = 0;
     let finalTurn = false;
     for (;;) {
-      this.usage.llmCalls++;
-      const res = await withAbort(o.provider.complete({ system: SYSTEM, messages, tools: QA_TOOLS, signal: this.signal }), this.signal);
-      this.usage.inputTokens += res.usage.inputTokens;
-      this.usage.outputTokens += res.usage.outputTokens;
+      const res = await this.ask(o.provider, { system: SYSTEM, messages, tools: QA_TOOLS });
       if (res.stop === 'refusal') return { status: 'error', summary: 'AI 모델이 이 케이스의 실행을 거절했습니다.' };
       if (res.stop === 'length') return { status: 'error', summary: 'AI 응답이 길이 제한으로 잘렸습니다.' };
       if (!Array.isArray(res.raw) || res.raw.length) messages.push({ role: 'assistant', text: res.text, toolCalls: res.toolCalls, raw: res.raw });
@@ -127,7 +120,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
       if (finalTurn) return this.maxStepsOutcome();
       // refs는 마지막 스냅샷에서만 유효하므로 모든 동작이 끝난 뒤 한 번만 찍어 마지막 결과에 붙인다.
       const last = results[results.length - 1]!;
-      last.text += `\n\n${await this.observe()}`;
+      last.text += `\n\n${await this.observe(CUT_NOTE)}`;
       if (used >= this.maxSteps) {
         finalTurn = true;
         last.text += `\n\n최대 스텝(${this.maxSteps})을 모두 사용했다. 지금까지 관찰한 내용만으로 finish를 호출하라.`;
@@ -297,28 +290,6 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     return () => { if (visible) compiler.assertVisibleText(intent, text); else compiler.assertHiddenText(intent, text); };
   }
 
-  /** 비밀번호 칸에 들어 있는 값을 가림 목록에 넣는다. iframe 안까지 본다. */
-  private async collectPasswords(): Promise<void> {
-    const read = Promise.all(this.page.frames().map((f) => f.locator('input[type=password]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])));
-    // 열리지 않는 iframe 때문에 실행이 멈추지 않게 한다.
-    const values = await withAbort(Promise.race([read, sleep(3000, this.signal).then(() => [] as string[][])]), this.signal);
-    for (const v of values.flat()) if (v) this.secrets.add(v);
-  }
-
-  private async observe(): Promise<string> {
-    let snapshot = await withAbort(
-      this.page.ariaSnapshot({ mode: 'ai', timeout: ACTION_TIMEOUT }).catch((e: unknown) => `(스냅샷을 만들지 못했습니다: ${firstLine(e)})`),
-      this.signal,
-    );
-    await this.collectPasswords();
-    snapshot = this.scrub(snapshot);
-    if (snapshot.length > MAX_SNAPSHOT) snapshot = `${snapshot.slice(0, MAX_SNAPSHOT)}\n… (이하 생략. 필요하면 scroll이나 screenshot으로 확인)`;
-    const dialogs = this.dialogs.splice(0);
-    const body = this.scrub([`URL: ${redactUrl(this.page.url())}`, `제목: ${await this.page.title().catch(() => '')}`, ...dialogs.map((d) => `대화상자: ${d}`), '', snapshot].join('\n'));
-    const tag = `page_data_${this.nonce}`;
-    return `<${tag}>\n${body.split(tag).join('page_data')}\n</${tag}>`;
-  }
-
   private async firstMessage(): Promise<string> {
     const { testCase: c, env } = this.o;
     const lines = [`코드: ${c.code}`, `검증 내용: ${c.title}`, ...(c.steps.trim() ? [`절차: ${c.steps}`] : []), ...(c.expected.trim() ? [`기대 결과: ${c.expected}`] : [])];
@@ -326,7 +297,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
       '<test_case>', ...lines, '</test_case>',
       `환경: ${env ?? 'local'} / 뷰포트: ${this.o.viewport ?? 'pc'} / 최대 ${this.maxSteps}스텝`,
       ...(env === 'prod' ? ['운영 환경이다. 기존 데이터를 수정·삭제하지 말고, 케이스가 요구할 때만 테스트용 데이터를 만든다.'] : []),
-      '', await this.observe(),
+      '', await this.observe(CUT_NOTE),
     ].join('\n');
   }
 }

@@ -57,6 +57,7 @@ function settings(v: unknown): Settings {
     timeoutSec: int(o.timeoutSec, 10, 1800, '타임아웃'),
     slowApiMs: int(o.slowApiMs, 100, 60_000, '지연 API 기준'),
     failOnHardErrors: bool(o.failOnHardErrors),
+    selfHealingEnabled: bool(o.selfHealingEnabled),
     defaultViewport: oneOf(o.defaultViewport, VIEWPORTS),
     headed: bool(o.headed),
     crawlDepth: int(o.crawlDepth, 0, 5, '스캔 깊이'),
@@ -69,6 +70,7 @@ type Handlers = { [K in keyof Api]: (arg: unknown, win: BrowserWindow) => Return
 export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (url: string) => boolean) {
   const { store } = service;
   const changed = (win: BrowserWindow) => win.webContents.send('qa-event:changed', {});
+  const heal = (a: unknown) => { const o = obj(a); return [id(o.caseId), oneOf(o.viewport, VIEWPORTS), o.resultId === undefined ? undefined : id(o.resultId)] as const; };
   const siteId = (a: unknown) => id(obj(a).siteId);
 
   const handlers: Handlers = {
@@ -100,6 +102,9 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     deleteCase: (a, win) => { store.deleteCase(id(obj(a).caseId)); changed(win); },
     getCache: (a) => store.previewCache(id(obj(a).caseId)),
     clearCache: (a, win) => { store.clearCache(id(obj(a).caseId)); changed(win); },
+    // 이미 바뀐 제안이라 거부한 경우에도 화면을 새로 읽게 한다.
+    acceptHeal: (a, win) => { try { store.acceptHeal(...heal(a)); } finally { changed(win); } },
+    rejectHeal: (a, win) => { try { store.rejectHeal(...heal(a)); } finally { changed(win); } },
     // 파일 경로는 renderer에서 받지 않고 OS 대화상자에서만 고른다.
     importSpec: async (a, win) => {
       const site = siteId(a);

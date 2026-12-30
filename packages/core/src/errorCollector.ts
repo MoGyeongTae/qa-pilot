@@ -16,6 +16,8 @@ export class ErrorCollector {
   readonly entries: Diagnostic[] = [];
   /** 현재 스텝 번호. 실행기가 갱신한다. */
   stepIndex = 0;
+  /** 실패한 등록 사이트 API(xhr/fetch) 요청을 시작한 스텝 번호. */
+  readonly failedApiSteps: number[] = [];
   private started = new Map<Request, { at: number; step: number }>();
   private pending = new Set<Promise<void>>();
   private readonly slowMs: number;
@@ -36,6 +38,7 @@ export class ErrorCollector {
       const request = response.request();
       if (/\/favicon\.ico($|\?)/.test(request.url())) return;
       const start = this.started.get(request);
+      this.noteApiFailure(request, start?.step);
       const entry: Diagnostic = {
         kind: 'http',
         stepIndex: start?.step ?? this.stepIndex,
@@ -58,6 +61,7 @@ export class ErrorCollector {
       const reason = r.failure()?.errorText ?? '';
       // 페이지 이동으로 취소된 요청과 도메인 제한으로 우리가 막은 요청은 사이트 오류가 아니다.
       if (/ERR_ABORTED|BLOCKED_BY_CLIENT/.test(reason)) return;
+      this.noteApiFailure(r, start?.step);
       this.add({
         kind: 'network',
         stepIndex: start?.step ?? this.stepIndex,
@@ -72,6 +76,10 @@ export class ErrorCollector {
   /** 아직 응답이 끝나지 않은 xhr/fetch가 있는지. */
   get apiPending(): boolean {
     return [...this.started.keys()].some(isApi);
+  }
+
+  private noteApiFailure(r: Request, step = this.stepIndex): void {
+    if (isApi(r) && this.firstParty(r.url())) this.failedApiSteps.push(step);
   }
 
   private attachPage(page: Page): void {
