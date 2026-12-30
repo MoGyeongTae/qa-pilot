@@ -21,6 +21,40 @@ export interface SiteSummary {
   passed: number;
   executed: number;
   lastRunAt: number | null;
+  /** 케이스별 최근 결과의 상태 변화를 센 것. 워크스페이스의 건수와 같다. */
+  changes: Partial<Record<StatusChange, number>>;
+  /** 검토를 기다리는 복구 제안 수 */
+  reviews: number;
+  /** 최근 완료 실행. 오래된 것부터 최대 5개이고 마지막이 가장 최근이다. 취소되었거나 실행 중인 실행은 없다. */
+  runs: RunPoint[];
+}
+/** 완료한 실행 하나의 집계 */
+export interface RunPoint {
+  runId: number;
+  /** 이 실행을 열 때 보여 줄 결과. 통과하지 못한 것이 있으면 그중 첫 번째다. */
+  resultId: number;
+  envKind: EnvKind;
+  startedAt: number;
+  passed: number;
+  total: number;
+  /** AI를 부르지 않은 캐시 실행 수 */
+  free: number;
+  /** healed: 모두 통과했지만 자가복구가 있었거나 검토를 기다리는 제안이 있음 */
+  state: 'passed' | 'failed' | 'healed';
+}
+interface Tally { sites: number; passed: number; total: number }
+/** 사이트마다 가장 최근의 완료 실행을 하나씩 골라 합한 값. 완료한 실행이 없으면 모두 0이다. */
+export interface Overview extends Tally {
+  free: number;
+  /** 같은 환경의 직전 완료 실행이 있는 사이트만 센 이번과 직전. 그런 사이트가 없으면 null */
+  trend: { now: Tally; before: Tally } | null;
+}
+export interface DashboardView {
+  sites: SiteSummary[];
+  /** 최근 결과가 통과가 아닌 케이스 전부 */
+  failures: FailureView[];
+  pendingHeals: PendingHealItem[];
+  overview: Overview;
 }
 export interface LatestResult {
   id: number;
@@ -45,12 +79,14 @@ export interface PendingHealView {
 }
 export interface PendingHealItem {
   resultId: number;
+  runId: number;
+  siteId: number;
   siteName: string;
   caseCode: string;
   caseTitle: string;
   viewport: ViewportKind;
   envKind: EnvKind;
-  count: number;
+  changes: { before: string; after: string }[];
 }
 export interface CacheView {
   viewport: ViewportKind;
@@ -99,6 +135,12 @@ export interface FailureView {
   status: ResultStatus;
   summary: string;
   startedAt: number;
+  envKind: EnvKind;
+  /** 최근 실행에서 통과하지 못한 화면 크기. resultId는 그중 변화가 가장 중요한 것이다. */
+  viewports: ViewportKind[];
+  change: StatusChange | null;
+  executionMode: ExecutionMode;
+  llmCalls: number;
 }
 export interface RunView {
   id: number;
@@ -121,6 +163,9 @@ export interface ResultRow {
   status: ResultStatus;
   durationMs: number;
   executionMode: ExecutionMode;
+  llmCalls: number;
+  /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
+  healPending: boolean;
 }
 export interface ResultDetail extends ResultRow {
   /** 처음 보여 줄 스텝의 배열 위치 */
@@ -132,8 +177,6 @@ export interface ResultDetail extends ResultRow {
   /** 케이스가 삭제되었으면 null */
   caseId: number | null;
   heals: HealView[];
-  /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
-  healPending: boolean;
   runId: number;
   summary: string;
   aiVerdict: string | null;
@@ -141,7 +184,6 @@ export interface ResultDetail extends ResultRow {
   diagnostics: Diagnostic[];
   inputTokens: number;
   outputTokens: number;
-  llmCalls: number;
   startedAt: number;
   /** AI 실행이 통과했지만 캐시하지 않은 이유 */
   cacheNote: string | null;
@@ -213,11 +255,8 @@ export interface Settings {
   crawlDepth: number;
   crawlPages: number;
 }
-export interface AppState {
+export interface AppState extends DashboardView {
   version: string;
-  sites: SiteSummary[];
-  failures: FailureView[];
-  pendingHeals: PendingHealItem[];
   latestResultId: number | null;
   settings: Settings;
   /** 고른 테마. 고른 적이 없으면 OS 설정에 따른 기본값 */
@@ -322,3 +361,11 @@ export type Bridge = Api & { on<K extends keyof Events>(name: K, cb: (payload: E
 export type Envelope = { ok: true; value: unknown } | { ok: false; error: string };
 
 export const shotUrl = (runId: number, resultId: number, file: string) => `qa-shot://shot/${runId}/${resultId}/${file}`;
+
+export type ResultFilter = 'all' | 'failed' | 'healed' | 'now_passing';
+/** 리포트의 필터에 맞는 결과인지. 취소되었거나 실행 중인 결과는 실패로 세지 않는다. */
+export function matchesFilter(filter: ResultFilter, r: Pick<ResultRow, 'status' | 'executionMode' | 'llmCalls' | 'healPending'>, change: StatusChange | undefined): boolean {
+  if (filter === 'failed') return !['passed', 'running', 'cancelled'].includes(r.status);
+  if (filter === 'healed') return r.executionMode === 'self-healed' || (r.executionMode === 'cached' && r.llmCalls > 0) || r.healPending;
+  return filter === 'all' || change === filter;
+}
