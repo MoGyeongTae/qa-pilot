@@ -3,24 +3,10 @@
 //   기록: 저장 도중 실패하면 되돌림, 실행 중 버튼 비활성, 복구 도중 취소, 복구하지 못한 시도의 표시
 //   보호: 오래된·손상된 제안, 옛 리포트, 복구 뒤 실패, 실행 중 수정, 문구 수정·초기화·강제 AI·삭제 때 정리
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { _electron } from 'playwright';
-import { listen } from '../fixtures/listen.mjs';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { specHash } from '../packages/core/dist/index.js';
-import { dumpRun } from './dump-run.mjs';
-import { hiddenUserShot } from './hide-user.mjs';
+import { e2e, KEY, loadSchema, poll } from './e2e-helpers.mjs';
 
-const root = join(import.meta.dirname, '..');
-const desktop = join(root, 'packages/desktop');
-const shots = join(root, '.artifacts/screenshots');
-const executablePath = createRequire(join(desktop, 'package.json'))('electron');
-const KEY = 'test-only-key-0123456789';
 const CASE = { title: '상품 목록에서 상세로 이동', steps: '', expected: '', path: '/products' };
 const STEPS = [
   { action: 'goto', intent: '시작 페이지 진입', relativePath: '/products' },
@@ -29,24 +15,21 @@ const STEPS = [
 ];
 const withLink = (name) => STEPS.map((s) => (s.locator ? { ...s, locator: { ...s.locator, name } } : s));
 
-async function scenario(label, body) {
-  const ok = (msg) => console.log(`  ✓ [${label}] ${msg}`);
-  const dataDir = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-heal-'));
+const scenario = (label, body) => e2e({ name: 'heal', label, calm: true }, async (x) => {
   const look = { link: '상품 1', heading: '상품 상세', button: false };
-  const server = createServer((req, res) => {
+  const url = await x.serve((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     const detail = req.url.startsWith('/product/');
     res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : '상품'}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p>${look.button ? `<button>${look.link}</button>` : `<a href="/product/1">${look.link}</a>`}</p><p><a href="/product/2">상품 2</a></p>`}</html>`);
   });
-  const url = `http://127.0.0.1:${await listen(server)}/`;
-  const llm = await startMockLlm();
-  const db = (f) => { const d = new DatabaseSync(join(dataDir, 'qa-pilot.sqlite')); try { return f(d); } finally { d.close(); } };
+  const llm = x.use(await startMockLlm());
+  const { db, qa } = x;
   const cached = () => db((d) => d.prepare('SELECT * FROM cached_steps').get());
   const pending = () => db((d) => d.prepare('SELECT * FROM pending_heals').get());
 
   // v0.2 A-1이 남긴 데이터. 설정에는 자가복구 항목이 없다.
   db((d) => {
-    for (const f of ['v0.1-schema.sql', 'v0.2-a1-schema.sql']) d.exec(readFileSync(join(root, 'fixtures', f), 'utf8'));
+    loadSchema(d, 'v0.1', 'v0.2-a1');
     d.exec(`INSERT INTO sites (id, name, last_env_id, created_at) VALUES (1, '쇼핑몰', 1, 1);
       INSERT INTO test_suites (id, site_id, name, sort) VALUES (1, 1, '탐색', 1);
       INSERT INTO test_cases (id, suite_id, code, title, path, enabled, sort) VALUES (1, 1, 'TC-01', '${CASE.title}', '${CASE.path}', 1, 1);
@@ -57,26 +40,11 @@ async function scenario(label, body) {
     d.prepare("INSERT INTO cached_steps VALUES (1, 'pc', 1, ?, ?, 1000)").run(specHash(CASE), JSON.stringify(STEPS));
   });
 
-  const x = { ok, look, llm, db, cached, pending, app: null, page: null };
-  const problems = [];
-  x.open = async () => {
-    x.app = await _electron.launch({ executablePath, args: ['-r', join(import.meta.dirname, 'os-theme-hook.cjs'), desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir } });
-    x.page = await x.app.firstWindow();
-    x.page.setDefaultTimeout(20_000);
-    x.page.on('pageerror', (e) => problems.push(e.message));
-    x.page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
-    await x.page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor();
-  };
-  x.qa = (f, arg) => x.page.evaluate(f, arg);
-  x.nav = (name) => x.page.getByRole('navigation').getByRole('button', { name }).click();
+  Object.assign(x, { look, llm, cached, pending });
+  x.start = async () => { await x.open(); await x.page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor(); };
   /** 리포트의 실행 방식 태그와 스텝·호출 수 */
   x.mode = async (tag, steps) => { const lane = x.page.getByRole('group', { name: '실행 정보' }); await lane.getByText(tag, { exact: true }).waitFor(); await lane.getByText(`${steps}스텝 · LLM 1회`).waitFor(); };
-  x.shot = async (name) => {
-    await x.page.getByRole('alert').waitFor({ state: 'detached' });
-    await x.page.mouse.move(640, 5);
-    await hiddenUserShot(x.page, join(shots, `${name}.png`));
-  };
-  x.connect = () => x.qa(async ([base, key]) => {
+  x.connect = () => qa(async ([base, key]) => {
     const { settings } = await window.qa.getState();
     await window.qa.saveSettings({ ...settings, provider: 'openai', openaiBaseUrl: base });
     await window.qa.setApiKey({ provider: 'openai', key });
@@ -86,10 +54,7 @@ async function scenario(label, body) {
     const before = llm.requests.length;
     const { runId } = await x.qa((f) => window.qa.startRun({ siteId: 1, envId: 1, caseIds: [1], viewports: ['pc'], headed: false, forceAi: f }), forceAi);
     await during?.();
-    for (const end = Date.now() + 60_000; ; await x.page.waitForTimeout(100)) {
-      if (await x.qa(async (id) => (await window.qa.getRun({ runId: id })).status !== 'running' && !(await window.qa.getState()).run, runId)) break;
-      assert.ok(Date.now() < end, '실행이 끝나지 않았다');
-    }
+    await x.ended(runId);
     const r = await x.qa(async (id) => { const run = await window.qa.getRun({ runId: id }); return { ...(await window.qa.getResult({ resultId: run.results[0].id })), model: run.model }; }, runId);
     if (counted) assert.equal(r.llmCalls, llm.requests.length - before, '기록한 호출 수가 실제 요청 수와 같아야 한다');
     return r;
@@ -100,7 +65,7 @@ async function scenario(label, body) {
     llm.control.hold = new Promise((r) => { release = r; });
     try {
       return await x.run({ during: async () => {
-        for (const end = Date.now() + 30_000; !(await x.qa(async () => (await window.qa.getState()).run?.healing)); await x.page.waitForTimeout(50)) assert.ok(Date.now() < end, '자가복구를 시작하지 않았다');
+        await poll(() => qa(async () => (await window.qa.getState()).run?.healing), '자가복구를 시작하지 않았다', 30_000, 50);
         try { await during(); } finally { release(); }
       } });
     } finally { release(); llm.control.hold = null; }
@@ -111,19 +76,9 @@ async function scenario(label, body) {
     return r;
   };
   x.call = (method, extra = {}) => x.qa(([m, e]) => window.qa[m]({ caseId: 1, viewport: 'pc', ...e }).then(() => null, (e2) => e2.message), [method, extra]);
-  try {
-    await x.open();
-    await body(x);
-    assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
-  } catch (e) {
-    await dumpRun(x.app, `[${label}] `);
-    throw e;
-  } finally {
-    await x.app?.close().catch(() => {});
-    await Promise.all([new Promise((r) => { server.closeAllConnections(); server.close(r); }), llm.close()]);
-    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
-  }
-}
+  await x.start();
+  await body(x);
+});
 
 const review = scenario('검토', async (x) => {
   const { ok, look, cached, pending, db, run, healed } = x;
@@ -178,11 +133,7 @@ const review = scenario('검토', async (x) => {
   await panel.getByText('link "머그컵"').waitFor();
   await panel.locator('img').evaluate((i) => i.decode());
   await x.shot('7c-heal-workspace');
-  if (process.env.QA_PILOT_SHOT_DIR) for (const theme of ['catppuccin-latte', 'warm-sand', 'github-dark', 'monokai', 'crimson-graphite', 'github-light']) {
-    await x.page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
-    await x.page.waitForTimeout(300);
-    await hiddenUserShot(x.page, join(process.env.QA_PILOT_SHOT_DIR, `heal-${theme}.png`));
-  }
+  await x.themes('heal');
   await panel.getByRole('button', { name: '변경 수락' }).dblclick();
   await x.page.getByText('변경을 캐시에 반영했습니다.').waitFor();
   await x.page.getByRole('button', { name: 'TC-01 복구 검토 필요' }).waitFor({ state: 'detached' });
@@ -207,9 +158,9 @@ const review = scenario('검토', async (x) => {
   const off = await run();
   assert.deepEqual([off.status, off.executionMode, off.llmCalls, off.heals], ['failed', 'cached', 0, []]);
   assert.match(off.summary, /^2번 스텝\(첫 상품 링크 클릭\)에서 실패했습니다: 요소를 찾지 못했습니다: link "머그컵"$/);
-  await x.app.close();
+  await x.close();
   db((d) => d.exec('PRAGMA user_version = 2')); // 이전을 다시 적용해도 문제가 없어야 한다
-  await x.open();
+  await x.start();
   assert.deepEqual([db((d) => d.prepare('PRAGMA user_version').get().user_version), cached()], [4, accepted]);
   await x.nav(/설정/);
   assert.equal(await toggle().isChecked(), false);
@@ -388,6 +339,5 @@ const records = scenario('기록', async (x) => {
   ok('복구하지 못한 시도는 "자가복구 시도"로 구분, 기록에 있는 스텝은 화면 보기로 이동');
 });
 
-const done = await Promise.allSettled([review, guard, records]);
-for (const d of done) if (d.status === 'rejected') { console.error(d.reason); process.exitCode = 1; }
-if (!process.exitCode) console.log('자가복구 E2E 통과');
+const passed = await Promise.all([review, guard, records]);
+if (passed.every(Boolean)) console.log('자가복구 E2E 통과');
