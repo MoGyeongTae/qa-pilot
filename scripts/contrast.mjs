@@ -8,6 +8,7 @@ const lum = (c) => { const [r, g, b] = parse(c).map((v) => ((v /= 255) <= 0.0404
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
 const CACHE = '캐시 표시';
+const HEAL = '자가복구 표시';
 function pairs(c) {
   const out = [];
   const add = (group, name, fg, bg) => out.push({ group, name, ratio: ratio(fg, bg) });
@@ -30,6 +31,15 @@ function pairs(c) {
   add(CACHE, 'AI 실행: warn / warn-bg (실행 배너)', c.warn, over(c['warn-bg'], c.surface));
   add(CACHE, '캐시 패널: text / surface', c.text, c.surface);
   add(CACHE, '실행 스텝 오류: err / bg', c.err, c.bg);
+  // 검토 필요·Self-Healed 배지와 변경 전·후. 제안 카드와 대시보드 영역의 바탕은 surface다.
+  for (const b of ['bg', 'surface']) {
+    add(HEAL, `복구 검토 필요: warn / warn-bg (${b} 위)`, c.warn, over(c['warn-bg'], c[b]));
+    add(HEAL, `Self-Healed: info / info-bg (${b} 위)`, c.info, over(c['info-bg'], c[b]));
+  }
+  add(HEAL, '변경 전: err / err-bg (surface 위)', c.err, over(c['err-bg'], c.surface));
+  add(HEAL, '변경 후: ok / ok-bg (surface 위)', c.ok, over(c['ok-bg'], c.surface));
+  add(HEAL, '대시보드 제목: warn / surface', c.warn, c.surface);
+  add(HEAL, '설명과 이유: text / surface', c.text, c.surface);
   // 예전에 opacity를 걸었던 곳. 지금은 토큰 색 그대로다.
   for (const s of ['err', 'warn']) add('투명도 제거', `${s} / ${s}-bg (로그 "Step N")`, c[s], over(c[`${s}-bg`], c.bg));
   add('투명도 제거', 'text / sidebar (사이트 없을 때 메뉴)', c.text, c.sidebar);
@@ -45,4 +55,4 @@ table[0].forEach((p, i) => {
   if (process.argv.includes('--all') || row.some((r) => r < 4.5)) console.log(`| ${p.group} | ${p.name} | ${row.map((r) => (r < 4.5 ? `**${floor(r)}**` : floor(r))).join(' | ')} |`);
 });
 console.log(`\n조합 ${table[0].length}개 × ${THEMES.length}종 중 4.5:1 미만 ${table.flat().filter((p) => p.ratio < 4.5).length}개 (굵게 표시). ${THEMES.map((t, i) => `${t.name} ${table[i].filter((p) => p.ratio < 4.5).length}`).join(', ')}`);
-if (table.flat().some((p) => p.group === CACHE && p.ratio < 4.5)) { console.error('캐시 표시에 4.5:1 미만인 조합이 있습니다.'); process.exitCode = 1; }
+if (table.flat().some((p) => [CACHE, HEAL].includes(p.group) && p.ratio < 4.5)) { console.error('캐시나 자가복구 표시에 4.5:1 미만인 조합이 있습니다.'); process.exitCode = 1; }

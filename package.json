@@ -12,10 +12,11 @@
     "build": "npm run build -w @qa-pilot/core && npm run build -w @qa-pilot/desktop",
     "typecheck": "npm run build -w @qa-pilot/core && npm run typecheck -w @qa-pilot/core && npm run typecheck -w @qa-pilot/desktop",
     "test": "npm run test -w @qa-pilot/core",
-    "test:e2e": "npm run build && node scripts/e2e.mjs && node scripts/e2e-cli.mjs && node scripts/e2e-theme.mjs && node scripts/e2e-cache.mjs",
+    "test:e2e": "npm run build && node scripts/e2e.mjs && node scripts/e2e-cli.mjs && node scripts/e2e-theme.mjs && node scripts/e2e-cache.mjs && node scripts/e2e-heal.mjs",
     "contrast": "node scripts/contrast.mjs",
     "verify:cli": "npm run build -w @qa-pilot/core && node scripts/verify-cli.mjs",
     "verify:cache": "npm run build -w @qa-pilot/core && node scripts/verify-cache.mjs",
+    "verify:heal": "npm run build -w @qa-pilot/core && node scripts/verify-heal.mjs",
     "fixture": "node fixtures/server.mjs",
     "setup:browser": "playwright install chromium"
   },
