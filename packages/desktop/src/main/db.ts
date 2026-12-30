@@ -100,10 +100,10 @@ export interface RunCaseRow { id: number; code: string; title: string; steps: st
 
 /** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
 interface LatestRow {
-  id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultRow['status']; summary: string;
+  id: number; run_id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultRow['status']; summary: string;
   started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_kind: EnvKind; prev_status: ResultRow['status'] | null; prev_at: number | null; change: StatusChange | null;
 }
-interface DoneRun { id: number; site_id: number; env_kind: EnvKind; started_at: number; n: number; prev_id: number | null; total: number; passed: number; free: number; healed: number; failed_id: number | null; first_id: number }
+interface DoneRun { id: number; site_id: number; env_kind: EnvKind; started_at: number; total: number; passed: number; failed_id: number | null; healed_id: number | null; first_id: number }
 /** 대시보드의 추이에 보여 줄 완료 실행 수 */
 const TREND = 5;
 
@@ -178,7 +178,7 @@ export class Store {
     const latest = this.latestRows(null);
     const runs = this.doneRuns(null);
     const pendingHeals = this.pendingHeals();
-    return { sites: this.summaries(null, latest, runs, pendingHeals), failures: failuresOf(latest), pendingHeals, overview: overviewOf(runs) };
+    return { sites: this.summaries(null, latest, runs, pendingHeals), failures: failuresOf(latest), pendingHeals, overview: overviewOf(latest) };
   }
 
   private summaries(siteId: number | null, latest: Map<number, LatestRow[]>, runs: DoneRun[], heals: PendingHealItem[]): SiteSummary[] {
@@ -194,30 +194,30 @@ export class Store {
       const mine = results.get(s.id) ?? [];
       const changes: SiteSummary['changes'] = {};
       for (const { rows } of mine) { const { change } = mostNotable(rows)!; if (change) changes[change] = (changes[change] ?? 0) + 1; }
+      const points = (done.get(s.id) ?? []).map((r): RunPoint => ({
+        runId: r.id, resultId: r.failed_id ?? r.healed_id ?? r.first_id, envKind: r.env_kind, startedAt: r.started_at, passed: r.passed, total: r.total,
+        state: r.passed < r.total ? 'failed' : r.healed_id !== null || reviewing.has(r.id) ? 'healed' : 'passed',
+      }));
       return {
         ...s, changes,
         envs: (envs.get(s.id) ?? []).map((e) => ({ id: e.id, kind: e.kind, url: e.base_url, sessionAt: this.sessionAt(s.id, e.kind) })),
-        caseCount: cases.get(s.id)?.[0]!.n ?? 0, executed: mine.length, passed: mine.filter(({ rows }) => rows[0]!.status === 'passed').length, lastRunAt: last.get(s.id)?.[0]!.at ?? null,
+        caseCount: cases.get(s.id)?.[0]!.n ?? 0, executed: mine.length, passed: mine.filter(({ rows }) => isPassed(rows)).length, free: mine.filter(({ rows }) => isFree(rows)).length, lastRunAt: last.get(s.id)?.[0]!.at ?? null,
         reviews: heals.filter((h) => h.siteId === s.id).length,
-        runs: (done.get(s.id) ?? []).filter((r) => r.n <= TREND).sort((a, b) => a.id - b.id).map((r): RunPoint => ({
-          runId: r.id, resultId: r.failed_id ?? r.first_id, envKind: r.env_kind, startedAt: r.started_at, passed: r.passed, total: r.total, free: r.free,
-          state: r.passed < r.total ? 'failed' : r.healed || reviewing.has(r.id) ? 'healed' : 'passed',
-        })),
+        runs: points, reportId: points.at(-1)?.resultId ?? lastResult(mine.flatMap(({ rows }) => rows)),
       };
     });
   }
-  /** 사이트마다 최근 완료 실행 TREND회(n이 1이면 가장 최근)와, 가장 최근 실행과 같은 환경의 직전 완료 실행. 취소되었거나 실행 중인 실행은 빠진다. */
+  /** 사이트마다 최근 완료 실행 TREND회를 오래된 것부터. 취소되었거나 실행 중인 실행은 빠진다. */
   private doneRuns(siteId: number | null): DoneRun[] {
     return this.all<DoneRun>(`
       WITH done AS (
-        SELECT t.id, t.site_id, t.env_kind, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n,
-          LEAD(t.id) OVER (PARTITION BY t.site_id, t.env_kind ORDER BY t.id DESC) prev_id
+        SELECT t.id, t.site_id, t.env_kind, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n
         FROM test_runs t WHERE t.status = 'done' ${siteId === null ? '' : `AND t.site_id = ${Number(siteId)}`} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
       )
-      SELECT d.*, COUNT(*) total, SUM(b.status = 'passed') passed, SUM(b.execution_mode = 'cached' AND b.llm_calls = 0) free, SUM(b.execution_mode = 'self-healed') healed,
-        MIN(CASE WHEN b.status <> 'passed' THEN b.id END) failed_id, MIN(b.id) first_id
+      SELECT d.id, d.site_id, d.env_kind, d.started_at, COUNT(*) total, SUM(b.status = 'passed') passed,
+        MIN(CASE WHEN b.status <> 'passed' THEN b.id END) failed_id, MIN(CASE WHEN b.execution_mode = 'self-healed' THEN b.id END) healed_id, MIN(b.id) first_id
       FROM done d JOIN run_results b ON b.run_id = d.id AND ${COMPLETED}
-      WHERE d.n <= ${TREND} OR d.id IN (SELECT prev_id FROM done WHERE n = 1) GROUP BY d.id`);
+      WHERE d.n <= ${TREND} GROUP BY d.id ORDER BY d.id`);
   }
 
   private envs(siteId: number) {
@@ -261,7 +261,7 @@ export class Store {
   private latestRows(siteId: number | null): Map<number, LatestRow[]> {
     const rows = this.all<Omit<LatestRow, 'change'>>(`
       SELECT x.*, s.name site_name, p.status prev_status, p.started_at prev_at FROM (
-        SELECT r.id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, cur.site_id, cur.env_kind, ${AUTO_BASELINE} prev_id
+        SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, cur.site_id, cur.env_kind, ${AUTO_BASELINE} prev_id
         FROM (
           SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
           WHERE ${siteId === null ? '' : `t.site_id = ${Number(siteId)} AND`} b.case_id IS NOT NULL AND ${COMPLETED}
@@ -661,15 +661,24 @@ function failuresOf(latest: Map<number, LatestRow[]>): FailureView[] {
     }] : [];
   }).sort((a, b) => Number(b.change === 'new_failure') - Number(a.change === 'new_failure') || b.resultId - a.resultId);
 }
-/** 사이트마다 가장 최근의 완료 실행 하나씩을 합한다. 증감은 같은 환경의 직전 완료 실행이 있는 사이트만 양쪽에서 똑같이 센다. */
-function overviewOf(runs: DoneRun[]): Overview {
-  const add = (list: DoneRun[]) => ({ sites: list.length, passed: list.reduce((n, r) => n + r.passed, 0), total: list.reduce((n, r) => n + r.total, 0) });
-  const latest = runs.filter((r) => r.n === 1);
-  const pairs = latest.flatMap((now) => { const before = runs.find((r) => r.id === now.prev_id); return before ? [{ now, before }] : []; });
+/** 최근 결과가 모두 통과한 케이스인지. 통과하지 못한 행이 앞에 온다. */
+const isPassed = (rows: LatestRow[]) => rows[0]!.status === 'passed';
+/** 최근 결과가 모두 AI를 부르지 않은 캐시 실행인 케이스인지 */
+const isFree = (rows: LatestRow[]) => rows.every((r) => r.execution_mode === 'cached' && r.llm_calls === 0);
+/** 사이트 카드와 같은 케이스별 최근 결과를 모두 합한다. 증감은 최근 결과마다 직전 결과가 있는 케이스만 양쪽에서 똑같이 센다. */
+function overviewOf(latest: Map<number, LatestRow[]>): Overview {
+  const cases = [...latest.values()];
+  const compared = cases.filter((rows) => rows.every((r) => r.prev_status !== null));
   return {
-    ...add(latest), free: latest.reduce((n, r) => n + r.free, 0),
-    trend: pairs.length ? { now: add(pairs.map((p) => p.now)), before: add(pairs.map((p) => p.before)) } : null,
+    passed: cases.filter(isPassed).length, total: cases.length, free: cases.filter(isFree).length,
+    trend: compared.length ? { total: compared.length, now: compared.filter(isPassed).length, before: compared.filter((rows) => rows.every((r) => r.prev_status === 'passed')).length } : null,
   };
+}
+/** 가장 최근 실행에서 먼저 볼 결과. 통과하지 못한 것이 있으면 그중 첫 번째다. */
+function lastResult(rows: LatestRow[]): number | null {
+  const run = Math.max(...rows.map((r) => r.run_id));
+  const mine = rows.filter((r) => r.run_id === run).sort((a, b) => Number(a.status === 'passed') - Number(b.status === 'passed') || a.id - b.id);
+  return mine[0]?.id ?? null;
 }
 
 function toRow(r: any, healPending: boolean): ResultRow {

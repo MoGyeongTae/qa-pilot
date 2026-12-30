@@ -1,8 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type SyntheticEvent } from 'react';
 import type { FailureView, Overview, PendingHealItem, RunPoint, SiteSummary } from '../../../shared/api';
-import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, ResultBadge, ReviewTag } from '../Badges';
+import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag } from '../Badges';
 import { api, useStore } from '../store';
 import { ago, ENV_LABEL, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
+
+const BASIS = '케이스마다 가장 최근에 완료한 결과를 센 값입니다. 화면 크기가 여럿이면 모두 만족해야 셉니다.';
 
 function Kpi({ label, value, cls = '', badge, children }: { label: string; value: string; cls?: string; badge?: ReactNode; children: ReactNode }) {
   return (
@@ -14,13 +16,13 @@ function Kpi({ label, value, cls = '', badge, children }: { label: string; value
   );
 }
 
-/** 직전 완료 실행과의 통과율 차이. 단위는 %p다. */
-function RateTrend({ trend: { now, before }, sites }: { trend: NonNullable<Overview['trend']>; sites: number }) {
-  const diff = (now.passed / now.total - before.passed / before.total) * 100;
-  const size = Math.abs(diff) < 1e-9 ? 0 : Math.max(0.1, Math.abs(diff));
-  const rate = (t: { passed: number; total: number }) => `${percent(t.passed, t.total)}% (${t.passed}/${t.total})`;
+/** 케이스별 직전 결과와의 통과율 차이. 단위는 %p다. */
+function RateTrend({ trend: { total, now, before }, executed }: { trend: NonNullable<Overview['trend']>; executed: number }) {
+  const diff = ((now - before) / total) * 100;
+  const size = diff && Math.max(0.1, Math.abs(diff));
+  const rate = (n: number) => `${percent(n, total)}% (${n}/${total})`;
   return (
-    <Delta tone={!size ? 'plain' : diff > 0 ? 'ok' : 'warn'} title={`같은 환경의 직전 완료 실행이 있는 사이트 ${now.sites}/${sites}개 기준: ${rate(before)} → ${rate(now)}`}>
+    <Delta tone={!size ? 'plain' : diff > 0 ? 'ok' : 'warn'} title={`케이스별 직전 결과와 비교한 값입니다. 직전 결과가 있는 케이스 ${total}/${executed}개 기준: ${rate(before)} → ${rate(now)}`}>
       {!size ? '변화 없음' : `${diff > 0 ? '▲ +' : '▼ -'}${size.toFixed(1)}%p`}
     </Delta>
   );
@@ -31,19 +33,24 @@ const POINT: Record<RunPoint['state'], { text: string; cls: string; shape: React
   failed: { text: '실패·오류 포함', cls: 'text-err', shape: <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" /> },
   healed: { text: '통과 · 자가복구 있음', cls: 'text-heal', shape: <path d="M6 .4L11.6 6 6 11.6.4 6z" fill="currentColor" /> },
 };
-/** 최근 완료 실행의 추이. 색과 함께 모양(네모, X, 마름모)으로 구분한다. */
+/**
+ * 최근 완료 실행의 추이. 색과 함께 모양(네모, X, 마름모)으로 구분한다.
+ * 툴팁은 도트가 아니라 카드의 줄에 맞춰 카드 폭을 넘지 않는다. 화면 위쪽에 자리가 없으면 아래에 보인다.
+ */
 function Trend({ site }: { site: SiteSummary }) {
   const openResult = useStore((s) => s.openResult);
+  const [below, setBelow] = useState(false);
+  const place = (e: SyntheticEvent<HTMLElement>) => setBelow(e.currentTarget.getBoundingClientRect().top - e.currentTarget.closest('main')!.getBoundingClientRect().top < 64);
   return (
     <span className="flex items-center gap-1">최근 {site.runs.length}회
-      <ol aria-label={`${site.name} 최근 완료 실행 추이, 오래된 것부터`} className="flex">
+      <ol aria-label={`${site.name} 최근 완료 실행 추이, 오래된 것부터`} className="flex" onMouseOver={place} onFocus={place}>
         {site.runs.map((r) => {
           const { text, cls, shape } = POINT[r.state];
           const detail = `${new Date(r.startedAt).toLocaleString('ko-KR')} · ${ENV_LABEL[r.envKind]} · ${r.passed}/${r.total} 통과`;
           return (
-            <li key={r.runId} className="relative">
-              <button data-state={r.state} aria-label={`${detail} · ${text}, 리포트 열기`} className={`peer block rounded-[3px] p-[3px] hover:inset-ring hover:inset-ring-current ${cls}`} onClick={() => void openResult(r.resultId)}><svg aria-hidden width="12" height="12" viewBox="0 0 12 12">{shape}</svg></button>
-              <span aria-hidden className="pointer-events-none absolute right-0 bottom-full z-10 mb-1 hidden rounded-md border border-line bg-surface px-2 py-1 text-[11px] whitespace-nowrap text-fg shadow-lg peer-hover:block peer-focus-visible:block">{detail}<br />{text}</span>
+            <li key={r.runId}>
+              <button data-state={r.state} aria-label={`${detail} · ${text}, 리포트 열기`} className={`peer block scroll-my-16 rounded-[3px] p-[3px] hover:inset-ring hover:inset-ring-current ${cls}`} onClick={() => void openResult(r.resultId)}><svg aria-hidden width="12" height="12" viewBox="0 0 12 12">{shape}</svg></button>
+              <span aria-hidden className={`pointer-events-none absolute right-0 z-10 my-1 hidden w-max max-w-full rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-fg shadow-lg peer-hover:block peer-focus-visible:block ${below ? 'top-full' : 'bottom-full'}`}>{detail}<br />{text}</span>
             </li>
           );
         })}
@@ -61,10 +68,16 @@ function Headline({ site: s }: { site: SiteSummary }) {
   return s.reviews ? <ReviewTag>복구 검토 {s.reviews}</ReviewTag> : <Pill tone="ok">모두 통과</Pill>;
 }
 
+/** 0토큰으로 실행한 케이스가 없으면 캐시 색을 쓰지 않는다. */
+function CacheRate({ site: { free, executed } }: { site: SiteSummary }) {
+  const props = { title: `케이스별 최근 결과 ${executed}건 중 ${free}건이 AI를 부르지 않은 캐시 실행입니다.`, children: `캐시 ${percent(free, executed, 0)}%` };
+  return free ? <ModeTag mode="cached" usedAi={false} {...props} /> : <PlainTag {...props} />;
+}
+
 function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) {
   const { openSite, openResult, run } = useStore();
   const url = s.envs[0]?.url;
-  const last = s.runs.at(-1);
+  const { reportId } = s;
   const { new_failure: fresh, still_failing: still, now_passing: passing, first } = s.changes;
   return (
     <article aria-label={s.name} className="flex flex-col justify-between gap-2.5 rounded-[9px] border border-line bg-surface p-3.5 text-[11px] transition hover:border-info">
@@ -76,7 +89,7 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
         <Headline site={s} />
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {last && <ModeTag mode="cached" usedAi={false} title={`최근 완료 실행 ${last.total}건 중 ${last.free}건이 AI를 부르지 않은 캐시 실행입니다.`}>캐시 {percent(last.free, last.total, 0)}%</ModeTag>}
+        {s.executed > 0 && <CacheRate site={s} />}
         {still && <ChangeTag change="still_failing" count={still} />}
         {passing && <ChangeTag change="now_passing" count={passing} />}
         {s.reviews > 0 && (fresh || s.executed > s.passed) && <ReviewTag>복구 검토 {s.reviews}</ReviewTag>}
@@ -85,16 +98,16 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
         <InfoBadge>{s.envs.some((e) => e.sessionAt) ? '🔐 세션 저장됨' : '비로그인'}</InfoBadge>
       </div>
       {s.executed > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <span title="케이스마다 가장 최근 결과를 센 값입니다.">케이스 {s.passed}/{s.executed} 통과</span>
-          {last && <Trend site={s} />}
+        <div className="relative flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <span title={BASIS}>케이스 {s.passed}/{s.executed} 통과</span>
+          {s.runs.length > 0 && <Trend site={s} />}
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-line pt-2">
         <span>{ago(s.lastRunAt)}</span>
         <span className="flex items-center gap-2.5">
           <button className="link disabled:opacity-40" disabled={!!run || s.caseCount === 0} onClick={onRun}>▶ 바로 실행</button>
-          {last && <button className="link" onClick={() => void openResult(last.resultId)}>리포트</button>}
+          {reportId !== null && <button className="link" onClick={() => void openResult(reportId)}>리포트</button>}
           <button className="link" onClick={() => void openSite(s.id)}>열기 →</button>
         </span>
       </div>
@@ -151,7 +164,6 @@ export function Dashboard() {
   const rateTone = rate === 100 ? 'ok' : rate >= 80 ? 'warn' : 'err';
   const freeRate = percent(o.free, o.total);
   const fresh = failures.filter((f) => f.change === 'new_failure').length;
-  const basis = '사이트마다 가장 최근에 끝까지 완료한 실행을 하나씩 골라 합한 값입니다.';
 
   const quickRun = (s: SiteSummary) => attempt(async () => {
     const site = await api.getSite({ siteId: s.id });
@@ -170,12 +182,12 @@ export function Dashboard() {
 
       <div className="mb-4 grid grid-cols-2 gap-2.5 min-[1100px]:grid-cols-4">
         <Kpi label="관리 사이트" value={`${app.sites.length}개`}><p>총 {total}개 케이스</p></Kpi>
-        <Kpi label="최근 전체 통과율" value={o.total ? `${rate.toFixed(1)}%` : '—'} cls={o.total ? { ok: 'text-ok', warn: 'text-warn', err: 'text-err' }[rateTone] : ''} badge={o.trend && <RateTrend trend={o.trend} sites={o.sites} />}>
-          <p title={basis}>{o.total ? `최근 완료 실행 ${o.passed}/${o.total}건 통과` : '완료한 실행 없음'}</p>
+        <Kpi label="최근 전체 통과율" value={o.total ? `${rate.toFixed(1)}%` : '—'} cls={o.total ? { ok: 'text-ok', warn: 'text-warn', err: 'text-err' }[rateTone] : ''} badge={o.trend && <RateTrend trend={o.trend} executed={o.total} />}>
+          <p title={BASIS}>{o.total ? `케이스별 최근 결과 ${o.passed}/${o.total}건 통과` : '완료한 결과 없음'}</p>
           {o.total > 0 && <Progress label="최근 전체 통과율" percent={rate} text={`${rate.toFixed(1)}%, ${o.total}건 중 ${o.passed}건 통과`} tone={rateTone} />}
         </Kpi>
         <Kpi label="캐시 실행 비율" value={o.total ? `${freeRate.toFixed(1)}%` : '—'} cls={o.total ? 'text-info' : ''}>
-          <p title={basis}>{o.total ? `최근 완료 실행 ${o.free}/${o.total}건 0토큰` : '완료한 실행 없음'}</p>
+          <p title={BASIS}>{o.total ? `케이스별 최근 결과 ${o.free}/${o.total}건 0토큰` : '완료한 결과 없음'}</p>
           {o.total > 0 && <Progress label="캐시 실행 비율" percent={freeRate} text={`${freeRate.toFixed(1)}%, ${o.total}건 중 ${o.free}건 0토큰`} />}
         </Kpi>
         <Kpi label="확인 필요" value={`${failures.length + pendingHeals.length}건`} cls={failures.length ? 'text-err' : pendingHeals.length ? 'text-heal' : ''}>

@@ -136,7 +136,7 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
   const next = rows.some((r) => r.id === result.id) ? undefined : rows[0]?.id;
   useEffect(() => { if (next !== undefined) void openResult(next, true); }, [next, openResult]);
   const passed = run.results.filter((r) => r.status === 'passed').length;
-  const free = run.results.filter((r) => r.executionMode === 'cached' && r.llmCalls === 0 && r.status !== 'running').length;
+  const free = run.results.filter((r) => r.executionMode === 'cached' && r.llmCalls === 0 && r.status !== 'running' && r.status !== 'cancelled').length;
   const single = run.results.length === 1;
   return (
     <>

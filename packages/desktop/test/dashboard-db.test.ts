@@ -55,41 +55,91 @@ function propose(s: Site, of: number, resultId: number) {
 const view = (s: Site) => store.dashboard().sites.find((x) => x.id === s.id)!;
 
 describe('KPI 집계', () => {
-  it('사이트마다 가장 최근의 완료 실행만 합하고, 0토큰은 AI를 부르지 않은 캐시 실행만 센다', () => {
-    const a = site('a');
-    const b = site('b');
-    play(a, ['failed', 'failed', 'failed']);
-    play(a, ['passed', { calls: 1, status: 'failed' }, { mode: 'self-healed', calls: 1 }]);
-    play(b, ['passed', { mode: 'ai', calls: 2 }]);
-    play(b, ['failed'], { status: 'cancelled' });
-    play(b, ['failed', { status: 'running' }], { status: null });
-    expect(store.dashboard().overview).toMatchObject({ sites: 2, passed: 4, total: 5, free: 2 });
+  /** KPI, 사이트 카드·사이드바(N/M, 캐시율), 확인할 실패가 같은 모수를 쓰는지 확인하고 KPI를 돌려준다. */
+  const overview = () => {
+    const { overview: o, sites, failures } = store.dashboard();
+    const sum = (f: (s: (typeof sites)[number]) => number) => sites.reduce((n, s) => n + f(s), 0);
+    expect({ passed: o.passed, total: o.total, free: o.free }).toEqual({ passed: sum((s) => s.passed), total: sum((s) => s.executed), free: sum((s) => s.free) });
+    expect(failures).toHaveLength(o.total - o.passed);
+    return o;
+  };
+  /** 케이스 n개 중 failed번째만 실패하고 나머지는 통과 */
+  const except = (n: number, failed: number) => Array.from({ length: n }, (_, i): CaseStatus => (i + 1 === failed ? 'failed' : 'passed'));
+  const only = (of: number, status: CaseStatus, rest: Item = {}): Item[] => [{ of: of - 1, status, ...rest }];
+
+  it('실패가 남은 사이트에서 통과하는 케이스 하나만 다시 실행해도 통과율, 캐시율, 카드, 확인 필요가 맞는다', () => {
+    const s = site('a', 12);
+    play(s, except(12, 12));
+    play(s, only(1, 'passed', { mode: 'ai', calls: 2 }));
+    expect(store.dashboard().overview).toMatchObject({ passed: 11, total: 12, free: 11 });
+    expect(overview()).toEqual({ passed: 11, total: 12, free: 11, trend: { total: 1, now: 1, before: 1 } });
+    expect(view(s)).toMatchObject({ passed: 11, executed: 12, free: 11 });
+    expect(store.dashboard().failures.map((f) => f.caseCode)).toEqual(['TC-12']);
   });
-  it('증감은 같은 환경의 직전 완료 실행이 있는 사이트끼리만 양쪽에서 같은 집합으로 센다', () => {
-    const a = site('a');
-    const b = site('b');
-    const c = site('c');
-    play(a, ['passed', 'failed']);
-    play(a, ['failed', 'failed'], { env: 'prod' });
-    play(a, ['failed'], { status: 'cancelled' });
-    play(a, ['passed', 'passed']);
+  it('실패하던 케이스 하나만 다시 실행해 통과하면 11/12에서 12/12가 된다', () => {
+    const s = site('a', 12);
+    play(s, except(12, 0));
+    play(s, except(12, 12));
+    play(s, only(12, 'passed'));
+    expect(overview()).toEqual({ passed: 12, total: 12, free: 12, trend: { total: 12, now: 12, before: 11 } });
+  });
+  it('통과 중인 케이스만 다시 실행하면 남은 실패가 지속 실패일 때는 변화가 없고, 신규 실패일 때는 하락이 그대로다', () => {
+    const still = site('a', 12);
+    for (let i = 0; i < 2; i++) play(still, except(12, 12));
+    play(still, only(1, 'passed'));
+    expect(overview()).toEqual({ passed: 11, total: 12, free: 12, trend: { total: 12, now: 11, before: 11 } });
+    store.deleteSite(still.id);
+    const fresh = site('b', 12);
+    play(fresh, except(12, 0));
+    play(fresh, except(12, 12));
+    play(fresh, only(1, 'passed'));
+    expect(overview()).toEqual({ passed: 11, total: 12, free: 12, trend: { total: 12, now: 11, before: 12 } });
+  });
+  it('증감은 직전 결과가 있는 케이스만 양쪽에서 세고, 통과 전환에서 신규 실패를 뺀 수와 같다', () => {
+    const a = site('a', 5);
+    const b = site('b', 2);
+    play(a, ['passed', 'failed', 'failed', 'passed']);
+    play(a, ['failed', 'passed', 'passed', 'passed', 'passed']);
     play(b, ['failed'], { env: 'prod' });
-    play(b, ['passed', 'passed', 'passed']);
-    play(c, ['failed']);
-    expect(store.dashboard().overview).toEqual({ sites: 3, passed: 5, total: 6, free: 6, trend: { now: { sites: 1, passed: 2, total: 2 }, before: { sites: 1, passed: 1, total: 2 } } });
+    play(b, ['failed', 'passed']);
+    expect(overview()).toMatchObject({ passed: 5, total: 7, trend: { total: 4, now: 3, before: 2 } });
+    const { changes } = view(a);
+    expect(changes).toEqual({ new_failure: 1, now_passing: 2, first: 1 });
   });
-  it('직전 완료 실행이 최근 5회보다 오래되어도 찾는다', () => {
-    const a = site('a');
-    play(a, ['failed'], { env: 'prod' });
-    for (let i = 0; i < 6; i++) play(a, ['passed']);
-    play(a, ['passed'], { env: 'prod' });
-    expect(store.dashboard().overview.trend).toEqual({ now: { sites: 1, passed: 1, total: 1 }, before: { sites: 1, passed: 0, total: 1 } });
-    expect(view(a).runs).toHaveLength(5);
+  it('여러 화면의 결과는 모두 통과해야 통과, 모두 0토큰이어야 0토큰이다', () => {
+    const s = site('a', 4);
+    const both = (of: number, pc: Item, mobile: Item): Item[] => [{ of, ...pc }, { of, viewport: 'mobile', ...mobile }];
+    play(s, [...both(0, { status: 'failed' }, {}), ...both(1, {}, {}), ...both(2, {}, { status: 'failed' }), { of: 3 }]);
+    play(s, [...both(0, {}, { calls: 1 }), ...both(1, {}, { status: 'failed' }), ...both(2, { status: 'failed' }, {}), ...both(3, {}, {})]);
+    // 넷째 케이스는 모바일의 직전 결과가 없어 증감에서 빠진다. 셋째는 실패한 화면만 바뀌어 케이스로는 변화가 없다.
+    expect(overview()).toEqual({ passed: 2, total: 4, free: 3, trend: { total: 3, now: 1, before: 1 } });
+  });
+  it('취소된 실행만 있어도 그 안에서 완료한 결과를 세고 리포트를 열 수 있다. 추이는 없다', () => {
+    const s = site('a');
+    play(s, ['passed', 'cancelled'], { status: 'cancelled' });
+    const { ids } = play(s, ['passed', { status: 'failed', mode: 'ai', calls: 1 }, 'cancelled'], { status: 'cancelled' });
+    expect(overview()).toMatchObject({ passed: 1, total: 2, free: 1 });
+    expect(view(s)).toMatchObject({ passed: 1, executed: 2, free: 1, runs: [], reportId: ids[1] });
+  });
+  it('리포트 버튼은 완료 실행이 있으면 그중 가장 최근을 열고, 완료한 결과가 없으면 열 것이 없다', () => {
+    const s = site('a');
+    play(s, ['cancelled'], { status: 'cancelled' });
+    expect(view(s)).toMatchObject({ executed: 0, reportId: null });
+    const done = play(s, ['passed']);
+    play(s, ['passed', 'cancelled'], { status: 'cancelled' });
+    expect(view(s).reportId).toBe(done.ids[0]);
+  });
+  it('삭제된 케이스는 모수에서 빠지고, 완료 실행의 추이는 기록 그대로다', () => {
+    const s = site('a');
+    for (let i = 0; i < 2; i++) play(s, ['failed', 'passed', { mode: 'ai', calls: 1 }]);
+    store.deleteCase(s.cases[0]!.id);
+    expect(overview()).toEqual({ passed: 2, total: 2, free: 1, trend: { total: 2, now: 2, before: 2 } });
+    expect(view(s).runs.at(-1)).toMatchObject({ passed: 2, total: 3 });
   });
   it('기록이 없으면 모두 0이고 증감이 없다', () => {
     const s = site('a', 0);
-    expect(store.dashboard()).toMatchObject({ failures: [], pendingHeals: [], overview: { sites: 0, passed: 0, total: 0, free: 0, trend: null } });
-    expect(view(s)).toMatchObject({ caseCount: 0, executed: 0, passed: 0, lastRunAt: null, changes: {}, reviews: 0, runs: [] });
+    expect(store.dashboard()).toMatchObject({ failures: [], pendingHeals: [], overview: { passed: 0, total: 0, free: 0, trend: null } });
+    expect(view(s)).toMatchObject({ caseCount: 0, executed: 0, passed: 0, free: 0, lastRunAt: null, changes: {}, reviews: 0, runs: [], reportId: null });
     play(s, []);
     expect(view(s).runs).toEqual([]);
   });
@@ -109,12 +159,18 @@ describe('사이트 카드', () => {
     play(s, ['cancelled'], { status: 'cancelled' });
     play(s, [{ status: 'running' }], { status: null });
     expect(view(s).runs).toMatchObject([
-      { runId: one.runId, resultId: one.ids[0], state: 'passed', passed: 1, total: 1, free: 1, envKind: 'local' },
+      { runId: one.runId, resultId: one.ids[0], state: 'passed', passed: 1, total: 1, envKind: 'local' },
       { runId: two.runId, resultId: two.ids[1], state: 'failed', passed: 1, total: 3 },
     ]);
     const healed = play(s, [{ mode: 'self-healed', calls: 1 }]);
     const rest = [play(s, ['passed']), play(s, [{ mode: 'self-healed', calls: 1 }, 'error']), play(s, ['passed'])];
     expect(view(s).runs.map((r) => [r.runId, r.state])).toEqual([[two.runId, 'failed'], [healed.runId, 'healed'], [rest[0]!.runId, 'passed'], [rest[1]!.runId, 'failed'], [rest[2]!.runId, 'passed']]);
+  });
+  it('추이를 누르면 실패한 결과, 없으면 자가복구한 결과, 둘 다 없으면 첫 결과를 연다', () => {
+    const s = site('a');
+    const healed: Item = { mode: 'self-healed', calls: 1 };
+    const runs = [play(s, ['passed', 'passed', healed]), play(s, [healed, 'passed', 'failed']), play(s, ['passed', 'passed'])];
+    expect(view(s).runs.map((r) => r.resultId)).toEqual([runs[0]!.ids[2], runs[1]!.ids[2], runs[2]!.ids[0]]);
   });
   it('변화 건수는 워크스페이스의 케이스별 변화와 같다', () => {
     const s = site('a', 5);
@@ -149,7 +205,7 @@ describe('확인할 실패', () => {
     const mixed = play(s, ['passed', { of: 0, viewport: 'mobile', status: 'failed' }]);
     expect(store.dashboard().failures).toMatchObject([{ resultId: mixed.ids[1], change: 'still_failing', viewports: ['mobile'] }]);
   });
-  it('다시 통과했거나 삭제된 케이스는 빠지고, 완료 실행의 통과율은 기록 그대로다', () => {
+  it('다시 통과했거나 삭제된 케이스는 빠지고, 추이는 기록 그대로다', () => {
     const s = site('a');
     play(s, ['failed', 'failed', 'failed']);
     play(s, ['passed']);
@@ -183,7 +239,7 @@ describe('자가복구 검토 대기', () => {
     const { s } = setup();
     play(s, ['failed']);
     raw((d) => d.prepare('UPDATE run_results SET steps_json = ?, diagnostics_json = ?, heals_json = ?').run(broken, broken, broken));
-    expect(store.dashboard()).toMatchObject({ pendingHeals: [], failures: [{ caseCode: 'TC-01', change: 'new_failure' }], overview: { passed: 0, total: 1 } });
+    expect(store.dashboard()).toMatchObject({ pendingHeals: [], failures: [{ caseCode: 'TC-01', change: 'new_failure' }], overview: { passed: 1, total: 2 } });
     raw((d) => d.prepare('UPDATE pending_heals SET steps_json = ?, base_steps_json = ?').run(broken, broken));
     raw((d) => d.prepare('UPDATE cached_steps SET steps_json = ?').run(broken));
     expect(store.dashboard()).toMatchObject({ pendingHeals: [], sites: [{ reviews: 0 }] });
