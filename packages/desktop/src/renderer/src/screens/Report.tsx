@@ -24,7 +24,12 @@ function LogLine({ d }: { d: Diagnostic }) {
 function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
   const { openResult, openSite } = useStore();
   const [tab, setTab] = useState<'network' | 'console' | 'steps' | 'replay'>('network');
-  const [index, setIndex] = useState(() => Math.max(0, result.healPending ? result.steps.findIndex((s) => s.index === result.heals[0]?.stepIndex) : result.steps.length - 1));
+  // 복구한 스텝부터 보여 준다. 복구 도중에 멈춘 스텝은 기록에 없으므로 마지막 스텝을 보여 준다.
+  const [index, setIndex] = useState(() => {
+    const healed = result.heals.find((h) => h.afterText)?.stepIndex ?? result.heals[0]?.stepIndex;
+    const at = result.steps.findIndex((s) => s.index === healed);
+    return at >= 0 ? at : Math.max(0, result.steps.length - 1);
+  });
   const step = result.steps[index];
   const network = result.diagnostics.filter(isNetwork);
   const consoles = result.diagnostics.filter((d) => !isNetwork(d));
@@ -58,7 +63,7 @@ function Detail({ result, run }: { result: ResultDetail; run: RunView }) {
       <p className="mb-3 text-xs select-text"><b>검증 내용:</b> {result.caseTitle}</p>
 
       {result.heals.length > 0 && (
-        <HealReview caseId={result.caseId} viewport={result.viewport} pending={result.healPending} onShow={(n) => setIndex(result.steps.findIndex((s) => s.index === n))}
+        <HealReview caseId={result.caseId} viewport={result.viewport} pending={result.healPending} steps={result.steps.map((s) => s.index)} onShow={(n) => setIndex(result.steps.findIndex((s) => s.index === n))}
           heal={{ resultId: result.id, runId: result.runId, envKind: run.envKind, createdAt: result.startedAt, items: result.heals }} />
       )}
       <div className="mb-3 grid grid-cols-[230px_minmax(0,1fr)] items-start gap-3">

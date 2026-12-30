@@ -462,11 +462,25 @@ export class Store {
     return this.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
       runId, c.id, c.code, c.title, viewport, mode, specHash(c), Date.now());
   }
-  finishResult(id: number, r: CaseRunResult, cacheNote: string | null = null) {
+  /**
+   * 한 케이스의 결과와 거기서 나온 캐시·복구 제안·모델을 함께 저장한다. 도중에 실패하면 아무것도 남지 않는다.
+   * base는 실행에 쓴 확정 캐시, model은 AI를 부른 캐시 실행의 모델이다. 복구 제안을 저장했으면 proposed가 true다.
+   */
+  recordResult({ runId, resultId, caseId, viewport, base, model, result: r }: { runId: number; resultId: number; caseId: number; viewport: ViewportKind; base: CaseCache | null; model: string | null; result: CaseRunResult }): { proposed: boolean } {
+    return this.db.transaction(() => {
+      const saved = !!r.cache && this.saveCache(caseId, viewport, r.cache);
+      const proposed = !!base && !!r.proposedCache && this.saveHeal(caseId, viewport, resultId, base, r.proposedCache);
+      this.finishResult(resultId, r, r.cache && !saved ? '실행하는 동안 케이스가 수정되어 저장하지 않았습니다.'
+        : r.proposedCache && !proposed ? '실행하는 동안 케이스나 캐시가 바뀌어 복구 제안을 저장하지 않았습니다.' : (r.cacheSkipReason ?? null));
+      if (model) this.setRunModel(runId, model);
+      return { proposed };
+    })();
+  }
+  private finishResult(id: number, r: CaseRunResult, cacheNote: string | null) {
     this.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ?, execution_mode = ?, cache_note = ?, heals_json = ? WHERE id = ?`,
       r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, r.executionMode, cacheNote, r.heals ? JSON.stringify(r.heals) : null, id);
   }
-  setRunModel(runId: number, model: string) { this.exec('UPDATE test_runs SET model = ? WHERE id = ?', model, runId); }
+  private setRunModel(runId: number, model: string) { this.exec('UPDATE test_runs SET model = ? WHERE id = ?', model, runId); }
 
   listRuns(limit = 30): RunView[] {
     return this.all<{ id: number }>('SELECT id FROM test_runs ORDER BY id DESC LIMIT ?', limit).map((r) => this.getRun(r.id));
