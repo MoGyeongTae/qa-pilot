@@ -19,7 +19,7 @@ export function SettingsScreen() {
   const setModel = (p: Partial<typeof models>) => patch({ models: { ...s.models, [s.provider]: { ...models, ...p } } });
   const hasKey = app!.hasKey[s.provider];
   const weakKey = app!.weakKey[s.provider];
-  const locked = useStore((x) => x.run !== null || !!x.app?.login || !!x.app?.scanning);
+  const locked = useStore((x) => x.run !== null || !!x.app?.login || !!x.app?.scanning || x.scan !== null);
   /** 모든 세션 삭제를 확인하는 동안 지워질 수 */
   const [clearing, setClearing] = useState<{ total: number; unavailable: number } | null>(null);
   const num = (k: 'maxSteps' | 'timeoutSec' | 'slowApiMs' | 'crawlDepth' | 'crawlPages') => ({ type: 'number', className: 'input w-full', value: Number.isNaN(s[k]) ? '' : s[k], onChange: (e: React.ChangeEvent<HTMLInputElement>) => patch({ [k]: e.target.valueAsNumber }) });

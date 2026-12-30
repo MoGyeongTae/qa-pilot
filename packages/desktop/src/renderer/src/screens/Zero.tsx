@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, useStore } from '../store';
+import { api, scanSite, useStore } from '../store';
 import { Progress } from '../util';
 import { ContextTags } from '../components/Badges';
 import { SiteForm } from '../components/SiteForm';
@@ -27,9 +27,7 @@ export function Zero() {
 
   const start = async () => {
     setBusy(true);
-    useStore.setState({ scan: { stage: 'crawl', percent: 4, message: '브라우저 준비 중...', detail: url } });
-    const r = await attempt(() => api.scan({ url, include: globs(include), exclude: globs(exclude) }));
-    useStore.setState({ scan: null });
+    const r = await attempt(() => scanSite({ url, include: globs(include), exclude: globs(exclude) }));
     setBusy(false);
     if (!r) return void useStore.getState().refresh();
     await openSite(r.siteId);

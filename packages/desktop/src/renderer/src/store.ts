@@ -257,6 +257,18 @@ export const useStore = create<UiState>((set, get) => ({
   },
 }));
 
+/** 스캔한다. 진행 상태는 요청하자마자 두고, 실패하거나 취소해도 지운다. 남으면 스캔 중에 막는 버튼이 계속 잠긴다. */
+export async function scanSite(input: Parameters<typeof api.scan>[0]): ReturnType<typeof api.scan> {
+  // 이미 스캔하고 있으면 거부되므로 그 스캔의 진행 상태를 건드리지 않는다.
+  const first = useStore.getState().scan === null;
+  if (first) useStore.setState({ scan: { stage: 'crawl', percent: 4, message: '브라우저 준비 중...', detail: input.url } });
+  try {
+    return await api.scan(input);
+  } finally {
+    if (first) useStore.setState({ scan: null });
+  }
+}
+
 export async function init() {
   const { getState: get, setState: set } = useStore;
   api.on('scan', (scan) => set({ scan }));

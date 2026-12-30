@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { currentSession, GUEST, GUEST_NAME, type CaseInput, type CaseView, type SiteDetail, type ViewportKind } from '../../../shared/api';
-import { api, useStore } from '../store';
+import { api, scanSite, useStore } from '../store';
 import { CaseSessionTag, CHANGE, ChangeSummary, ChangeTag, ContextTags, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, SESSION_LABEL, STATUS } from '../components/Badges';
 import { ago, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
@@ -45,7 +45,7 @@ function sessionPlan(site: SiteDetail, env: SiteDetail['envs'][number], cases: C
   const states = new Map(env.sessions.map((s) => [s.profileKey, s.status]));
   const plan = new Map<string, { name: string; count: number; blocked: string | null }>();
   for (const { session: s } of cases) {
-    const key = s.kind === 'current' ? env.sessionKey : s.kind === 'guest' ? GUEST : s.kind === 'profile' ? s.key : s.kind === 'missing' ? `missing ${s.name}` : 'deleted';
+    const key = s.kind === 'current' ? (now.deleted ? 'deleted' : env.sessionKey) : s.kind === 'guest' ? GUEST : s.kind === 'profile' ? s.key : s.kind === 'missing' ? `missing ${s.name}` : 'deleted';
     const name = s.kind === 'current' ? now.name : s.kind === 'guest' ? GUEST_NAME : s.kind === 'deleted' ? '삭제된 세션' : s.name;
     const status = key === GUEST ? 'ready' : states.get(key);
     const old = plan.get(key);
@@ -91,8 +91,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
 
   const work = async (kind: 'scan' | 'draft', fn: () => Promise<void>) => { setBusy(kind); await attempt(fn); setBusy(null); };
   const rescan = () => env && work('scan', async () => {
-    const r = await api.scan({ url: env.url, include: [], exclude: [], envId: env.id });
-    useStore.setState({ scan: null });
+    const r = await scanSite({ url: env.url, include: [], exclude: [], envId: env.id });
     await openSite(r.siteId);
     if (r.draftError) notify('err', `구조는 갱신했지만 초안을 만들지 못했습니다: ${r.draftError}`);
     else notify('ok', '사이트 구조를 다시 수집했습니다.');
