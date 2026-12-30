@@ -1,8 +1,10 @@
-import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type EnvKind, type ViewportKind } from '@qa-pilot/core';
+import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type EnvKind, type StepRecord, type ViewportKind } from '@qa-pilot/core';
 import type { CachePreview, CacheView, HealView, PendingHealItem, PendingHealView } from '../../shared/api';
 import { readHeals, readSteps, type DbClient } from './client';
 import { VIEWPORTS, type CacheRow, type HealRow, type RunCaseRow } from './schema';
 
+/** 제안과 그것을 만든 실행 결과 */
+type ProposalRow = HealRow & { case_id: number; viewport: ViewportKind; run_id: number; env_kind: EnvKind; result_steps_json: string; heals_json: string | null };
 /** 복구 제안 목록을 좁히는 조건. 비우면 모두다. */
 export interface HealFilter { siteId?: number; runId?: number }
 
@@ -82,15 +84,12 @@ export class CacheStore {
   rejectHeal(caseId: number, viewport: ViewportKind, resultId?: number) {
     this.db.transaction(() => { this.takeHeal(caseId, viewport, resultId); })();
   }
-  /** 지금 수락할 수 있는 제안만 보여 준다. 손상되거나 오래된 제안은 없는 것으로 다룬다. */
-  pendingHeal(c: RunCaseRow, viewport: ViewportKind): PendingHealView | null {
+  /** 지금 수락할 수 있는 제안을 만든 결과의 id. 손상되거나 오래된 제안은 없는 것으로 다룬다. */
+  proposedBy(c: RunCaseRow, viewport: ViewportKind): number | null {
     const row = this.healRow(c.id, viewport);
-    if (!row || 'problem' in this.checkHeal(row, c, this.getCache(c, viewport))) return null;
-    const r = this.db.one<{ run_id: number; steps_json: string; heals_json: string | null; env_kind: EnvKind }>('SELECT r.run_id, r.steps_json, r.heals_json, t.env_kind FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', row.result_id);
-    const items = r ? healViews(r.heals_json, r.steps_json).items.filter((h) => h.afterText) : [];
-    return r && items.length ? { resultId: row.result_id, runId: r.run_id, envKind: r.env_kind, createdAt: row.created_at, items } : null;
+    return row && !('problem' in this.checkHeal(row, c, this.getCache(c, viewport))) ? row.result_id : null;
   }
-  /** pendingHeal과 같은 조건으로 고른 목록. */
+  /** 지금 수락할 수 있고 바뀐 요소가 있는 제안만 보여 준다. */
   pendingHeals({ siteId, runId }: HealFilter = {}): PendingHealItem[] {
     return this.db.all<RunCaseRow & HealRow & { viewport: ViewportKind; site_id: number; site_name: string; run_id: number; env_kind: EnvKind; heals_json: string | null; cache_version: number; cache_hash: string; cache_steps: string }>(`
       SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, p.*, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_kind, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
@@ -110,23 +109,44 @@ export class CacheStore {
       return cache ? [{ viewport, firstScreenOnly: isFirstScreenOnly(cache.steps), steps: cache.steps.map((step) => ({ step, target: step.locator ? describeLocator(step.locator) : null })) }] : [];
     }) : [];
   }
-  cacheView(c: RunCaseRow, viewport: ViewportKind): CacheView {
-    const row = this.cacheRow(c.id, viewport);
+  /** 한 사이트의 케이스마다 화면 크기별 캐시 상태. 케이스가 많아도 쿼리 수는 같다. */
+  cacheViews(siteId: number, cases: RunCaseRow[]): Map<number, CacheView[]> {
+    const key = (r: { case_id: number; viewport: string }) => `${r.case_id}/${r.viewport}`;
+    const index = <T extends { case_id: number; viewport: string }>(rows: T[]) => new Map(rows.map((r) => [key(r), r]));
+    const caches = index(this.db.all<CacheRow>(`SELECT k.* FROM cached_steps k JOIN test_cases c ON c.id = k.case_id JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ?`, siteId));
+    const heals = index(this.db.all<ProposalRow>(`
+      SELECT p.*, r.run_id, r.steps_json result_steps_json, r.heals_json, run.env_kind
+      FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id WHERE t.site_id = ?`, siteId));
+    // 지금 내용으로 통과한 최근 AI 실행이 캐시를 만들지 못했다면 그 이유를 보여 준다. 케이스 내용의 해시는 SQL로 구할 수 없어 목록으로 넘긴다.
+    const wanted = cases.flatMap((c) => { const hash = specHash(c); return VIEWPORTS.map((v) => [c.id, v, hash]); });
+    const notes = index(this.db.all<{ case_id: number; viewport: string; cache_note: string | null }>(`
+      SELECT json_extract(w.value, '$[0]') case_id, json_extract(w.value, '$[1]') viewport, (
+        SELECT r.cache_note FROM run_results r WHERE r.case_id = json_extract(w.value, '$[0]') AND r.viewport = json_extract(w.value, '$[1]')
+          AND r.execution_mode = 'ai' AND r.status = 'passed' AND r.spec_hash = json_extract(w.value, '$[2]') ORDER BY r.id DESC LIMIT 1) cache_note
+      FROM json_each(?) w`, JSON.stringify(wanted)));
+    return new Map(cases.map((c) => [c.id, VIEWPORTS.map((viewport) => {
+      const at = key({ case_id: c.id, viewport });
+      return this.cacheView(c, viewport, caches.get(at), notes.get(at)?.cache_note ?? null, heals.get(at));
+    })]));
+  }
+  private cacheView(c: RunCaseRow, viewport: ViewportKind, row: CacheRow | undefined, note: string | null, proposal: ProposalRow | undefined): CacheView {
     const cache = row ? usableCache(readCache(row), c) : null;
-    // 지금 내용으로 통과한 최근 AI 실행이 캐시를 만들지 못했다면 그 이유를 보여 준다.
-    const last = this.db.one<{ cache_note: string | null }>(`SELECT cache_note FROM run_results WHERE case_id = ? AND viewport = ? AND execution_mode = 'ai' AND status = 'passed' AND spec_hash = ? ORDER BY id DESC LIMIT 1`, c.id, viewport, specHash(c));
-    const note = last?.cache_note ?? null;
-    if (cache) return { viewport, ready: true, stepCount: cache.steps.length, updatedAt: row!.updated_at, note, heal: this.pendingHeal(c, viewport) };
+    if (cache) return { viewport, ready: true, stepCount: cache.steps.length, updatedAt: row!.updated_at, note, heal: proposal ? this.pendingView(proposal, c, cache) : null };
     return {
       viewport, heal: null, ready: false, stepCount: 0, updatedAt: null,
       note: note ?? (!row ? '저장된 캐시가 없습니다. AI 실행이 통과하면 만듭니다.' : parseCaseCache(readCache(row)) ? '케이스 내용이 바뀌어 이전 캐시를 쓰지 않습니다.' : '저장된 캐시를 읽을 수 없습니다. AI로 다시 실행하면 새로 만듭니다.'),
     };
   }
+  /** pendingHeals와 같은 조건으로 고른다. */
+  private pendingView(row: ProposalRow, c: RunCaseRow, current: CaseCache): PendingHealView | null {
+    if ('problem' in this.checkHeal(row, c, current)) return null;
+    const items = healViews(row.heals_json, readSteps(row.result_steps_json).items).items.filter((h) => h.afterText);
+    return items.length ? { resultId: row.result_id, runId: row.run_id, envKind: row.env_kind, createdAt: row.created_at, items } : null;
+  }
 }
 
-/** 복구 기록에 그 스텝이 끝난 뒤의 스크린샷을 붙인다. 읽을 수 없는 항목은 빼고 damaged로 알린다. NULL은 복구를 시도하지 않은 것이라 손상이 아니다. */
-export function healViews(healsJson: string | null, stepsJson: string): { items: HealView[]; damaged: boolean } {
-  const steps = readSteps(stepsJson).items;
+/** 복구 기록에 그 스텝이 끝난 뒤의 스크린샷을 붙인다. 읽을 수 없는 항목은 빼고 damaged로 알린다. */
+export function healViews(healsJson: string | null, steps: StepRecord[]): { items: HealView[]; damaged: boolean } {
   const heals = readHeals(healsJson);
   return { damaged: heals.damaged, items: heals.items.map(({ beforeLocator: _b, afterLocator: _a, ...h }) => ({ ...h, stepShot: steps.find((s) => s.index === h.stepIndex)?.screenshot ?? null })) };
 }

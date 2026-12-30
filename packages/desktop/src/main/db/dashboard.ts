@@ -24,8 +24,14 @@ export class Dashboard {
     const pendingHeals = this.cache.pendingHeals();
     return { sites: this.summaries(null, latest, runs, pendingHeals), failures: failuresOf(latest), pendingHeals, overview: overviewOf(latest) };
   }
+  /** 사이트 하나의 카드와 케이스별 최근 결과. 없는 사이트면 undefined. */
+  site(id: number): { summary: SiteSummary; latest: Map<number, LatestResult> } | undefined {
+    const rows = this.latestRows(id);
+    const [summary] = this.summaries(id, rows, this.doneRuns(id), this.cache.pendingHeals({ siteId: id }));
+    return summary && { summary, latest: latestOf(rows) };
+  }
 
-  summaries(siteId: number | null, latest: Map<number, LatestRow[]>, runs: DoneRun[], heals: PendingHealItem[]): SiteSummary[] {
+  private summaries(siteId: number | null, latest: Map<number, LatestRow[]>, runs: DoneRun[], heals: PendingHealItem[]): SiteSummary[] {
     const bySite = <T extends { site_id: number }>(rows: T[]) => { const m = new Map<number, T[]>(); for (const r of rows) (m.get(r.site_id) ?? m.set(r.site_id, []).get(r.site_id)!).push(r); return m; };
     const where = (column: 'id' | 'site_id' | 't.site_id') => (siteId === null ? '' : `WHERE ${column} = ?`);
     const args = siteId === null ? [] : [siteId];
@@ -53,7 +59,7 @@ export class Dashboard {
     });
   }
   /** 사이트마다 최근 완료 실행 TREND회를 오래된 것부터. 취소되었거나 실행 중인 실행은 빠진다. */
-  doneRuns(siteId: number | null): DoneRun[] {
+  private doneRuns(siteId: number | null): DoneRun[] {
     return this.db.all<DoneRun>(`
       WITH done AS (
         SELECT t.id, t.site_id, t.env_kind, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n
@@ -69,7 +75,7 @@ export class Dashboard {
    * 케이스별로 최근 실행의 결과와 상태 변화. 첫 행이 그 케이스의 상태다(뷰포트가 여럿이면 통과하지 못한 쪽).
    * 워크스페이스와 대시보드가 함께 쓴다. 케이스가 많아도 쿼리는 한 번이고, 기록 전체에서는 JSON 뒤에 저장된 열을 읽지 않는다.
    */
-  latestRows(siteId: number | null): Map<number, LatestRow[]> {
+  private latestRows(siteId: number | null): Map<number, LatestRow[]> {
     const rows = this.db.all<Omit<LatestRow, 'change'>>(`
       SELECT x.*, s.name site_name, p.status prev_status, p.started_at prev_at FROM (
         SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, cur.site_id, cur.env_kind, ${AUTO_BASELINE} prev_id
@@ -89,7 +95,7 @@ export class Dashboard {
 }
 
 /** 워크스페이스의 케이스별 최근 결과. 변화는 뷰포트 중 가장 중요한 것 하나다. */
-export function latestOf(latest: Map<number, LatestRow[]>): Map<number, LatestResult> {
+function latestOf(latest: Map<number, LatestRow[]>): Map<number, LatestResult> {
   return new Map([...latest].map(([caseId, rows]) => {
     const { id, status, started_at } = rows[0]!;
     const top = mostNotable(rows)!;

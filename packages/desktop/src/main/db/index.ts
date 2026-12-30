@@ -1,5 +1,5 @@
 import type { CaseCache, CrawlResult, EnvKind, ExecutionMode, QaSpec, QaSuite, ViewportKind } from '@qa-pilot/core';
-import type { CachePreview, CaseInput, ComparisonView, DashboardView, PendingHealItem, ResultDetail, RunView, Settings, SiteDetail, SiteSummary } from '../../shared/api';
+import type { CachePreview, CaseInput, ComparisonView, DashboardView, PendingHealItem, ResultDetail, RunView, Settings, SiteDetail } from '../../shared/api';
 import type { ThemeId } from '../../shared/themes';
 import { CacheStore, type HealFilter } from './cache';
 import { DbClient } from './client';
@@ -42,7 +42,9 @@ export class Store {
   saveTheme(id: ThemeId) { this.sites.saveTheme(id); }
 
   // ── 사이트 ──
-  listSites(): SiteSummary[] { return this.dashboard().sites; }
+  /** 대시보드와 같은 순서의 사이트 id. 집계는 하지 않는다. */
+  listSiteIds(): number[] { return this.sites.listSiteIds(); }
+  getSiteBasic(id: number): { id: number; name: string } | undefined { return this.sites.getSiteBasic(id); }
   dashboard(): DashboardView { return this.aggregates.dashboard(); }
   getSite(id: number): SiteDetail { return this.sites.getSite(id); }
   getEnv(envId: number): EnvRow { return this.sites.getEnv(envId); }
