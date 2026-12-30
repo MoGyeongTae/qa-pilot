@@ -9,6 +9,9 @@ export interface ErrorCollectorOptions {
   maxEntries?: number;
 }
 
+/** 한 실행에서 남기는 진단의 최대 개수. */
+export const MAX_DIAGNOSTICS = 200;
+
 const isApi = (r: Request) => r.resourceType() === 'xhr' || r.resourceType() === 'fetch';
 
 /** AI 판단과 무관하게 브라우저 이벤트에서 확정된 오류만 모은다. */
@@ -18,6 +21,8 @@ export class ErrorCollector {
   stepIndex = 0;
   /** 실패한 등록 사이트 API(xhr/fetch) 요청을 시작한 스텝 번호. */
   readonly failedApiSteps: number[] = [];
+  /** 등록 사이트로 보내기 시작한 fetch/xhr 수. 리다이렉트로 이어진 요청은 세지 않으며, 진단 개수 제한과 무관하다. */
+  apiCount = 0;
   private started = new Map<Request, { at: number; step: number }>();
   private pending = new Set<Promise<void>>();
   private readonly slowMs: number;
@@ -25,13 +30,16 @@ export class ErrorCollector {
 
   constructor(private options: ErrorCollectorOptions) {
     this.slowMs = options.slowApiMs ?? 3000;
-    this.max = options.maxEntries ?? 200;
+    this.max = options.maxEntries ?? MAX_DIAGNOSTICS;
   }
 
   attach(context: BrowserContext): void {
     context.pages().forEach((p) => this.attachPage(p));
     context.on('page', (p) => this.attachPage(p));
-    context.on('request', (r) => this.started.set(r, { at: Date.now(), step: this.stepIndex }));
+    context.on('request', (r) => {
+      this.started.set(r, { at: Date.now(), step: this.stepIndex });
+      if (isApi(r) && !r.redirectedFrom() && this.firstParty(r.url())) this.apiCount++;
+    });
     context.on('response', (response) => {
       const status = response.status();
       if (status < 400) return;
