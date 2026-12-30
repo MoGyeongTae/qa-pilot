@@ -1,6 +1,6 @@
 import { useState, type ReactNode, type SyntheticEvent } from 'react';
 import type { FailureView, Overview, PendingHealItem, RunPoint, SiteSummary } from '../../../shared/api';
-import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag } from '../Badges';
+import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag } from '../components/Badges';
 import { api, useStore } from '../store';
 import { ago, ENV_LABEL, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
 

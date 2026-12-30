@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, useStore } from '../store';
 import { Progress } from '../util';
-import { SiteForm } from './SiteForm';
+import { SiteForm } from '../components/SiteForm';
 
 const STEPS = [
   ['STEP 1 · 토큰 0원', '코드 크롤링 & 압축', 'Playwright가 라우트·버튼·폼·API만 추출해 중복 제거'],

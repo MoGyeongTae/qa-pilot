@@ -1,10 +1,10 @@
 import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, STATUS } from '../Badges';
+import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
 import { ago, ENV_LABEL, Field, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
-import { CachePanel, isCached } from './CachePanel';
-import { SiteForm } from './SiteForm';
+import { CachePanel, isCached } from '../components/CachePanel';
+import { SiteForm } from '../components/SiteForm';
 
 function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) {
   const { attempt } = useStore();
