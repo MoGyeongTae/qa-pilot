@@ -14,7 +14,7 @@ const strings = (o: Record<string, unknown>, ...keys: string[]) => keys.every((k
 export function parseStorageState(value: unknown): StorageState | null {
   if (!isObject(value) || !Array.isArray(value.cookies) || !Array.isArray(value.origins)) return null;
   const cookies = value.cookies.every((c) => isObject(c) && strings(c, 'name', 'value', 'domain', 'path') && c.domain !== '' && c.path !== ''
-    && typeof c.expires === 'number' && typeof c.httpOnly === 'boolean' && typeof c.secure === 'boolean' && ['Strict', 'Lax', 'None'].includes(c.sameSite as string));
+    && Number.isFinite(c.expires) && typeof c.httpOnly === 'boolean' && typeof c.secure === 'boolean' && ['Strict', 'Lax', 'None'].includes(c.sameSite as string));
   const origins = value.origins.every((o) => isObject(o) && typeof o.origin === 'string' && URL.canParse(o.origin)
     && Array.isArray(o.localStorage) && o.localStorage.every((i) => isObject(i) && strings(i, 'name', 'value')) && (o.indexedDB === undefined || Array.isArray(o.indexedDB)));
   return cookies && origins ? (value as unknown as StorageState) : null;

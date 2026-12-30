@@ -77,6 +77,27 @@ describe('메모리의 로그인 상태', () => {
       launch.mockRestore();
     }
   });
+  it('새 탭을 만들지 못하면 브라우저를 닫고 이유를 알린다', async () => {
+    const original = chromium.launch.bind(chromium);
+    let browser: Awaited<ReturnType<typeof original>> | undefined;
+    const launch = vi.spyOn(chromium, 'launch').mockImplementation(async (o) => {
+      const b = (browser = await original(o));
+      const newContext = b.newContext.bind(b);
+      vi.spyOn(b, 'newContext').mockImplementation(async (c) => {
+        const context = await newContext(c);
+        vi.spyOn(context, 'newPage').mockRejectedValue(new Error('탭을 만들지 못함'));
+        return context;
+      });
+      return b;
+    });
+    try {
+      await expect(openLoginSession(site.url, { save: async () => {} }, { headless: true })).rejects.toThrow('탭을 만들지 못함');
+      expect(browser!.isConnected()).toBe(false);
+    } finally {
+      launch.mockRestore();
+      await browser?.close();
+    }
+  });
   it('브라우저가 상태를 거부해도 저장된 값을 오류에 넣지 않는다', async () => {
     const bad = { cookies: [], origins: [{ origin: 'SECRET-ORIGIN', localStorage: [{ name: 'a', value: 'SECRET-VALUE' }] }] } as StorageState;
     const r = await run(new FakeLlm(() => pass), '/', { storageState: bad });
@@ -97,6 +118,7 @@ describe('parseStorageState', () => {
   it.each([
     ['null', null], ['배열', []], ['문자열', 'x'], ['빈 객체', {}], ['cookies가 없음', { origins: [] }], ['origins가 없음', { cookies: [] }], ['cookies가 객체', { cookies: {}, origins: [] }], ['origins가 null', { cookies: [], origins: null }],
     ['쿠키가 null', { cookies: [null], origins: [] }], ['쿠키 값이 숫자', { cookies: [{ ...cookie, value: 1 }], origins: [] }], ['쿠키에 도메인이 없음', { cookies: [{ ...cookie, domain: '' }], origins: [] }], ['쿠키 만료가 문자열', { cookies: [{ ...cookie, expires: '1' }], origins: [] }],
+    ['쿠키 만료가 무한대로 읽힘', JSON.parse(JSON.stringify({ cookies: [cookie], origins: [] }).replace('"expires":-1', '"expires":1e999'))], ['쿠키 만료가 NaN', { cookies: [{ ...cookie, expires: NaN }], origins: [] }],
     ['모르는 sameSite', { cookies: [{ ...cookie, sameSite: 'x' }], origins: [] }], ['origin이 주소가 아님', { cookies: [], origins: [{ origin: 'x', localStorage: [] }] }], ['localStorage가 없음', { cookies: [], origins: [{ origin: 'https://a.example' }] }],
     ['localStorage 값이 숫자', { cookies: [], origins: [{ origin: 'https://a.example', localStorage: [{ name: 'a', value: 1 }] }] }],
   ])('%s: 받지 않는다', (_name, value) => { expect(parseStorageState(value)).toBeNull(); });

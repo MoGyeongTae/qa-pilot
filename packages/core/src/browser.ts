@@ -95,9 +95,15 @@ export async function openLoginSession(url: string, storage: LoginStorage | stri
   const browser = await launchBrowser({ headless: options.headless ?? false });
   const persist = typeof storage === 'string' ? fileStorage(storage) : storage.save;
   const saveOnClose = typeof storage === 'string' || storage.saveOnClose !== false;
-  const context = await newContext(browser, { ...contextOptions('pc', typeof storage === 'string' ? storage : storage.state), serviceWorkers: 'allow' })
-    .catch(async (e) => { await browser.close().catch(() => {}); throw e; });
-  const page = await context.newPage();
+  let context: BrowserContext;
+  let page: Page;
+  try {
+    context = await newContext(browser, { ...contextOptions('pc', typeof storage === 'string' ? storage : storage.state), serviceWorkers: 'allow' });
+    page = await context.newPage();
+  } catch (e) {
+    await browser.close().catch(() => {});
+    throw e;
+  }
   let last: StorageState | undefined;
   let visited = false;
   let finished = false;
