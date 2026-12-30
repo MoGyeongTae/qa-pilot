@@ -50,7 +50,7 @@ export function Zero() {
       {scan || scanning ? (
         <div className="card mt-2 w-full max-w-[520px] p-3.5 text-left" aria-live="polite">
           <div className="flex justify-between text-xs font-semibold"><span>{scan?.message ?? '스캔 진행 중...'}</span><span className="font-mono">{scan?.percent ?? 0}%</span></div>
-          <Progress percent={scan?.percent ?? 0} />
+          <Progress label="스캔 진행률" percent={scan?.percent ?? 0} />
           <div className="flex items-center justify-between gap-3 text-[11px] text-dim">
             <span className="truncate">{scan?.detail}</span>
             <button className="btn btn-sm" onClick={() => void api.cancelScan()}>취소</button>
