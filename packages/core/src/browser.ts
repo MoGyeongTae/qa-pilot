@@ -79,6 +79,8 @@ export interface LoginSession {
 export interface LoginStorage {
   /** 창을 열 때 넣을 기존 로그인 상태 */
   state?: StorageState;
+  /** 창이 닫히거나 브라우저가 꺼져도 마지막 상태를 저장할지. 기본은 true이고, false면 save()를 불렀을 때만 저장한다. */
+  saveOnClose?: boolean;
   save(state: StorageState): Promise<void>;
 }
 /** 경로에 평문 JSON으로 저장한다. */
@@ -88,10 +90,11 @@ const fileStorage = (path: string): LoginStorage['save'] => async (state) => {
   await rename(`${path}.tmp`, path);
 };
 
-/** 사용자가 직접 로그인할 수 있는 창을 띄운다. 창을 그냥 닫아도 마지막 상태를 저장한다. storage가 경로이면 그 파일에, 아니면 save로 저장한다. */
+/** 사용자가 직접 로그인할 수 있는 창을 띄운다. 창을 그냥 닫아도 saveOnClose가 false가 아니면 마지막 상태를 저장한다. storage가 경로이면 그 파일에, 아니면 save로 저장한다. */
 export async function openLoginSession(url: string, storage: LoginStorage | string, options: { headless?: boolean } = {}): Promise<LoginSession> {
   const browser = await launchBrowser({ headless: options.headless ?? false });
   const persist = typeof storage === 'string' ? fileStorage(storage) : storage.save;
+  const saveOnClose = typeof storage === 'string' || storage.saveOnClose !== false;
   const context = await newContext(browser, { ...contextOptions('pc', typeof storage === 'string' ? storage : storage.state), serviceWorkers: 'allow' })
     .catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const page = await context.newPage();
@@ -126,9 +129,9 @@ export async function openLoginSession(url: string, storage: LoginStorage | stri
     }
   };
   page.on('close', () => {
-    if (context.pages().length === 0) void finish(true).catch(() => {});
+    if (context.pages().length === 0) void finish(saveOnClose).catch(() => {});
   });
-  browser.on('disconnected', () => void finish(true).catch(() => {}));
+  browser.on('disconnected', () => void finish(saveOnClose).catch(() => {}));
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     visited = true;

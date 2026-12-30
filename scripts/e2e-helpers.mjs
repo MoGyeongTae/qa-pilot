@@ -78,7 +78,7 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
     /** 앱을 (다시) 띄운다. env의 QA_E2E_OS를 undefined로 하면 이 PC의 실제 OS 값을 쓴다. watch가 false면 renderer 오류를 모으지 않는다. */
     async open({ dataDir = t.dataDir, env = {}, watch = true } = {}) {
       await t.close();
-      app = await _electron.launch({ executablePath, args: ['-r', hook, desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir, ...env } });
+      app = await _electron.launch({ executablePath, args: ['-r', hook, desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir, TEMP: tmp, TMP: tmp, ...env } });
       page = await app.firstWindow();
       page.setDefaultTimeout(timeout);
       if (watch) {

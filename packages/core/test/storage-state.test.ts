@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { chromium } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { crawlSite, openLoginSession, parseStorageState, type StorageState } from '../src/index.js';
 import { dir, FakeLlm, pass, run, site } from './helpers.js';
@@ -49,6 +50,32 @@ describe('메모리의 로그인 상태', () => {
     const b = await openLoginSession(site.url, { save }, { headless: true });
     await expect(b.save()).rejects.toThrow('저장 거부');
     expect(await b.done).toEqual({ saved: false, error: '저장 거부' });
+  });
+  it.each([['창을 닫음', false], ['브라우저가 꺼짐', true]])('%s: 저장하되, saveOnClose가 false면 완료를 눌렀을 때만 저장한다', async (_name, quit) => {
+    const launch = vi.spyOn(chromium, 'launch');
+    const save = vi.fn(async () => {});
+    const open = async (saveOnClose?: boolean) => {
+      const s = await openLoginSession(site.url, { save, ...(saveOnClose === undefined ? {} : { saveOnClose }) }, { headless: true });
+      const browser = (await launch.mock.results.at(-1)!.value) as Awaited<ReturnType<typeof chromium.launch>>;
+      return { s, close: () => (quit ? browser.close() : browser.contexts()[0]!.pages()[0]!.close()) };
+    };
+    try {
+      const kept = await open(false);
+      await kept.close();
+      expect(await kept.s.done).toEqual({ saved: false });
+      expect(save).not.toHaveBeenCalled();
+      const finished = await open(false);
+      await finished.s.save();
+      expect(await finished.s.done).toEqual({ saved: true });
+      expect(save).toHaveBeenCalledOnce();
+      if (quit) return; // 꺼진 브라우저에서는 마지막으로 읽어 둔 상태만 저장할 수 있어 시점에 따라 다르다
+      const usual = await open();
+      await usual.close();
+      expect(await usual.s.done).toEqual({ saved: true });
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      launch.mockRestore();
+    }
   });
   it('브라우저가 상태를 거부해도 저장된 값을 오류에 넣지 않는다', async () => {
     const bad = { cookies: [], origins: [{ origin: 'SECRET-ORIGIN', localStorage: [{ name: 'a', value: 'SECRET-VALUE' }] }] } as StorageState;

@@ -1,6 +1,7 @@
 // 로그인 세션의 암호화 보관을 실제 Electron 앱과 OS 암호화로 확인한다: 로그인 → 암호화 파일만 남음 → 재기동 뒤 실행 → 손상 표시와 차단 → 삭제·재로그인으로 복구 → 다른 PC로 복사 → 이전 버전의 평문 옮기기.
 // 가짜 쿠키를 주는 이 파일의 작은 사이트와 모의 LLM만 쓰고, 임시 데이터 폴더를 지우고 끝난다. 로그인 창이 잠깐 뜬다.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -28,6 +29,14 @@ const ENC = 'storageState.enc';
 const PLAIN = 'storageState.json';
 const DAMAGED = '저장된 로그인 세션을 복호화할 수 없습니다. 세션을 삭제하거나 다시 로그인해 주세요.';
 const put = (file, content, at) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content); if (at) utimesSync(file, at, at); };
+
+/** 사용자처럼 로그인 창을 닫는다. 앱의 임시 폴더를 tmp로 두어, 이 앱이 띄운 브라우저만 찾는다. */
+function closeLoginWindow(tmp) {
+  assert.equal(process.platform, 'win32', '창 닫기는 Windows에서만 흉내 낼 수 있다');
+  const script = `$n = 0; Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:QA_TMP) -and $_.CommandLine.Contains('playwright_chromiumdev_profile') -and $_.CommandLine -notmatch '--type=' -and $_.Name -in 'chrome.exe','msedge.exe' } | ForEach-Object { if ((Get-Process -Id $_.ProcessId).CloseMainWindow()) { $n++ } }; $n`;
+  const r = spawnSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', env: { ...process.env, QA_TMP: tmp } });
+  assert.equal(r.stdout.trim(), '1', `로그인 창 하나를 닫아야 한다: ${r.stdout}${r.stderr}`);
+}
 
 /** 사이트 하나와 로그인이 필요한 케이스 하나를 만들고, 두 흐름이 함께 쓰는 조작을 돌려준다. */
 async function prepare(t) {
@@ -149,6 +158,27 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
 
   mkdirSync(session(), { recursive: true });
   damage();
+  // 로그인하지 않고 창만 닫으면 읽지 못한 파일과 차단이 그대로여야 한다.
+  const closeWithoutLogin = async (button, notice, badge, during) => {
+    const before = readFileSync(join(session(), ENC));
+    const visits = site.requests.length;
+    await page.getByRole('button', { name: button }).click();
+    await page.getByText(notice).waitFor();
+    await page.getByText('완료를 누르지 않고 창을 닫으면 저장하지 않으며').waitFor();
+    await poll(() => site.requests.length > visits, '로그인 창이 사이트를 열지 않았다');
+    await page.waitForTimeout(500);
+    await during?.();
+    closeLoginWindow(t.tmp);
+    await page.getByText('로그인 창이 열려 있습니다.').waitFor({ state: 'detached' });
+    assert.ok(readFileSync(join(session(), ENC)).equals(before), '창만 닫았는데 세션 파일이 바뀌었다');
+    await page.getByText('로그인 창이 닫혀 저장하지 않았습니다.').waitFor();
+    await page.getByText(badge).waitFor();
+  };
+  await openSite();
+  await page.getByText('⚠ 세션 손상 · 재로그인 필요').waitFor();
+  await closeWithoutLogin('다시 로그인', '손상된 기존 세션을 새 로그인으로 바꿉니다.', '⚠ 세션 손상 · 재로그인 필요');
+  await blocked('창만 닫은 뒤');
+  await noToast();
   // 지금 열 수 없을 뿐인 파일은 손상과 다르게 알리고, 지우라고 하지 않는다.
   const later = JSON.stringify({ version: 99 });
   writeFileSync(join(session(), ENC), later);
@@ -162,6 +192,14 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
   await shot('10e-session-unavailable');
   await t.themes('session-unavailable');
   await t.narrow('10f-session-unavailable-narrow');
+  await closeWithoutLogin('새로 로그인', '기존 세션을 읽지 못해 빈 창으로 열었습니다.', '⚠ 세션 확인 불가', async () => {
+    await shot('10g-session-replace');
+    await t.themes('session-replace');
+    await t.narrow('10h-session-replace-narrow');
+  });
+  await blocked('창만 닫은 뒤', envId, url, '저장된 세션은 지우지 않았습니다.');
+  await noToast();
+  ok('읽지 못한 세션에서 로그인 창만 닫으면 파일이 바이트까지 그대로이고 실행도 계속 막힘');
   damage();
   await nav(/통합 대시보드/);
   await openSite();

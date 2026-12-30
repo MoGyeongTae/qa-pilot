@@ -105,7 +105,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-[11px]">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} />브라우저 보며 실행 (Headed)
           </label>
-          <button className="btn btn-sm" disabled={!env || !!login || running} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionStatus === 'damaged' ? '다시 로그인' : !env || env.sessionStatus === 'none' ? '로그인 세션 저장' : '세션 갱신'}</button>
+          <button className="btn btn-sm" disabled={!env || !!login || running} title={env?.sessionStatus === 'unavailable' ? '저장된 세션을 이어 열지 않고, 새로 로그인한 세션으로 바꿉니다.' : undefined}
+            onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionStatus === 'damaged' ? '다시 로그인' : env?.sessionStatus === 'unavailable' ? '새로 로그인' : !env || env.sessionStatus === 'none' ? '로그인 세션 저장' : '세션 갱신'}</button>
         </div>
       </div>
 
@@ -122,8 +123,14 @@ export function Workspace({ site }: { site: SiteDetail }) {
 
       {login && (
         <div className="card mb-3.5 flex items-center justify-between gap-3 border-info px-3.5 py-3 text-xs">
-          <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 암호화해 이 PC에 보관합니다.</span>
-          <span className="flex gap-2">
+          <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 암호화해 이 PC에 보관합니다.
+            {login.replaces && (
+              <span className="mt-1.5 block">
+                <b>⚠ {login.replaces === 'damaged' ? '손상된 기존 세션을 새 로그인으로 바꿉니다.' : '기존 세션을 읽지 못해 빈 창으로 열었습니다. 완료를 누르면 아직 정상일 수 있는 기존 세션을 새 로그인으로 바꿉니다.'}</b> 완료를 누르지 않고 창을 닫으면 저장하지 않으며 기존 세션 파일은 그대로 둡니다.
+              </span>
+            )}
+          </span>
+          <span className="flex shrink-0 gap-2">
             <button className="btn btn-sm" onClick={() => void attempt(() => api.finishLogin({ save: false }))}>취소</button>
             <button className="btn btn-primary btn-sm" onClick={() => void attempt(() => api.finishLogin({ save: true }))}>로그인 완료 · 저장</button>
           </span>

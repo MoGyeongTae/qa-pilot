@@ -296,7 +296,8 @@ export interface AppState extends DashboardView {
   dataDir: string;
   scanning: boolean;
   run: RunProgress | null;
-  login: { envId: number } | null;
+  /** 열려 있는 로그인 창. replaces는 읽지 못해 빈 창으로 연 기존 세션의 상태이며, 이때는 완료를 눌러야만 저장해 기존 세션을 대신한다. */
+  login: { envId: number; replaces: 'damaged' | 'unavailable' | null } | null;
 }
 export interface ScanProgress {
   stage: 'crawl' | 'draft' | 'done';

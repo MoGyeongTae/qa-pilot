@@ -23,6 +23,9 @@ const RULES_DAMAGED = '저장된 예상 오류 규칙이 손상되어 실행하�
 const CACHE_ONLY = '캐시 (AI 호출 없음)';
 const sessionKey = (env: EnvRow): SessionKey => ({ siteId: env.site_id, kind: env.kind });
 
+interface LoginEntry { envId: number; session: LoginSession | null; /** 읽지 못해 빈 창으로 연 기존 세션의 상태 */ replaces: 'damaged' | 'unavailable' | null; cancelled: boolean }
+const LOGIN_NOT_SAVED = '로그인 창이 닫혀 저장하지 않았습니다. 기존 세션 파일은 그대로입니다. 바꾸려면 다시 로그인한 뒤 앱에서 [로그인 완료 · 저장]을 눌러 주세요.';
+
 export class Service {
   readonly store: Store;
   private secrets: SecretStore;
@@ -32,7 +35,7 @@ export class Service {
   private testAbort: AbortController | null = null;
   private runDone: Promise<void> = Promise.resolve();
   private progress: RunProgress | null = null;
-  private login: { envId: number; session: LoginSession | null } | null = null;
+  private login: LoginEntry | null = null;
 
   constructor(private dataDir: string, private version: string, private emit: Emit, private fallbackTheme: ThemeId) {
     this.store = new Store(join(dataDir, 'qa-pilot.sqlite'), (key) => this.sessions.view(key));
@@ -47,7 +50,7 @@ export class Service {
     return {
       version: this.version, ...this.store.dashboard(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
       hasKey: map((k) => this.secrets.has(k)), llm: this.llmStatus(), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
-      scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId } : null,
+      scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId, replaces: this.login.replaces } : null,
     };
   }
 
@@ -225,15 +228,20 @@ export class Service {
   async startLogin(envId: number) {
     this.assertIdle();
     const env = this.store.getEnv(envId);
-    const entry: { envId: number; session: LoginSession | null } = { envId, session: null };
+    const entry: LoginEntry = { envId, session: null, replaces: null, cancelled: false };
     this.login = entry;
     this.emit('changed', {});
     try {
       // 로그인을 다 마친 뒤에 저장이 거부되지 않도록 창을 열기 전에 확인한다.
       await this.sessions.assertWritable();
-      // 쓸 수 없는 세션은 다시 로그인해 고치는 중이므로 빈 창에서 시작한다.
-      const state = await this.sessions.load(sessionKey(env)).catch(() => null);
-      entry.session = await openLoginSession(env.base_url, { ...(state ? { state } : {}), save: (next) => this.sessions.save(sessionKey(env), next) });
+      const key = sessionKey(env);
+      // 읽지 못한 세션은 빈 창에서 다시 로그인한다. 로그인하지 않고 창만 닫았을 때 기존 파일을 덮어쓰지 않도록 완료를 눌러야만 저장한다.
+      const state = await this.sessions.load(key).catch(() => {
+        entry.replaces = this.sessions.view(key).status === 'damaged' ? 'damaged' : 'unavailable';
+        this.emit('changed', {});
+        return null;
+      });
+      entry.session = await openLoginSession(env.base_url, { ...(state ? { state } : {}), saveOnClose: !entry.replaces, save: (next) => this.sessions.save(key, next) });
     } catch (e) {
       this.login = null;
       this.emit('changed', {});
@@ -241,11 +249,13 @@ export class Service {
     }
     void entry.session.done.then((login) => {
       this.login = null;
-      this.emit('changed', { login });
+      const closed = entry.replaces && !entry.cancelled && !login.saved && login.error === undefined;
+      this.emit('changed', { login: closed ? { ...login, error: LOGIN_NOT_SAVED } : login });
     });
   }
   async finishLogin(save: boolean) {
     if (!this.login?.session) throw new Error('열려 있는 로그인 창이 없습니다.');
+    if (!save) this.login.cancelled = true;
     await (save ? this.login.session.save() : this.login.session.cancel());
   }
   clearSession(envId: number): Promise<void> {

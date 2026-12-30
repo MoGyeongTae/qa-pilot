@@ -493,6 +493,100 @@ describe('Service', () => {
     expect(used()).toEqual([make('new')]);
   });
 
+  describe('로그인하지 않고 창을 닫음', () => {
+    /** core와 같이 동작하는 로그인 창. 창을 닫으면 saveOnClose가 false가 아닌 한 그때의 상태를 저장한다. */
+    const window = () => {
+      let storage!: LoginStorage;
+      let finish!: (save: boolean, state: StorageState) => Promise<void>;
+      vi.mocked(openLoginSession).mockImplementationOnce(async (_url, s) => {
+        storage = s as LoginStorage;
+        let resolve!: (v: { saved: boolean }) => void;
+        const done = new Promise<{ saved: boolean }>((r) => { resolve = r; });
+        let ended = false;
+        finish = async (save, state) => { if (ended) return; ended = true; if (save) await storage.save(state); resolve({ saved: save }); };
+        return { save: () => finish(true, make('new')), cancel: () => finish(false, EMPTY), done };
+      });
+      return { close: () => finish((storage as { saveOnClose?: boolean }).saveOnClose !== false, EMPTY) };
+    };
+    const closed = () => vi.waitFor(() => expect(service.getState().login).toBeNull());
+    const lastLogin = () => events.filter(([n, p]) => n === 'changed' && (p as { login?: unknown }).login).at(-1)?.[1];
+    const NEWER = { version: 99, data: '미래의 세션' };
+    const CASES: [string, 'damaged' | 'unavailable', (k: SessionKey) => void][] = [
+      ['손상된 암호화 파일', 'damaged', (k) => put(ENC, '깨짐', OLD, k)], ['깨진 평문', 'damaged', (k) => put(PLAIN, '{', OLD, k)],
+      ['더 새로운 버전의 파일', 'unavailable', (k) => put(ENC, NEWER, OLD, k)],
+    ];
+    const snapshot = (k: SessionKey) => names(k).map((n) => [n, readFileSync(at(n, k)).toString('base64'), statSync(at(n, k)).mtimeMs]);
+
+    it.each(CASES)('%s: 파일과 차단이 그대로이고, 완료를 눌러야 바뀐다', async (_name, state, broken) => {
+      const s = site('a');
+      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      broken(k);
+      const before = snapshot(k);
+      for (const end of ['close', 'cancel'] as const) {
+        const w = window();
+        await service.startLogin(s.envs[0]!.id);
+        expect(service.getState().login).toEqual({ envId: s.envs[0]!.id, replaces: state });
+        await (end === 'close' ? w.close() : service.finishLogin(false));
+        await closed();
+        expect(snapshot(k)).toEqual(before);
+        expect(lastLogin()).toEqual({ login: { saved: false, ...(end === 'cancel' ? {} : { error: expect.stringMatching(/저장하지 않았습니다.*그대로.*완료/) }) } });
+        await service.checkSessions();
+        expect(service.getState().sites[0]!.envs[0]!.sessionStatus).toBe(state);
+        await expect(s.run()).rejects.toThrow('a · Local');
+      }
+      expect(service.store.listRuns()).toEqual([]);
+
+      window();
+      await service.startLogin(s.envs[0]!.id);
+      await service.finishLogin(true);
+      await closed();
+      expect(names(k)).toEqual([ENC]);
+      expect(await sessions.load(k)).toEqual(make('new'));
+      expect(lastLogin()).toEqual({ login: { saved: true } });
+      await finished((await s.run()).runId);
+      expect(used()).toEqual([make('new')]);
+    });
+    it('잠시 읽지 못한 정상 세션은 창을 닫은 뒤 다시 읽힌다', async () => {
+      const s = site('a');
+      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      await sessions.save(k, make('good'));
+      disk.fail = (o, p) => o === 'read' && p.endsWith(ENC) && 'EBUSY';
+      const w = window();
+      await service.startLogin(s.envs[0]!.id);
+      disk.fail = null;
+      const before = snapshot(k);
+      await w.close();
+      await closed();
+      expect(snapshot(k)).toEqual(before);
+      expect(await sessions.load(k)).toEqual(make('good'));
+    });
+    it('앱을 종료해도 저장하지 않는다', async () => {
+      const s = site('a');
+      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      put(ENC, NEWER, OLD, k);
+      const before = snapshot(k);
+      window();
+      await service.startLogin(s.envs[0]!.id);
+      await service.dispose();
+      expect(snapshot(k)).toEqual(before);
+      service = new Service(dir, '0', () => {}, 'github-light');
+    });
+    it('정상 세션과 첫 로그인은 창을 닫아도 저장한다', async () => {
+      const s = site('a');
+      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      for (const old of [null, make('old')]) {
+        if (old) await sessions.save(k, old);
+        const w = window();
+        await service.startLogin(s.envs[0]!.id);
+        expect(service.getState().login).toEqual({ envId: s.envs[0]!.id, replaces: null });
+        await w.close();
+        await closed();
+        expect(await sessions.load(k)).toEqual(EMPTY);
+        expect(lastLogin()).toEqual({ login: { saved: true } });
+      }
+    });
+  });
+
   it('환경이나 사이트를 지우면 그 세션을 모두 지우고, 남은 파일이 있으면 DB도 그대로 둔다', async () => {
     const s = site('a', ['local', 'staging', 'prod']);
     const k = (kind: SessionKey['kind']): SessionKey => ({ siteId: s.siteId, kind });
