@@ -8,7 +8,7 @@ import { ago, VIEWPORT_LABEL } from '../util';
 /** 고른 뷰포트 전부에 캐시가 있을 때만 0토큰이다. */
 export const isCached = (c: CaseView, viewports: ViewportKind[]) => viewports.every((v) => c.caches.find((x) => x.viewport === v)?.ready);
 
-export function CachePanel({ item, viewports, onForce }: { item: CaseView; viewports: ViewportKind[]; onForce: () => void }) {
+export function CachePanel({ item, viewports, roles, onForce }: { item: CaseView; viewports: ViewportKind[]; /** 세션을 바꿔 가며 실행하는 사이트인지 */ roles: boolean; onForce: () => void }) {
   const attempt = useStore((s) => s.attempt);
   const notify = useStore((s) => s.notify);
   const running = useStore((s) => s.run !== null);
@@ -33,6 +33,7 @@ export function CachePanel({ item, viewports, onForce }: { item: CaseView; viewp
           <button className="btn btn-sm" disabled={running} onClick={onForce}>AI로 강제 재실행</button>
         </span>
       </div>
+      {roles && <p className="mb-2 text-[11px]">캐시는 모든 세션이 함께 씁니다. 권한에 따라 화면이 크게 다르면 세션을 바꾼 뒤 <b>AI로 강제 재실행</b>해 주세요.</p>}
       {item.caches.filter((c) => c.ready || c.heal || viewports.includes(c.viewport)).map((c) => {
         const preview = previews.find((p) => p.viewport === c.viewport);
         const steps = preview?.steps ?? [];

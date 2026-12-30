@@ -56,7 +56,7 @@ function whyNone(result: ResultDetail, selected: boolean): string {
   if (result.status === 'running') return '실행이 끝나면 비교합니다.';
   if (result.caseId === null) return '삭제된 케이스라 비교할 이전 결과를 찾을 수 없습니다.';
   if (selected) return '고른 실행에는 이 케이스·화면 크기의 완료 결과가 없습니다.';
-  if (result.status === 'cancelled') return '취소된 결과라 비교하지 않습니다. 이 환경·화면 크기에서 먼저 완료한 결과도 없습니다.';
+  if (result.status === 'cancelled') return '취소된 결과라 비교하지 않습니다. 이 환경·세션·화면 크기에서 먼저 완료한 결과도 없습니다.';
   return '비교 기준 없음 (첫 실행)';
 }
 

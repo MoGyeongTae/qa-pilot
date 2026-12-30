@@ -26,7 +26,8 @@ interface UiState {
   /** 스크린샷 비교 방법. 다른 스텝이나 결과로 옮겨도 유지한다. */
   shotMode: 'side' | 'toggle';
   shotSide: 'before' | 'now';
-  scan: ScanProgress | null;
+  /** target은 서버가 세션을 확인하기 전에는 없다. */
+  scan: (Omit<ScanProgress, 'target'> & { target?: ScanProgress['target'] }) | null;
   run: RunProgress | null;
   toast: Toast | null;
   /** 저장된 데이터를 다시 읽는다. 진행 중에 또 부르면 끝난 뒤 한 번 더 읽는다. 실패는 알림으로 보이고 던지지 않는다. */

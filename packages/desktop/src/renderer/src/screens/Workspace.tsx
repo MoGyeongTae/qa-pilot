@@ -1,15 +1,20 @@
 import { Fragment, useState } from 'react';
-import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
+import { currentSession, GUEST, GUEST_NAME, type CaseInput, type CaseView, type SiteDetail, type ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { CHANGE, ChangeSummary, ChangeTag, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, STATUS } from '../components/Badges';
-import { ago, ENV_LABEL, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
+import { CaseSessionTag, CHANGE, ChangeSummary, ChangeTag, ContextTags, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, SESSION_LABEL, STATUS } from '../components/Badges';
+import { ago, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
 import { ExpectedErrorsEditor } from '../components/ExpectedErrors';
+import { SessionMenu } from '../components/SessionMenu';
 import { SiteForm } from '../components/SiteForm';
 
-function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) {
+function CaseEditor({ item, site, onClose }: { item: CaseView; site: SiteDetail; onClose: () => void }) {
   const attempt = useStore((s) => s.attempt);
   const [v, setV] = useState<CaseInput>({ title: item.title, steps: item.steps, expected: item.expected, path: item.path });
+  const { session } = item;
+  const lost = session.kind === 'deleted' ? '⚠ 삭제된 세션 — 다시 골라 주세요' : session.kind === 'missing' ? `⚠ 찾지 못한 세션: ${session.name} — 다시 골라 주세요` : null;
+  // 고르지 않으면 sessionKey를 보내지 않아 저장된 지정이 그대로다. 빈 값은 다시 골라야 하는 상태다.
+  const chosen = v.sessionKey !== undefined ? (v.sessionKey ?? 'current') : lost ? '' : session.kind === 'guest' ? GUEST : session.kind === 'profile' ? session.key : 'current';
   return (
     <Modal title={`${item.code} 편집`} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void attempt(async () => { await api.updateCase({ caseId: item.id, ...v }); onClose(); }); }}>
@@ -17,6 +22,13 @@ function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) 
         <Field label="시작 경로"><input className="input w-full font-mono" value={v.path} onChange={(e) => setV({ ...v, path: e.target.value })} placeholder="/ (비우면 기본 주소)" /></Field>
         <Field label="절차 (선택)"><textarea className="input w-full" rows={4} value={v.steps} onChange={(e) => setV({ ...v, steps: e.target.value })} /></Field>
         <Field label="기대 결과 (선택)"><textarea className="input w-full" rows={2} value={v.expected} onChange={(e) => setV({ ...v, expected: e.target.value })} /></Field>
+        <Field label="실행할 세션" hint="권한마다 결과가 다른 케이스는 세션을 지정해 주세요. 지정한 세션은 환경마다 로그인되어 있어야 합니다.">
+          <select className="input w-full" value={chosen} onChange={(e) => setV({ ...v, sessionKey: e.target.value === 'current' ? null : e.target.value })}>
+            {lost && <option value="" disabled>{lost}</option>}
+            <option value="current">현재 선택된 세션 사용</option><option value={GUEST}>{GUEST_NAME}</option>
+            {site.profiles.map((p) => <option key={p.key} value={p.key}>{p.name}{p.memo && ` — ${p.memo}`}</option>)}
+          </select>
+        </Field>
         <ExpectedErrorsEditor value={item.expectedErrors} damaged={item.rulesDamaged} onChange={(expectedErrors) => setV((old) => ({ ...old, expectedErrors }))} />
         <div className="flex justify-between">
           <button type="button" className="btn btn-sm btn-danger" onClick={() => void attempt(async () => { await api.deleteCase({ caseId: item.id }); onClose(); })}>삭제</button>
@@ -25,6 +37,21 @@ function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) 
       </form>
     </Modal>
   );
+}
+
+/** 이번 실행에서 케이스들이 쓰는 세션과 그 수. 쓸 수 없는 세션은 왜 막히는지도 알린다. */
+function sessionPlan(site: SiteDetail, env: SiteDetail['envs'][number], cases: CaseView[]) {
+  const now = currentSession(site, env);
+  const states = new Map(env.sessions.map((s) => [s.profileKey, s.status]));
+  const plan = new Map<string, { name: string; count: number; blocked: string | null }>();
+  for (const { session: s } of cases) {
+    const key = s.kind === 'current' ? env.sessionKey : s.kind === 'guest' ? GUEST : s.kind === 'profile' ? s.key : s.kind === 'missing' ? `missing ${s.name}` : 'deleted';
+    const name = s.kind === 'current' ? now.name : s.kind === 'guest' ? GUEST_NAME : s.kind === 'deleted' ? '삭제된 세션' : s.name;
+    const status = key === GUEST ? 'ready' : states.get(key);
+    const old = plan.get(key);
+    plan.set(key, { name, count: (old?.count ?? 0) + 1, blocked: status === 'ready' ? null : status ? SESSION_LABEL[status].replace(/^\S+ (?=만료|세션|확인)/, '') : '다시 골라야 함' });
+  }
+  return [...plan.values()];
 }
 
 /** 다음 실행이 캐시를 쓰는지. 누르면 저장된 스텝을 펼친다. */
@@ -64,7 +91,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
 
   const work = async (kind: 'scan' | 'draft', fn: () => Promise<void>) => { setBusy(kind); await attempt(fn); setBusy(null); };
   const rescan = () => env && work('scan', async () => {
-    const r = await api.scan({ url: env.url, include: [], exclude: [] });
+    const r = await api.scan({ url: env.url, include: [], exclude: [], envId: env.id });
     useStore.setState({ scan: null });
     await openSite(r.siteId);
     if (r.draftError) notify('err', `구조는 갱신했지만 초안을 만들지 못했습니다: ${r.draftError}`);
@@ -75,7 +102,9 @@ export function Workspace({ site }: { site: SiteDetail }) {
   const start = () => attempt(() => api.startRun({ siteId: site.id, envId: env!.id, caseIds: selected.map((c) => c.id), viewports, headed }));
   const force = (c: CaseView) => attempt(() => api.startRun({ siteId: site.id, envId: env!.id, caseIds: [c.id], viewports, headed, forceAi: true }));
 
-  const clearSession = () => void attempt(() => api.clearSession({ envId: env!.id }));
+  const now = env && currentSession(site, env);
+  const plan = env ? sessionPlan(site, env, selected) : [];
+  const status = now?.state?.status;
 
   return (
     <>
@@ -85,49 +114,58 @@ export function Workspace({ site }: { site: SiteDetail }) {
         <button className="btn btn-primary btn-sm" disabled={running || !env || !selected.length} onClick={() => void start()}>▶ 선택 실행 ({selected.length})</button>
       </Header>
 
-      <div className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <select className="input max-w-[320px]" aria-label="환경" value={env?.id} onChange={(e) => setEnv(Number(e.target.value))}>
-            {site.envs.map((e) => <option key={e.id} value={e.id}>{ENV_LABEL[e.kind]} — {e.url}</option>)}
+      <div className="card relative mb-3.5 px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <select className="input max-w-[240px]" aria-label="환경" value={env?.id} onChange={(e) => setEnv(Number(e.target.value))}>
+            {site.envs.map((e) => <option key={e.id} value={e.id}>{e.name} — {e.url}</option>)}
           </select>
+          <button className="btn btn-sm" onClick={() => setSiteForm(true)}>환경 편집</button>
+          {env && <SessionMenu key={env.id} site={site} env={env} />}
           <select className="input" aria-label="뷰포트" value={viewport} onChange={(e) => setViewport(e.target.value as ViewportKind | 'both')}>
             <option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option><option value="both">PC + 모바일 모두</option>
           </select>
-          {env && (
-            <SessionBadge envs={[env]} labels={{ none: '🔓 비로그인', ready: '🔐 로그인 세션 저장됨', damaged: '⚠ 세션 손상 · 재로그인 필요', unavailable: '⚠ 세션 확인 불가' }}>
-              {/* 확인할 수 없는 세션은 정상일 수 있어, 한 번에 지우는 버튼을 두지 않는다. */}
-              {env.sessionStatus === 'ready' && <button className="disabled:opacity-45" aria-label="세션 삭제" disabled={!!login || running} onClick={clearSession}>✕</button>}
-            </SessionBadge>
-          )}
-          {env?.sessionStatus === 'damaged' && <button className="btn btn-sm" disabled={!!login || running} onClick={clearSession}>세션 삭제</button>}
-          {env?.kind === 'prod' && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
         </div>
         <div className="flex items-center gap-2">
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-[11px]">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} />브라우저 보며 실행 (Headed)
           </label>
-          <button className="btn btn-sm" disabled={!env || !!login || running} title={env?.sessionStatus === 'unavailable' ? '저장된 세션을 이어 열지 않고, 새로 로그인한 세션으로 바꿉니다.' : undefined}
-            onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionStatus === 'damaged' ? '다시 로그인' : env?.sessionStatus === 'unavailable' ? '새로 로그인' : !env || env.sessionStatus === 'none' ? '로그인 세션 저장' : '세션 갱신'}</button>
         </div>
       </div>
+      {env && now && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2.5">
+          <ContextTags env={env.name} session={{ key: env.sessionKey, name: now.name, memo: now.memo }} deleted={now.deleted} />
+          {status && <SessionBadge status={status} />}
+          {env.production && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
+          <span aria-label="실행에 쓰는 세션" role="group" className="min-w-0 basis-full text-[11px] break-words">
+            재스캔: {now.name} · 선택 실행: {plan.length === 0 ? '선택한 케이스 없음' : plan.map((p) => `${p.name} ${p.count}개${p.blocked ? ` (⚠ ${p.blocked})` : ''}`).join(', ')}
+          </span>
+        </div>
+      )}
+      </div>
 
-      {env?.sessionNote && (
-        <p role="status" className="card mb-3.5 border-warn px-3.5 py-2.5 text-xs"><b>{env.sessionStatus === 'ready' ? '예전 세션 파일이 남아 있습니다.' : '이 환경은 실행하거나 스캔할 수 없습니다.'}</b> {env.sessionNote}</p>
+      {env && now && (now.deleted || (status && (status !== 'ready' || now.state?.note))) && (
+        <p role="status" className="card mb-3.5 border-warn px-3.5 py-2.5 text-xs break-words">
+          {now.deleted ? <><b>이 환경에서 고른 세션이 삭제되었습니다.</b> 세션 선택에서 다시 골라 주세요. 고를 때까지 실행하거나 스캔할 수 없습니다.</>
+            : status === 'ready' ? <><b>예전 세션 파일이 남아 있습니다.</b> {now.state!.note}</>
+              : status === 'none' ? <><b>'{now.name}' 세션에 로그인이 필요합니다.</b> 세션 선택에서 로그인하거나 다른 세션을 골라 주세요. 그 전에는 이 세션으로 실행하거나 스캔할 수 없습니다.</>
+                : <><b>'{now.name}' 세션으로 실행하거나 스캔할 수 없습니다.</b> {now.state!.note}</>}
+        </p>
       )}
 
       {cases.some((c) => c.latest) && (
         <section aria-label="최근 결과의 변화" className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
-          <span><strong>최근 결과의 변화</strong> · 케이스마다 같은 환경·화면 크기의 직전 완료 결과와 비교</span>
+          <span><strong>최근 결과의 변화</strong> · 케이스마다 같은 환경·세션·화면 크기의 직전 완료 결과와 비교</span>
           <ChangeSummary kinds={['new_failure', 'now_passing', 'still_failing']} changes={cases.map((c) => c.latest?.change?.kind)} />
         </section>
       )}
 
       {login && (
         <div className="card mb-3.5 flex items-center justify-between gap-3 border-info px-3.5 py-3 text-xs">
-          <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 암호화해 이 PC에 보관합니다.
+          <span><b>{login.envName} 환경의 '{login.profileName}' 세션 로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 암호화해 이 PC에 보관합니다.
             {login.replaces && (
               <span className="mt-1.5 block">
-                <b>⚠ {login.replaces === 'damaged' ? '손상된 기존 세션을 새 로그인으로 바꿉니다.' : '기존 세션을 읽지 못해 빈 창으로 열었습니다. 완료를 누르면 아직 정상일 수 있는 기존 세션을 새 로그인으로 바꿉니다.'}</b> 완료를 누르지 않고 창을 닫으면 저장하지 않으며 기존 세션 파일은 그대로 둡니다.
+                <b>⚠ {login.replaces === 'damaged' ? '손상된 기존 세션을 새 로그인으로 바꿉니다.' : login.replaces === 'expired' ? '보관 기한이 지난 기존 세션을 새 로그인으로 바꿉니다.' : '기존 세션을 읽지 못해 빈 창으로 열었습니다. 완료를 누르면 아직 정상일 수 있는 기존 세션을 새 로그인으로 바꿉니다.'}</b> 완료를 누르지 않고 창을 닫으면 저장하지 않으며 기존 세션 파일은 그대로 둡니다.
               </span>
             )}
           </span>
@@ -160,7 +198,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
                   <input type="checkbox" checked={c.enabled} onChange={(e) => void attempt(() => api.setCasesEnabled({ caseIds: [c.id], enabled: e.target.checked }))} />
                   <span className="shrink-0 font-mono text-[11px] text-dim">{c.code}</span><span>{c.title}</span>
                 </label>
-                <span className="flex shrink-0 items-center gap-1.5">
+                <span className="flex max-w-[62%] shrink-0 flex-wrap items-center justify-end gap-1.5">
+                  <CaseSessionTag session={c.session} />
                   <button className="px-1 text-[11px] text-dim hover:text-fg" aria-label={`${c.code} 편집`} onClick={() => setEditing(c)}>편집</button>
                   {c.rulesDamaged ? <RuleTag damaged title="다시 등록할 때까지 이 케이스는 실행하지 않습니다." aria-label={`${c.code} 예상 오류 손상`} onClick={() => setEditing(c)}>예상 오류 손상</RuleTag>
                     : c.expectedErrors.length > 0 && <RuleTag title={`예상 오류 규칙 ${c.expectedErrors.length}개 (필수 ${c.expectedErrors.filter((r) => r.required).length}개)`}>예상 오류 {c.expectedErrors.length}</RuleTag>}
@@ -168,14 +207,14 @@ export function Workspace({ site }: { site: SiteDetail }) {
                   <CacheTag item={c} viewports={viewports} open={openCache === c.id} onClick={() => setOpenCache(openCache === c.id ? null : c.id)} />
                   {c.latest?.change && (
                     <ChangeTag change={c.latest.change.kind} aria-label={`${c.code} ${CHANGE[c.latest.change.kind].label}`} onClick={() => void openResult(c.latest!.change!.resultId)}
-                      title={`${ENV_LABEL[c.latest.change.envKind]} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${formatDateTime(c.latest.change.baselineAt)} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`} />
+                      title={`${c.latest.change.envName} · ${c.latest.change.session.name ?? '세션 기록 없음'} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${formatDateTime(c.latest.change.baselineAt)} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`} />
                   )}
                   {c.latest
                     ? <ResultBadge status={c.latest.status} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</ResultBadge>
                     : <Pill tone="muted">미실행</Pill>}
                 </span>
               </div>
-              {openCache === c.id && env && <CachePanel item={c} viewports={viewports} onForce={() => void force(c)} />}
+              {openCache === c.id && env && <CachePanel item={c} viewports={viewports} roles={site.profiles.length > 0} onForce={() => void force(c)} />}
               </Fragment>
             ))}
           </section>
@@ -192,12 +231,12 @@ export function Workspace({ site }: { site: SiteDetail }) {
         <button className="btn btn-sm" disabled={!title.trim()}>+ 케이스 추가</button>
       </form>
       <div className="mt-3 flex items-center gap-2 text-[11px] text-dim">
-        <button className="btn btn-sm" onClick={() => void attempt(async () => { const r = await api.importSpec({ siteId: site.id }); if (r) notify('ok', `가져오기 완료: ${r.added}개 추가, ${r.updated}개 갱신`); })}>qa-spec.md 가져오기</button>
+        <button className="btn btn-sm" onClick={() => void attempt(async () => { const r = await api.importSpec({ siteId: site.id }); if (r) notify(r.missing.length ? 'err' : 'ok', `가져오기 완료: ${r.added}개 추가, ${r.updated}개 갱신${r.missing.length ? `\n파일에 적힌 세션을 찾지 못한 케이스는 세션을 다시 고를 때까지 실행하지 않습니다: ${r.missing.slice(0, 5).join(', ')}${r.missing.length > 5 ? ` 외 ${r.missing.length - 5}개` : ''}` : ''}`); })}>qa-spec.md 가져오기</button>
         <button className="btn btn-sm" disabled={!cases.length} onClick={() => void attempt(async () => { const f = await api.exportSpec({ siteId: site.id }); if (f) notify('ok', `저장했습니다: ${f}`); })}>내보내기</button>
         {site.scan && cases.length > 0 && <button className="btn btn-sm" disabled={!!busy} onClick={() => void draft()}>{busy === 'draft' ? '생성 중...' : '✨ AI 초안 더 추가 (LLM 1회)'}</button>}
       </div>
 
-      {editing && <CaseEditor item={editing} onClose={() => setEditing(null)} />}
+      {editing && <CaseEditor item={editing} site={site} onClose={() => setEditing(null)} />}
       {siteForm && <SiteForm site={site} onClose={() => setSiteForm(false)} />}
     </>
   );

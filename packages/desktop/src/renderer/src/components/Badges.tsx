@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
-import { ENV_LABEL, type EnvView, type ExecutionMode, type ResultStatus, type SessionStatus, type StatusChange } from '../../../shared/api';
+import { GUEST, type CaseSession, type ExecutionMode, type ResultStatus, type SessionStatus, type SessionTag, type SiteSummary, type StatusChange } from '../../../shared/api';
 
 /**
  * 배지는 세 계층이고 모양이 서로 다르다. 화면에서 클래스를 직접 조합하지 말고 여기 있는 것을 쓴다.
@@ -20,14 +20,44 @@ export const ResultBadge = ({ status, children = STATUS[status].label, ...p }: P
 /** 판정이 아닌 상태(세션, 환경 등). 판정과 헷갈리지 않도록 채우지 않는다. */
 export const InfoBadge = (p: Props) => <Pill tone="muted" {...p} />;
 
-/**
- * 로그인 세션의 상태. 환경이 여럿이면 가장 먼저 손봐야 할 것 하나를 보인다. 문제는 색 말고도 ⚠와 글자로 구분한다.
- * labels는 상태마다 보일 말이다. children에는 배지 안에 넣을 버튼을 준다.
- */
-export function SessionBadge({ envs, labels, children }: { envs: EnvView[]; labels: Record<SessionStatus, string>; children?: ReactNode }) {
-  const status = (['damaged', 'unavailable', 'ready'] as const).find((s) => envs.some((e) => e.sessionStatus === s)) ?? 'none';
-  const title = envs.filter((e) => e.sessionStatus !== 'none').map((e) => `${ENV_LABEL[e.kind]}: ${[e.sessionAt && new Date(e.sessionAt).toLocaleString('ko-KR'), e.sessionNote].filter(Boolean).join(' · ')}`).join('\n');
-  return <Pill tone={status === 'damaged' ? 'warn' : 'muted'} {...(title ? { title } : {})}>{labels[status]}{children}</Pill>;
+/** 로그인 세션의 상태. 문제는 색 말고도 기호와 글자로 구분한다. */
+export const SESSION_LABEL: Record<SessionStatus, string> = { none: '미로그인', ready: '🔐 저장됨', expired: '⌛ 만료', damaged: '⚠ 세션 손상', unavailable: '⚠ 확인 불가' };
+export const SessionBadge = ({ status, ...p }: Props & { status: SessionStatus }) => <Pill tone={status === 'ready' || status === 'none' ? 'muted' : 'warn'} {...p}>{SESSION_LABEL[status]}</Pill>;
+/** 사이트의 모든 환경과 프로필을 합친 세션 요약. 저장된 수와, 손봐야 하는 상태마다 그 수를 보인다. */
+export function SessionSummary({ site }: { site: Pick<SiteSummary, 'envs' | 'profiles'> }) {
+  const all = site.envs.flatMap((e) => e.sessions.map((s, i) => ({ status: s.status, name: `${e.name} · ${site.profiles[i]?.name ?? ''}` })));
+  const of = (status: SessionStatus) => all.filter((s) => s.status === status);
+  const names = (status: SessionStatus) => of(status).map((s) => s.name).join('\n');
+  const problems = (['damaged', 'expired', 'unavailable'] as const).filter((s) => of(s).length);
+  return (
+    <>
+      {of('ready').length ? <InfoBadge title={names('ready')}>🔐 저장됨 {of('ready').length}개</InfoBadge> : problems.length === 0 && <InfoBadge>저장된 세션 없음</InfoBadge>}
+      {problems.map((s) => <Pill key={s} tone="warn" title={names(s)}>{SESSION_LABEL[s]} {of(s).length}개</Pill>)}
+    </>
+  );
+}
+
+/** 길면 잘리고, 전체는 title로 보인다. relative가 없으면 sr-only 글자가 스크롤 영역 밖에 놓여 문서가 길어진다. */
+const CutTag = ({ what, text, warn }: { what: string; text: string; warn?: boolean }) => (
+  <span className={`tag relative min-w-0 max-w-full ${warn ? 't-warn' : ''}`} title={`${what}: ${text}`}><span className="sr-only">{what} </span><span className="truncate">{text}</span></span>
+);
+/** 어떤 환경에서 어떤 세션으로 실행하는지. [환경] [세션 이름] [메모] 순서이고 메모는 있을 때만 보인다. */
+export function ContextTags({ env, session, deleted }: { env?: string; session: SessionTag; deleted?: boolean }) {
+  return (
+    <span role="group" aria-label="환경과 세션" className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1">
+      {env !== undefined && <CutTag what="환경" text={env} />}
+      <CutTag what="세션" warn={!!deleted} text={session.name === null ? '세션 기록 없음' : `${deleted ? '⚠' : session.key === GUEST ? '🔓' : '🔐'} ${session.name}`} />
+      {session.memo && <CutTag what="메모" text={session.memo} />}
+    </span>
+  );
+}
+/** 케이스에 따로 지정한 세션. 실행할 때 고른 세션을 쓰는 케이스에는 보이지 않는다. */
+export function CaseSessionTag({ session: s }: { session: CaseSession }) {
+  if (s.kind === 'current') return null;
+  const [text, title] = s.kind === 'guest' ? ['🔓 비로그인', '항상 비로그인으로 실행합니다.']
+    : s.kind === 'profile' ? [`🔐 ${s.name}`, `항상 '${s.name}' 세션으로 실행합니다.${s.memo && ` (${s.memo})`}`]
+      : s.kind === 'deleted' ? ['⚠ 삭제된 세션', '세션을 다시 고를 때까지 실행하지 않습니다.'] : [`⚠ 세션 없음: ${s.name}`, `가져온 파일에 적힌 '${s.name}' 세션을 찾지 못했습니다. 다시 고를 때까지 실행하지 않습니다.`];
+  return <span className={`tag relative max-w-[150px] ${s.kind === 'deleted' || s.kind === 'missing' ? 't-warn' : ''}`} title={title}><span className="sr-only">지정한 세션 </span><span className="truncate">{text}</span></span>;
 }
 
 /** 실행 방식 표시. AI가 쓴 비용이 있었는지를 뜻한다. 캐시로 실행했어도 자가복구로 AI를 불렀으면 0토큰이 아니다. */
@@ -50,7 +80,7 @@ export const CHANGE: Record<StatusChange, { label: string; tone: DeltaTone; hint
   new_failure: { label: '신규 실패', tone: 'alert', hint: '비교 기준에서는 통과했지만 이번에는 통과하지 못했습니다.' },
   now_passing: { label: '통과 전환', tone: 'ok', hint: '비교 기준에서는 통과하지 못했지만 이번에는 통과했습니다.' },
   still_failing: { label: '지속 실패', tone: 'warn', hint: '비교 기준과 이번 모두 통과하지 못했습니다.' },
-  first: { label: '신규', tone: 'info', hint: '이 환경·화면 크기에서 처음 완료한 결과입니다.' },
+  first: { label: '신규', tone: 'info', hint: '이 환경·세션·화면 크기에서 처음 완료한 결과입니다.' },
   no_target: { label: '비교 대상 없음', tone: 'plain', hint: '비교 기준에서 이 케이스의 결과를 찾을 수 없습니다.' },
 };
 type DeltaTone = 'alert' | 'ok' | 'warn' | 'info' | 'plain';

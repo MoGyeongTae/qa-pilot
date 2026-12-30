@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, useStore } from '../store';
 import { Progress } from '../util';
+import { ContextTags } from '../components/Badges';
 import { SiteForm } from '../components/SiteForm';
 
 const STEPS = [
@@ -57,7 +58,7 @@ export function Zero() {
           <div className="flex justify-between text-xs font-semibold"><span>{scan?.message ?? '스캔 진행 중...'}</span><span className="font-mono">{scan?.percent ?? 0}%</span></div>
           <Progress label="스캔 진행률" percent={scan?.percent ?? 0} />
           <div className="flex items-center justify-between gap-3 text-[11px] text-dim">
-            <span className="truncate">{scan?.detail}</span>
+            <span className="min-w-0"><span className="block truncate">{scan?.detail}</span>{scan?.target && <span className="mt-1 flex items-center gap-1.5">스캔에 쓰는 세션 <ContextTags {...(scan.target.envName === null ? {} : { env: scan.target.envName })} session={scan.target.session} /></span>}</span>
             <button className="btn btn-sm" onClick={() => void api.cancelScan()}>취소</button>
           </div>
         </div>
