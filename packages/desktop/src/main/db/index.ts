@@ -1,14 +1,14 @@
-import type { CaseCache, CrawlResult, EnvKind, ExecutionMode, QaSpec, QaSuite, ViewportKind } from '@qa-pilot/core';
-import type { CachePreview, CaseInput, ComparisonView, DashboardView, PendingHealItem, ResultDetail, RunView, Settings, SiteDetail } from '../../shared/api';
+import type { CaseCache, CrawlResult, ExecutionMode, QaSpec, QaSuite, ViewportKind } from '@qa-pilot/core';
+import type { CachePreview, CaseInput, ComparisonView, DashboardView, EnvInput, PendingHealItem, ResultDetail, RunView, SessionTag, Settings, SiteDetail } from '../../shared/api';
 import type { ThemeId } from '../../shared/themes';
 import { CacheStore, type HealFilter } from './cache';
 import { closeOnError, DbClient } from './client';
 import { Dashboard, type SessionLookup } from './dashboard';
 import { RunStore, type RecordInput } from './runs';
-import { migrate, type EnvRow, type RunCaseRow } from './schema';
+import { migrate, type EnvRow, type Probe, type ProfileRow, type RunCaseRow } from './schema';
 import { SiteStore } from './sites';
 
-export type { EnvRow, RunCaseRow };
+export type { EnvRow, Probe, ProfileRow, RunCaseRow };
 
 /**
  * 저장소의 유일한 입구. 밖에서는 이 클래스만 쓴다.
@@ -21,10 +21,11 @@ export class Store {
   private sites: SiteStore;
   private runs: RunStore;
 
-  constructor(file: string, session: SessionLookup) {
+  /** probe는 이전 버전의 DB를 옮길 때만 쓴다. */
+  constructor(file: string, session: SessionLookup, probe?: Probe) {
     this.db = new DbClient(file);
     closeOnError(this.db, () => {
-      migrate(this.db);
+      migrate(this.db, probe);
       // 앱이 비정상 종료되며 남은 실행을 정리한다.
       this.db.raw.exec(`UPDATE run_results SET status = 'cancelled', summary = '앱이 종료되어 중단되었습니다.' WHERE status = 'running';
         UPDATE test_runs SET status = 'cancelled' WHERE status = 'running';`);
@@ -43,6 +44,8 @@ export class Store {
   saveSettings(s: Settings) { this.sites.saveSettings(s); }
   /** 고른 적이 없거나 알 수 없는 값이면 null */
   getTheme(): ThemeId | null { return this.sites.getTheme(); }
+  /** 세션 프로필이 생긴 구조로 옮긴 시각(ms). 그 전에 로그인한 세션의 보관 기한은 이때부터 센다. */
+  sessionsSince(): number { return this.sites.sessionsSince(); }
   saveTheme(id: ThemeId) { this.sites.saveTheme(id); }
 
   // ── 사이트 ──
@@ -56,14 +59,25 @@ export class Store {
   findEnvByHost(host: string): EnvRow | undefined { return this.sites.findEnvByHost(host); }
   defaultEnv(siteId: number): EnvRow | undefined { return this.sites.defaultEnv(siteId); }
   setLastEnv(siteId: number, envId: number) { this.sites.setLastEnv(siteId, envId); }
-  createSite(name: string, envs: { kind: EnvKind; url: string }[], favicon: string | null = null): number { return this.sites.createSite(name, envs, favicon); }
-  /** 바뀐(호스트가 달라졌거나 삭제된) 환경의 kind 목록을 돌려준다. 호출자가 그 세션 파일을 지운다. */
-  updateSite(siteId: number, name: string, envs: { kind: EnvKind; url: string }[], dropSession: (kind: EnvKind) => void) { this.sites.updateSite(siteId, name, envs, dropSession); }
-  /** 함께 지운 실행의 id를 돌려준다. 호출자가 그 산출물 폴더를 지운다. */
-  deleteSite(siteId: number): number[] { return this.sites.deleteSite(siteId); }
+  createSite(name: string, envs: EnvInput[], favicon: string | null = null): number { return this.sites.createSite(name, envs, favicon); }
+  /** envs로 바꾸면 로그인 세션을 더 쓸 수 없는 환경. 삭제됐거나 주소의 호스트, 포트, 스킴이 달라진 것이다. */
+  staleEnvs(siteId: number, envs: EnvInput[]): { env: EnvRow; reason: 'removed' | 'moved' }[] { return this.sites.staleEnvs(siteId, envs); }
+  /** 그런 환경마다 dropSession을 부른다. 던지면 아무것도 바꾸지 않는다. */
+  updateSite(siteId: number, name: string, envs: EnvInput[], dropSession: (envKey: string) => void) { this.sites.updateSite(siteId, name, envs, dropSession); }
+  /** 이 사이트의 실행 전부. 사이트를 지우기 전에 그 산출물 폴더를 지울 때 쓴다. */
+  runIds(siteId: number): number[] { return this.sites.runIds(siteId); }
+  deleteSite(siteId: number) { this.sites.deleteSite(siteId); }
+
+  // ── 세션 프로필 ──
+  profiles(siteId: number): ProfileRow[] { return this.sites.profiles(siteId); }
+  saveProfile(siteId: number, key: string | null, name: string, memo: string, useIn: number | null = null): string { return this.sites.saveProfile(siteId, key, name, memo, useIn); }
+  profileCases(siteId: number, key: string): number { return this.sites.profileCases(siteId, key); }
+  deleteProfile(siteId: number, key: string) { this.sites.deleteProfile(siteId, key); }
+  selectSession(envId: number, key: string) { this.sites.selectSession(envId, key); }
+
   getScanMap(siteId: number): CrawlResult['map'] | null { return this.sites.getScanMap(siteId); }
   /** 스캔 결과를 저장한다. 등록되지 않은 도메인이면 사이트를 새로 만든다. */
-  upsertScan(result: CrawlResult, baseUrl: string, kind: EnvKind): number { return this.sites.upsertScan(result, baseUrl, kind); }
+  upsertScan(result: CrawlResult, baseUrl: string, envId: number | null = null): number { return this.sites.upsertScan(result, baseUrl, envId); }
 
   // ── 체크리스트 ──
   nextNumber(siteId: number): number { return this.sites.nextNumber(siteId); }
@@ -76,7 +90,7 @@ export class Store {
   deleteCase(id: number) { this.sites.deleteCase(id); }
   exportSpec(siteId: number): QaSpec { return this.sites.exportSpec(siteId); }
   /** 같은 코드의 케이스는 내용을 갱신하고, 없는 코드는 추가한다. 파일에 없는 기존 케이스는 지우지 않는다. */
-  importSpec(siteId: number, spec: QaSpec): { added: number; updated: number } { return this.sites.importSpec(siteId, spec); }
+  importSpec(siteId: number, spec: QaSpec): { added: number; updated: number; missing: string[] } { return this.sites.importSpec(siteId, spec); }
 
   // ── 스텝 캐시와 복구 제안 ──
   /** 손상되었거나, 모르는 버전이거나, 케이스 내용이 달라졌으면 null. */
@@ -99,13 +113,13 @@ export class Store {
     return this.runs.createRun(env, headed, model);
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.runs.finishRun(runId, status); }
-  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode): number { return this.runs.startResult(runId, c, viewport, mode); }
+  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag): number { return this.runs.startResult(runId, c, viewport, mode, session); }
   /** 한 케이스의 결과와 거기서 나온 캐시·복구 제안·모델을 함께 저장한다. 도중에 실패하면 아무것도 남지 않는다. */
   recordResult(input: RecordInput): { proposed: boolean } { return this.runs.recordResult(input); }
   listRuns(limit?: number): RunView[] { return this.runs.listRuns(limit); }
   getRun(id: number): RunView { return this.runs.getRun(id); }
   getResult(id: number): ResultDetail { return this.runs.getResult(id); }
-  /** baselineRunId가 null이면 케이스·뷰포트별 직전 완료 결과, 아니면 그 실행의 결과와 비교한다. */
+  /** baselineRunId가 null이면 케이스·세션·뷰포트별 직전 완료 결과, 아니면 그 실행의 결과와 비교한다. */
   getComparison(resultId: number, baselineRunId: number | null): ComparisonView { return this.runs.getComparison(resultId, baselineRunId); }
   latestResultId(): number | null { return this.runs.latestResultId(); }
 }

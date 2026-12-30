@@ -52,6 +52,20 @@ export const browserPids = (ps, tmp) => ps.split('\n').flatMap((line) => {
   return pid && args.includes(`--user-data-dir=${tmp}/playwright_chromiumdev_profile-`) && !args.includes('--type=') ? [Number(pid)] : [];
 });
 
+/** 앱이 암호화한 세션 파일. B-7부터 사이트, 환경, 프로필마다 폴더가 따로 있다. */
+export const sessionFile = (dataDir, siteId, envKey, profileKey) => join(dataDir, 'sessions', String(siteId), envKey, profileKey, 'storageState.enc');
+
+/** 워크스페이스에서 세션 프로필을 새로 만들어 지금 환경에서 고른다. 세션 선택 창은 열려 있다. */
+export async function addProfile(page, name, memo = '') {
+  await page.getByRole('button', { name: /^세션 선택:/ }).click();
+  await page.getByRole('button', { name: '+ 새 세션 프로필' }).click();
+  const form = page.getByRole('dialog', { name: '새 세션 프로필' });
+  await form.getByLabel('세션 이름').fill(name);
+  await form.getByLabel('메모 (선택)').fill(memo);
+  await form.getByRole('button', { name: '저장' }).click();
+  await form.waitFor({ state: 'detached' });
+}
+
 /** fixtures에 있는 과거 버전의 표를 만든다. */
 export const loadSchema = (d, ...names) => { for (const n of names) d.exec(readFileSync(join(root, 'fixtures', `${n}-schema.sql`), 'utf8')); };
 

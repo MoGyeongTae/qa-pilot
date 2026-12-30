@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { startFixture } from '../fixtures/server.mjs';
-import { e2e, KEY } from './e2e-helpers.mjs';
+import { addProfile, e2e, KEY, sessionFile } from './e2e-helpers.mjs';
 
 await e2e({ name: 'main', done: 'E2E 통과' }, async (t) => {
   const { dataDir, ok, nav, shot } = t;
@@ -78,12 +78,15 @@ await e2e({ name: 'main', done: 'E2E 통과' }, async (t) => {
   ok('케이스 추가·편집, qa-spec.md 내보내기/가져오기');
 
   // 로그인 세션 (실제 브라우저 창이 잠깐 뜬다)
-  await page.getByRole('button', { name: '로그인 세션 저장' }).click();
+  await addProfile(page, '회원');
+  await page.getByRole('button', { name: '회원 로그인', exact: true }).click();
   await page.getByText('로그인 창이 열려 있습니다.').waitFor();
   await page.waitForTimeout(2500);
   await page.getByRole('button', { name: '로그인 완료 · 저장' }).click();
-  await page.getByText('🔐 로그인 세션 저장됨').waitFor();
-  await t.addCookie(join(dataDir, 'sessions/1/local/storageState.enc'), { name: 'auth', value: '1', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' });
+  await page.getByText('로그인 창이 열려 있습니다.').waitFor({ state: 'detached' });
+  await page.getByText('🔐 저장됨').waitFor();
+  const [env] = await page.evaluate(async () => (await window.qa.getState()).sites[0].envs);
+  await t.addCookie(sessionFile(dataDir, 1, env.key, env.sessionKey), { name: 'auth', value: '1', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' });
   ok('로그인 창 열기 → 세션 저장');
 
   // 3→4. 실행
@@ -126,7 +129,7 @@ await e2e({ name: 'main', done: 'E2E 통과' }, async (t) => {
   await nav(/새 URL 추가/);
   await page.getByRole('button', { name: '+ 사이트 직접 등록' }).click();
   await page.getByLabel('사이트 이름').fill('쇼핑몰');
-  await page.getByLabel('Local URL').fill(other.url);
+  await page.getByLabel('환경 1 URL').fill(other.url);
   await page.getByRole('button', { name: '등록', exact: true }).click();
   await page.getByRole('heading', { name: '쇼핑몰' }).waitFor();
   await page.getByLabel('새 QA 케이스').fill('상품 목록에서 상품 상세로 이동');

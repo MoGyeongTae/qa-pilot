@@ -60,20 +60,26 @@ const make = (value = SECRET): StorageState => ({
   origins: [{ origin: 'https://a.example', localStorage: [{ name: 'tok_fake', value: TOKEN }] }],
 });
 const EMPTY: StorageState = { cookies: [], origins: [] };
-const key: SessionKey = { siteId: 1, kind: 'local' };
+const key: SessionKey = { siteId: 1, envKey: 'local', profileKey: 'default' };
+const of = (siteId: number, envKey: string): SessionKey => ({ siteId, envKey, profileKey: 'default' });
 const OLD = new Date('2026-01-02T03:04:05.678Z');
 
 let dir: string;
 let sessions: SessionStore;
-const at = (name: string, k = key) => join(dir, 'sessions', String(k.siteId), k.kind, name);
+/** 환경마다 세션이 하나이던 B-6의 폴더에 파일을 만들지 */
+let b6 = false;
+const at = (name: string, k = key) => join(dir, 'sessions', String(k.siteId), k.envKey, k.profileKey, name);
+const oldAt = (name: string, k = key) => join(dir, 'sessions', String(k.siteId), k.envKey, name);
 const ENC = 'storageState.enc';
 const PLAIN = 'storageState.json';
 const put = (name: string, content: unknown, when = OLD, k = key) => {
-  mkdirSync(dirname(at(name, k)), { recursive: true });
-  writeFileSync(at(name, k), typeof content === 'string' ? content : JSON.stringify(content));
-  utimesSync(at(name, k), when, when);
+  const file = (b6 ? oldAt : at)(name, k);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  utimesSync(file, when, when);
 };
-const names = (k = key) => (existsSync(dirname(at('x', k))) ? readdirSync(dirname(at('x', k))).sort() : []);
+/** 이 세션의 파일. 어느 폴더에 있든 모은다. */
+const names = (k = key) => [oldAt('x', k), at('x', k)].flatMap((f) => (existsSync(dirname(f)) ? readdirSync(dirname(f)) : [])).filter((n) => n !== k.profileKey).sort();
 const reopen = () => { sessions.dispose(); sessions = new SessionStore(dir); return sessions; };
 const status = async (k = key) => { await sessions.check([k]); return sessions.view(k).status; };
 /** 어떤 표기로든 비밀 값이 들어 있는 파일 */
@@ -88,6 +94,7 @@ const platform = (value: string) => vi.spyOn(process, 'platform', 'get').mockRet
 beforeEach(() => {
   Object.assign(os, { available: true, tag: 'v10', key: Buffer.alloc(32, 1), locked: false, backend: 'gnome_libsecret', decrypts: 0 });
   disk.fail = null;
+  b6 = false;
   dir = mkdtempSync(join(tmpdir(), 'qa-pilot-sessions-'));
   writeFileSync(join(dir, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: 'x' } }));
   sessions = new SessionStore(dir);
@@ -148,10 +155,13 @@ describe('암호화 저장', () => {
     expect(await sessions.load(key)).toEqual(make());
   });
   it('세션 폴더 밖을 가리키는 이름은 거절한다', async () => {
-    for (const bad of [{ siteId: 0, kind: 'local' }, { siteId: 1.5, kind: 'local' }, { siteId: '../..', kind: 'local' }, { siteId: 1, kind: '..' }, { siteId: 1, kind: '../../x' }, { siteId: 1, kind: 'toString' }] as unknown as SessionKey[]) {
+    for (const bad of [
+      { siteId: 0 }, { siteId: 1.5 }, { siteId: '../..' }, { envKey: '..' }, { envKey: '../../x' }, { envKey: 'toString' }, { envKey: 'E12345678901a' }, { envKey: 'con' }, { envKey: '운영' },
+      { profileKey: '..' }, { profileKey: '../default' }, { profileKey: 'none' }, { profileKey: 'missing' }, { profileKey: 'nul' }, { profileKey: 'P12345678901a' }, { profileKey: '관리자' },
+    ].map((x) => ({ ...key, ...x })) as unknown as SessionKey[]) {
       await expect(async () => sessions.load(bad)).rejects.toThrow('잘못된 세션 이름');
       await expect(async () => sessions.save(bad, make())).rejects.toThrow('잘못된 세션 이름');
-      await expect(async () => sessions.change([key], (remove) => remove(bad))).rejects.toThrow('잘못된 세션 이름');
+      await expect(async () => sessions.change(1, (remove) => remove.profile(bad.envKey, bad.siteId === 1 ? bad.profileKey : '..'))).rejects.toThrow('잘못된 세션 이름');
     }
     expect(existsSync(join(dir, 'sessions'))).toBe(false);
   });
@@ -213,12 +223,13 @@ describe('손상과 잠시 쓸 수 없음', () => {
   });
 });
 
-describe('평문 세션 옮기기', () => {
+describe.each([['B-6의 폴더', true], ['새 폴더', false]])('평문 세션 옮기기: %s', (_layout, old) => {
+  beforeEach(() => { b6 = old; });
   it('암호화하고, 확인한 뒤 평문을 지우며, 로그인한 시각을 유지한다', async () => {
     put(PLAIN, make());
     disk.ops.length = 0;
     await sessions.migrateAll();
-    const steps = disk.ops.filter((o) => /^(open|rename) |^read storageState\.enc|^rm storageState\.json$/.test(o));
+    const steps = disk.ops.slice(old ? disk.ops.indexOf(`rename ${PLAIN}`) + 1 : 0).filter((o) => /^(open|rename) |^read storageState\.enc|^rm storageState\.json$/.test(o));
     expect(steps).toEqual([`read ${ENC}`, `open ${ENC}.tmp`, `read ${ENC}.tmp`, `rename ${ENC}`, `read ${ENC}`, `rm ${PLAIN}`]);
     expect(names()).toEqual([ENC]);
     expect(leaks(...VALUES)).toEqual([]);
@@ -228,8 +239,8 @@ describe('평문 세션 옮기기', () => {
   it('기동할 때 옮기지 못했어도 처음 읽거나 확인할 때 옮긴다', async () => {
     put(PLAIN, make());
     expect(await sessions.load(key)).toEqual(make());
-    put(PLAIN, make(), OLD, { siteId: 2, kind: 'prod' });
-    expect(await status({ siteId: 2, kind: 'prod' })).toBe('ready');
+    put(PLAIN, make(), OLD, of(2, 'prod'));
+    expect(await status(of(2, 'prod'))).toBe('ready');
     expect(leaks(...VALUES)).toEqual([]);
   });
   it.each<[string, (op: string, path: string) => boolean, string[]]>([
@@ -349,7 +360,7 @@ describe('평문 세션 옮기기', () => {
     expect(await status()).toBe('damaged');
     const e = await sessions.load(key).then(() => null, (x: Error) => x);
     expect(e!.message).toBe(SESSION_DAMAGED);
-    await sessions.change([key], (remove) => remove(key));
+    await sessions.change(1, (remove) => remove.profile('local', 'default'));
     expect(names()).toEqual([]);
     expect(await status()).toBe('none');
   });
@@ -369,7 +380,7 @@ describe('평문 세션 옮기기', () => {
     put(`${ENC}.tmp`, 'x');
     expect(await sessions.load(key)).toEqual(make('tmp'));
     expect(names()).toEqual([ENC]);
-    const other: SessionKey = { siteId: 1, kind: 'prod' };
+    const other: SessionKey = of(1, 'prod');
     put(`${PLAIN}.tmp`, '{"cook', OLD, other);
     expect(await status(other)).toBe('none');
     expect(names(other)).toEqual([]);
@@ -395,7 +406,7 @@ describe('평문 세션 옮기기', () => {
     expect(names()).toEqual([]);
   });
   it('하나가 실패해도 나머지 세션을 옮기고, 등록되지 않은 사이트의 것도 옮긴다', async () => {
-    const all = [key, { siteId: 2, kind: 'prod' }, { siteId: 77, kind: 'staging' }] as SessionKey[];
+    const all = [key, of(2, 'prod'), of(77, 'staging')];
     for (const k of all) put(PLAIN, make(), OLD, k);
     mkdirSync(join(dir, 'sessions', '남의 폴더', 'local'), { recursive: true });
     disk.fail = (o, p) => o === 'open' && p.includes(join('sessions', '1')) && 'ENOSPC';
@@ -407,23 +418,23 @@ describe('평문 세션 옮기기', () => {
 describe('삭제', () => {
   it('암호화 파일, 평문, 임시 파일을 모두 지운다', async () => {
     for (const n of [ENC, `${ENC}.tmp`, PLAIN, `${PLAIN}.tmp`]) put(n, 'x');
-    await sessions.change([key], (remove) => remove(key));
+    await sessions.change(1, (remove) => remove.profile('local', 'default'));
     expect(readdirSync(join(dir, 'sessions'))).toEqual([]);
-    await sessions.change([key], (remove) => remove(key));
+    await sessions.change(1, (remove) => remove.profile('local', 'default'));
   });
   it('평문을 지우지 못하면 알리고, 다시 삭제할 수 있다', async () => {
     await sessions.save(key, make());
     put(PLAIN, make());
     disk.fail = (o, p) => o === 'rm' && p.endsWith(PLAIN) && 'EBUSY';
-    await expect(sessions.change([key], (remove) => remove(key))).rejects.toThrow(/모두 지우지 못했습니다\(EBUSY\)/);
+    await expect(sessions.change(1, (remove) => remove.profile('local', 'default'))).rejects.toThrow(/모두 지우지 못했습니다\(EBUSY\)/);
     expect(names()).toContain(PLAIN);
     disk.fail = null;
-    await sessions.change([key], (remove) => remove(key));
+    await sessions.change(1, (remove) => remove.profile('local', 'default'));
     expect(names()).toEqual([]);
   });
   it('저장과 삭제를 동시에 불러도 차례로 한다', async () => {
     const saving = sessions.save(key, make());
-    const deleting = sessions.change([key], (remove) => remove(key));
+    const deleting = sessions.change(1, (remove) => remove.profile('local', 'default'));
     await Promise.all([saving, deleting]);
     expect(names()).toEqual([]);
     expect(await sessions.load(key)).toBeNull();
@@ -442,13 +453,22 @@ describe('Service', () => {
   });
   afterEach(() => service.dispose());
   /** 캐시가 있는 케이스 하나를 가진 사이트 */
-  const site = (name: string, kinds: SessionKey['kind'][] = ['local']) => {
-    const { siteId } = service.createSite(name, kinds.map((kind) => ({ kind, url: `http://${kind}.${name}.test/` })));
+  const envOf = (kind: string, name: string) => ({ name: kind, url: `http://${kind}.${name}.test/`, production: kind === 'prod' });
+  /** 모든 환경에서 '기본 세션'을 고른 사이트. guest에 적은 환경은 비로그인 그대로다. */
+  const site = (name: string, kinds = ['local'], guest: string[] = []) => {
+    const { siteId } = service.createSite(name, kinds.map((kind) => envOf(kind, name)));
+    const profileKey = service.saveProfile(siteId, null, '기본 세션', '', null).key;
+    for (const e of service.store.listEnvs(siteId)) if (!guest.includes(e.name)) service.selectSession(e.id, profileKey);
     service.store.addCase(siteId, null, '확인');
     const c = service.store.casesForRun(siteId, null)[0]!;
     service.store.saveCache(c.id, 'pc', { version: 1, specHash: specHash(c), steps: [{ action: 'goto', intent: '진입', relativePath: '/' }, { action: 'assert_text_visible', intent: '확인', value: 'x' }] as CachedStep[] });
     const envs = service.store.listEnvs(siteId);
-    return { siteId, envs, run: (kind: SessionKey['kind'] = 'local') => service.startRun(siteId, envs.find((e) => e.kind === kind)!.id, [c.id], ['pc'], false, false) };
+    const env = (kind: string) => envs.find((e) => e.name === kind)!;
+    return {
+      siteId, envs, profileKey, env, key: (kind = 'local'): SessionKey => ({ siteId, envKey: env(kind).env_key, profileKey }), guest: (kind = 'local') => service.selectSession(env(kind).id, 'none'),
+      login: (kind = 'local') => service.startLogin(env(kind).id, profileKey), clear: (kind = 'local') => service.clearSession(env(kind).id, profileKey),
+      run: (kind = 'local') => service.startRun(siteId, env(kind).id, [c.id], ['pc'], false, false),
+    };
   };
   const finished = (runId: number) => vi.waitFor(() => { expect(service.store.getRun(runId).status).toBe('done'); expect(service.getState().run).toBeNull(); });
   const used = () => vi.mocked(runCase).mock.calls.map(([o]) => o.storageState);
@@ -460,48 +480,51 @@ describe('Service', () => {
     return { storage: () => storage, close: (saved = true) => done({ saved }) };
   };
 
-  it('저장한 세션으로 실행하고, 세션이 없는 환경은 비로그인으로 실행한다', async () => {
-    const s = site('a', ['local', 'prod']);
-    await sessions.save({ siteId: s.siteId, kind: 'local' }, make());
+  it('저장한 세션으로 실행하고, 비로그인을 고른 환경은 비로그인으로 실행한다', async () => {
+    const s = site('a', ['local', 'prod'], ['prod']);
+    await sessions.save(s.key('local'), make());
     await finished((await s.run('local')).runId);
     await finished((await s.run('prod')).runId);
     expect(used()).toEqual([make(), undefined]);
     expect(vi.mocked(runCase).mock.calls.every(([o]) => o.storageStatePath === undefined)).toBe(true);
   });
-  it('손상된 세션으로는 실행도 스캔도 시작하지 않고, 기록도 만들지 않는다. 삭제하면 다시 된다', async () => {
+  it('손상된 세션으로는 실행도 스캔도 시작하지 않고, 기록도 만들지 않는다. 삭제하고 비로그인을 고르면 다시 된다', async () => {
     const s = site('a');
-    put(ENC, 'x', OLD, { siteId: s.siteId, kind: 'local' });
-    await expect(s.run()).rejects.toThrow(`a · Local: ${SESSION_DAMAGED}`);
+    put(ENC, 'x', OLD, s.key('local'));
+    await expect(s.run()).rejects.toThrow(`a: local 환경의 '기본 세션' 세션을 쓸 수 없습니다. ${SESSION_DAMAGED} (TC-01)`);
     await expect(service.scan('http://local.a.test/', [], [])).rejects.toThrow(SESSION_DAMAGED);
     expect([runCase, crawlSite].map((f) => vi.mocked(f as typeof runCase).mock.calls.length)).toEqual([0, 0]);
     expect(service.store.listRuns()).toEqual([]);
     await service.checkSessions();
-    expect(service.getState()).toMatchObject({ run: null, scanning: false, sites: [{ envs: [{ sessionStatus: 'damaged', sessionAt: null, sessionNote: SESSION_DAMAGED }] }] });
-    await service.clearSession(s.envs[0]!.id);
+    expect(service.getState()).toMatchObject({ run: null, scanning: false, sites: [{ envs: [{ sessions: [{ status: 'damaged', at: null, note: SESSION_DAMAGED }] }] }] });
+    await s.clear();
+    await expect(s.run()).rejects.toThrow("a: local 환경의 '기본 세션' 세션에 로그인이 필요합니다. 로그인하거나 다른 세션을 골라 주세요. (TC-01)");
+    s.guest();
     await finished((await s.run()).runId);
     expect(used()).toEqual([undefined]);
   });
   it('일괄 실행은 하나라도 막히면 어느 환경인지 모두 알리고 아무것도 시작하지 않는다', async () => {
     const [a, b, c] = [site('a'), site('b'), site('c')];
-    await sessions.save({ siteId: a.siteId, kind: 'local' }, make());
-    put(ENC, 'x', OLD, { siteId: b.siteId, kind: 'local' });
-    put(ENC, { version: 9 }, OLD, { siteId: c.siteId, kind: 'local' });
+    await sessions.save(a.key('local'), make());
+    put(ENC, 'x', OLD, b.key('local'));
+    put(ENC, { version: 9 }, OLD, c.key('local'));
     const e = await service.startBatch().then(() => null, (x: Error) => x);
-    expect(e!.message.split('\n')).toEqual([expect.stringMatching(/^b · Local: .*복호화할 수 없습니다/), expect.stringMatching(/^c · Local: .*업데이트/)]);
+    expect(e!.message.split('\n')).toEqual([expect.stringMatching(/^b: local .*복호화할 수 없습니다/), expect.stringMatching(/^c: local .*업데이트/)]);
     expect(service.store.listRuns()).toEqual([]);
     expect(runCase).not.toHaveBeenCalled();
     await service.deleteSite(b.siteId);
-    await service.clearSession(c.envs[0]!.id);
+    await c.clear();
+    c.guest();
     await finished((await service.startBatch()).runId);
     await vi.waitFor(() => expect(used()).toEqual([make(), undefined]));
   });
   it('실행하는 동안 파일이 바뀌거나 사라져도 시작할 때 읽은 세션을 끝까지 쓴다', async () => {
     const [a, b] = [site('a'), site('b')];
-    for (const s of [a, b]) await sessions.save({ siteId: s.siteId, kind: 'local' }, make(`site-${s.siteId}`));
+    for (const s of [a, b]) await sessions.save(s.key('local'), make(`site-${s.siteId}`));
     const rejected: string[] = [];
     vi.mocked(runCase).mockImplementationOnce(async () => {
-      for (const f of [() => service.clearSession(b.envs[0]!.id), () => service.startLogin(b.envs[0]!.id), () => service.deleteSite(b.siteId)]) await f().catch((e: Error) => rejected.push(e.message));
-      rmSync(at(ENC, { siteId: b.siteId, kind: 'local' }));
+      for (const f of [() => b.clear(), () => b.login(), () => service.deleteSite(b.siteId)]) await f().catch((e: Error) => rejected.push(e.message));
+      rmSync(at(ENC, b.key('local')));
       return result;
     });
     await service.startBatch();
@@ -511,7 +534,7 @@ describe('Service', () => {
   });
   it('스캔은 등록된 환경의 세션을 메모리로 넘긴다', async () => {
     const s = site('a');
-    await sessions.save({ siteId: s.siteId, kind: 'local' }, make());
+    await sessions.save(s.key('local'), make());
     vi.mocked(crawlSite).mockRejectedValue(new Error('여기까지'));
     await expect(service.scan('http://local.a.test/', [], [])).rejects.toThrow('여기까지');
     await expect(service.scan('http://new.test/', [], [])).rejects.toThrow('여기까지');
@@ -521,16 +544,16 @@ describe('Service', () => {
   it('암호화를 쓸 수 없으면 로그인 창을 열지 않는다', async () => {
     const s = site('a');
     os.available = false;
-    await expect(service.startLogin(s.envs[0]!.id)).rejects.toThrow(/암호화 저장을 사용할 수 없어/);
+    await expect(s.login()).rejects.toThrow(/암호화 저장을 사용할 수 없어/);
     expect(openLoginSession).not.toHaveBeenCalled();
     expect(service.getState().login).toBeNull();
   });
   it('로그인 창은 기존 세션으로 열고, 손상됐으면 빈 창으로 열어 새 세션으로 고친다', async () => {
     const s = site('a');
-    const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+    const k: SessionKey = s.key('local');
     await sessions.save(k, make('old'));
     const first = login();
-    await service.startLogin(s.envs[0]!.id);
+    await s.login();
     expect(first.storage().state).toEqual(make('old'));
     first.close(false);
     await vi.waitFor(() => expect(service.getState().login).toBeNull());
@@ -539,7 +562,7 @@ describe('Service', () => {
     put(ENC, 'x', OLD, k);
     put(PLAIN, '{', OLD, k);
     const second = login();
-    await service.startLogin(s.envs[0]!.id);
+    await s.login();
     expect(second.storage().state).toBeUndefined();
     await second.storage().save(make('new'));
     second.close();
@@ -575,25 +598,25 @@ describe('Service', () => {
 
     it.each(CASES)('%s: 파일과 차단이 그대로이고, 완료를 눌러야 바뀐다', async (_name, state, broken) => {
       const s = site('a');
-      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      const k: SessionKey = s.key('local');
       broken(k);
       const before = snapshot(k);
       for (const end of ['close', 'cancel'] as const) {
         const w = window();
-        await service.startLogin(s.envs[0]!.id);
-        expect(service.getState().login).toEqual({ envId: s.envs[0]!.id, replaces: state });
+        await s.login();
+        expect(service.getState().login).toEqual({ envId: s.envs[0]!.id, profileKey: s.profileKey, envName: 'local', profileName: '기본 세션', replaces: state });
         await (end === 'close' ? w.close() : service.finishLogin(false));
         await closed();
         expect(snapshot(k)).toEqual(before);
         expect(lastLogin()).toEqual({ login: { saved: false, ...(end === 'cancel' ? {} : { error: expect.stringMatching(/저장하지 않았습니다.*그대로.*완료/) }) } });
         await service.checkSessions();
-        expect(service.getState().sites[0]!.envs[0]!.sessionStatus).toBe(state);
-        await expect(s.run()).rejects.toThrow('a · Local');
+        expect(service.getState().sites[0]!.envs[0]!.sessions[0]!.status).toBe(state);
+        await expect(s.run()).rejects.toThrow('a: local');
       }
       expect(service.store.listRuns()).toEqual([]);
 
       window();
-      await service.startLogin(s.envs[0]!.id);
+      await s.login();
       await service.finishLogin(true);
       await closed();
       expect(names(k)).toEqual([ENC]);
@@ -604,11 +627,11 @@ describe('Service', () => {
     });
     it('잠시 읽지 못한 정상 세션은 창을 닫은 뒤 다시 읽힌다', async () => {
       const s = site('a');
-      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      const k: SessionKey = s.key('local');
       await sessions.save(k, make('good'));
       disk.fail = (o, p) => o === 'read' && p.endsWith(ENC) && 'EBUSY';
       const w = window();
-      await service.startLogin(s.envs[0]!.id);
+      await s.login();
       disk.fail = null;
       const before = snapshot(k);
       await w.close();
@@ -618,23 +641,23 @@ describe('Service', () => {
     });
     it('앱을 종료해도 저장하지 않는다', async () => {
       const s = site('a');
-      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      const k: SessionKey = s.key('local');
       put(ENC, NEWER, OLD, k);
       const before = snapshot(k);
       window();
-      await service.startLogin(s.envs[0]!.id);
+      await s.login();
       await service.dispose();
       expect(snapshot(k)).toEqual(before);
       service = new Service(dir, '0', () => {}, 'github-light');
     });
     it('정상 세션과 첫 로그인은 창을 닫아도 저장한다', async () => {
       const s = site('a');
-      const k: SessionKey = { siteId: s.siteId, kind: 'local' };
+      const k: SessionKey = s.key('local');
       for (const old of [null, make('old')]) {
         if (old) await sessions.save(k, old);
         const w = window();
-        await service.startLogin(s.envs[0]!.id);
-        expect(service.getState().login).toEqual({ envId: s.envs[0]!.id, replaces: null });
+        await s.login();
+        expect(service.getState().login).toMatchObject({ envId: s.envs[0]!.id, replaces: null });
         await w.close();
         await closed();
         expect(await sessions.load(k)).toEqual(EMPTY);
@@ -645,14 +668,15 @@ describe('Service', () => {
 
   it('환경이나 사이트를 지우면 그 세션을 모두 지우고, 남은 파일이 있으면 DB도 그대로 둔다', async () => {
     const s = site('a', ['local', 'staging', 'prod']);
-    const k = (kind: SessionKey['kind']): SessionKey => ({ siteId: s.siteId, kind });
+    const k = s.key;
     for (const kind of ['local', 'staging', 'prod'] as const) for (const n of [ENC, PLAIN, `${PLAIN}.tmp`]) put(n, n === ENC ? 'x' : make(), OLD, k(kind));
-    const keep = [{ kind: 'prod' as const, url: 'http://prod.a.test/' }, { kind: 'staging' as const, url: 'http://other.test/' }];
-    disk.fail = (o, p) => o === 'rm' && p.includes('staging') && p.endsWith(PLAIN) && 'EBUSY';
-    await expect(service.updateSite(s.siteId, '새 이름', keep)).rejects.toThrow(/모두 지우지 못했습니다/);
+    const keep = [{ ...envOf('prod', 'a'), key: s.env('prod').env_key }, { name: 'staging', url: 'http://other.test/', production: false, key: s.env('staging').env_key }];
+    const confirmed = [s.key('local'), s.key('staging')].map((x) => `${x.envKey}/${x.profileKey}`);
+    disk.fail = (o, p) => o === 'rm' && p.includes(s.key('staging').envKey) && p.endsWith(PLAIN) && 'EBUSY';
+    await expect(service.updateSite(s.siteId, '새 이름', keep, confirmed)).rejects.toThrow(/모두 지우지 못했습니다/);
     expect(service.store.getSite(s.siteId)).toMatchObject({ name: 'a', envs: [{}, {}, {}] });
     disk.fail = null;
-    await service.updateSite(s.siteId, '새 이름', keep);
+    await service.updateSite(s.siteId, '새 이름', keep, confirmed);
     expect([names(k('local')), names(k('staging')), names(k('prod')).length]).toEqual([[], [], 3]);
 
     disk.fail = (o, p) => o === 'rm' && p.endsWith(ENC) && 'EPERM';
@@ -665,7 +689,7 @@ describe('Service', () => {
   });
   it('사이트 폴더에 남은 것을 지우지 못하면 경로 없이 알리고, 사이트를 남겨 다시 삭제할 수 있다', async () => {
     const s = site('a');
-    await sessions.save({ siteId: s.siteId, kind: 'local' }, make());
+    await sessions.save(s.key('local'), make());
     const folder = join(dir, 'sessions', String(s.siteId));
     mkdirSync(join(folder, '모르는 폴더', '안쪽'), { recursive: true });
     writeFileSync(join(folder, '메모.txt'), 'x');
@@ -681,43 +705,43 @@ describe('Service', () => {
   });
   it('암호화를 쓸 수 없는 PC에서는 새로 로그인할 수 없지만, 환경이나 사이트를 지우면 세션도 지워진다', async () => {
     const s = site('a', ['local', 'prod']);
-    for (const kind of ['local', 'prod'] as const) await sessions.save({ siteId: s.siteId, kind }, make());
+    for (const kind of ['local', 'prod'] as const) await sessions.save(s.key(kind), make());
     os.available = false;
-    await expect(service.startLogin(s.envs[0]!.id)).rejects.toThrow(/암호화 저장을 사용할 수 없어/);
+    await expect(s.login()).rejects.toThrow(/암호화 저장을 사용할 수 없어/);
     await service.checkSessions();
-    expect(service.getState().sites[0]!.envs.map((e) => e.sessionStatus)).toEqual(['unavailable', 'unavailable']);
-    await service.updateSite(s.siteId, 'a', [{ kind: 'prod', url: 'http://prod.a.test/' }]);
-    expect([names({ siteId: s.siteId, kind: 'local' }), names({ siteId: s.siteId, kind: 'prod' })]).toEqual([[], [ENC]]);
+    expect(service.getState().sites[0]!.envs.map((e) => e.sessions[0]!.status)).toEqual(['unavailable', 'unavailable']);
+    await service.updateSite(s.siteId, 'a', [{ ...envOf('prod', 'a'), key: s.env('prod').env_key }], [`${s.key('local').envKey}/${s.profileKey}`]);
+    expect([names(s.key('local')), names(s.key('prod'))]).toEqual([[], [ENC]]);
     await service.deleteSite(s.siteId);
     expect(existsSync(join(dir, 'sessions', String(s.siteId)))).toBe(false);
   });
   it('환경을 바꾸지 못하면 세션도 지우지 않는다', async () => {
     const [a, b] = [site('a'), site('b')];
-    await sessions.save({ siteId: a.siteId, kind: 'local' }, make());
-    await expect(service.updateSite(a.siteId, 'a', [{ kind: 'local', url: b.envs[0]!.base_url }])).rejects.toThrow(/이미 다른 사이트/);
-    expect(await sessions.load({ siteId: a.siteId, kind: 'local' })).toEqual(make());
+    await sessions.save(a.key('local'), make());
+    await expect(service.updateSite(a.siteId, 'a', [{ key: a.envs[0]!.env_key, name: 'local', url: b.envs[0]!.base_url, production: false }], [`${a.key().envKey}/${a.profileKey}`])).rejects.toThrow(/이미 다른 사이트/);
+    expect(await sessions.load(a.key('local'))).toEqual(make());
   });
 
   it('화면으로 가는 값, 이벤트, 로그에 세션 내용이 없다', async () => {
     const logs = ['log', 'warn', 'error'].map((m) => vi.spyOn(console, m as 'log').mockImplementation(() => {}));
     const s = site('a', ['local', 'staging', 'prod']);
-    put(PLAIN, make(), OLD, { siteId: s.siteId, kind: 'local' });
-    put(PLAIN, `${JSON.stringify(make())}x`, OLD, { siteId: s.siteId, kind: 'staging' });
+    put(PLAIN, make(), OLD, s.key('local'));
+    put(PLAIN, `${JSON.stringify(make())}x`, OLD, s.key('staging'));
     await service.migrateSessions();
     await service.checkSessions(s.siteId);
     const errors = await s.run('staging').then(() => null, (e: Error) => [e.message, e.stack, String(e.cause)]);
     expect(errors).not.toBeNull();
     const views = service.store.getSite(s.siteId).envs;
-    expect(Object.fromEntries(views.map((e) => [e.kind, [e.sessionStatus, e.sessionAt]]))).toEqual({ local: ['ready', OLD.getTime()], staging: ['damaged', null], prod: ['none', null] });
+    expect(Object.fromEntries(views.map((e) => [e.name, [e.sessions[0]!.status, e.sessions[0]!.at]]))).toEqual({ local: ['ready', OLD.getTime()], staging: ['damaged', null], prod: ['none', null] });
     const out = JSON.stringify([service.getState(), views, events, errors, logs.map((l) => l.mock.calls)]);
     for (const v of [SECRET, 'token-88f1', 'sid_fake', 'tok_fake']) expect(out).not.toContain(v);
   });
   it('한 세션의 실패가 앱 기동과 다른 사이트의 화면을 막지 않는다', async () => {
     const [a, b] = [site('a'), site('b')];
-    for (const s of [a, b]) put(PLAIN, make(), OLD, { siteId: s.siteId, kind: 'local' });
+    for (const s of [a, b]) put(PLAIN, make(), OLD, s.key('local'));
     disk.fail = (o, p) => o !== 'rm' && p.includes(join('sessions', String(a.siteId))) && 'EIO';
     await service.migrateSessions();
     await service.checkSessions();
-    expect(service.getState().sites.map((s) => s.envs[0]!.sessionStatus)).toEqual(['unavailable', 'ready']);
+    expect(service.getState().sites.map((s) => s.envs[0]!.sessions[0]!.status)).toEqual(['unavailable', 'ready']);
   });
 });

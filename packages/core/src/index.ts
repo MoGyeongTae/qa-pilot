@@ -14,4 +14,4 @@ export { AbortedError, raceTimeout } from './abort.js';
 export { launchBrowser, openLoginSession, type LoginSession, type LoginStorage } from './browser.js';
 export { parseStorageState, type StorageState } from './storageState.js';
 export { QA_TOOLS } from './tools.js';
-export { redactBody, redactText, redactUrl } from './redact.js';
+export { hasSecretNote, redactBody, redactText, redactUrl } from './redact.js';

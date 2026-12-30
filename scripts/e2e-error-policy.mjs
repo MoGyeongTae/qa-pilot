@@ -37,7 +37,7 @@ await e2e({ name: 'error-policy', done: '오류 판정 E2E 통과' }, async (t) 
     const { settings } = await window.qa.getState();
     await window.qa.saveSettings({ ...settings, connection: 'api', provider: 'openai', openaiBaseUrl: api, headed: false, models: { ...settings.models, openai: { run: 'mock-model', draft: 'mock-draft' } } });
     await window.qa.setApiKey({ provider: 'openai', key });
-    await window.qa.createSite({ name: '쇼핑몰', envs: [{ kind: 'local', url: base }] });
+    await window.qa.createSite({ name: '쇼핑몰', envs: [{ name: 'Local', url: base, production: false }] });
     const [{ id }] = (await window.qa.getState()).sites;
     await window.qa.addCase({ siteId: id, suiteId: null, title: '상품 목록에서 상세로 이동' });
   }, [url, llm.url, KEY]);

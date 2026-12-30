@@ -13,10 +13,11 @@ vi.mock('electron', () => ({
 const updateCase = vi.fn();
 const addExpectedError = vi.fn(() => ({ code: 'TC-01', rule: 'x' }));
 const saveSettings = vi.fn();
+const sessions = Object.fromEntries(['createSite', 'updateSite', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'clearSession'].map((m) => [m, vi.fn()]));
 const mainFrame = { url: 'app://ok' };
 const call = (method: string, arg: unknown) => handlers.get(`qa:${method}`)!({ sender: { mainFrame }, senderFrame: mainFrame }, arg) as Promise<Envelope>;
 const input = { caseId: 1, title: '제목', steps: '', expected: '', path: '' };
-beforeEach(() => { vi.clearAllMocks(); registerIpc({ store: { updateCase }, addExpectedError, saveSettings } as unknown as Service, '', () => true); });
+beforeEach(() => { vi.clearAllMocks(); registerIpc({ store: { updateCase }, addExpectedError, saveSettings, ...sessions } as unknown as Service, '', () => true); });
 
 describe('renderer가 보낸 예상 오류', () => {
   it('맞는 규칙은 넘기고, 보내지 않았으면 기존 규칙을 건드리지 않는다', async () => {
@@ -37,5 +38,27 @@ describe('renderer가 보낸 예상 오류', () => {
     for (const arg of [{ resultId: 1, index: -1 }, { resultId: 1, index: 0.5 }, { resultId: 1 }, { resultId: 0, index: 0 }]) expect((await call('addExpectedError', arg)).ok).toBe(false);
     expect(addExpectedError).not.toHaveBeenCalled();
     expect(await call('addExpectedError', { resultId: 1, index: 0 })).toEqual({ ok: true, value: { code: 'TC-01', rule: 'x' } });
+  });
+});
+
+describe('renderer가 보낸 환경과 세션', () => {
+  const env = { name: 'QA', url: 'http://a/', production: false };
+  const profileKey = 'p0123456789ab';
+  it.each<[string, string, unknown]>([
+    ['운영 표시가 없음', 'createSite', { name: '', envs: [{ name: 'QA', url: 'http://a/' }] }], ['환경이 13개', 'createSite', { name: '', envs: Array(13).fill(env) }],
+    ['경로 같은 환경 키', 'updateSite', { siteId: 1, name: 'a', envs: [{ ...env, key: '../x' }], confirmed: [] }], ['확인 목록이 없음', 'updateSite', { siteId: 1, name: 'a', envs: [env] }],
+    ['경로 같은 프로필 키', 'startLogin', { envId: 1, profileKey: '../default' }], ['비로그인에 로그인', 'startLogin', { envId: 1, profileKey: 'none' }], ['프로필 키가 없음', 'clearSession', { envId: 1 }],
+    ['모르는 세션', 'selectSession', { envId: 1, key: 'missing' }], ['이름의 타입', 'saveProfile', { siteId: 1, name: 1, memo: '' }], ['케이스 수가 없음', 'deleteProfile', { siteId: 1, key: profileKey }],
+    ['케이스의 모르는 세션', 'updateCase', { ...input, sessionKey: 'missing' }],
+  ])('%s: 거절한다', async (_name, method, arg) => {
+    expect((await call(method, arg)).ok).toBe(false);
+    for (const f of [...Object.values(sessions), updateCase]) expect(f).not.toHaveBeenCalled();
+  });
+  it('맞는 값은 넘기고, 보내지 않은 케이스의 세션은 건드리지 않는다', async () => {
+    await call('updateSite', { siteId: 1, name: 'a', envs: [{ ...env, key: 'prod' }, env], confirmed: ['prod/default'] });
+    expect(sessions.updateSite).toHaveBeenCalledWith(1, 'a', [{ ...env, key: 'prod' }, env], ['prod/default']);
+    for (const sessionKey of [null, 'none', profileKey, 'default']) { await call('updateCase', { ...input, sessionKey }); expect(updateCase.mock.lastCall![1]).toMatchObject({ sessionKey }); }
+    await call('updateCase', input);
+    expect(updateCase.mock.lastCall![1]).not.toHaveProperty('sessionKey');
   });
 });

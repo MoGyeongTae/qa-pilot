@@ -1,10 +1,10 @@
-import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type EnvKind, type StepRecord, type ViewportKind } from '@qa-pilot/core';
+import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type StepRecord, type ViewportKind } from '@qa-pilot/core';
 import { VIEWPORT_KINDS, type CachePreview, type CacheView, type HealView, type PendingHealItem, type PendingHealView } from '../../shared/api';
 import { readHeals, readSteps, type DbClient } from './client';
 import type { CacheRow, HealRow, RunCaseRow } from './schema';
 
 /** 제안과 그것을 만든 실행 결과 */
-type ProposalRow = HealRow & { case_id: number; viewport: ViewportKind; run_id: number; env_kind: EnvKind; result_steps_json: string; heals_json: string | null };
+type ProposalRow = HealRow & { case_id: number; viewport: ViewportKind; run_id: number; env_name: string; result_steps_json: string; heals_json: string | null };
 /** 복구 제안 목록을 좁히는 조건. 비우면 모두다. */
 export interface HealFilter { siteId?: number; runId?: number }
 
@@ -94,15 +94,15 @@ export class CacheStore {
   }
   /** 지금 수락할 수 있고 바뀐 요소가 있는 제안만 보여 준다. */
   pendingHeals({ siteId, runId }: HealFilter = {}): PendingHealItem[] {
-    return this.db.all<RunCaseRow & HealRow & { viewport: ViewportKind; site_id: number; site_name: string; run_id: number; env_kind: EnvKind; heals_json: string | null; cache_version: number; cache_hash: string; cache_steps: string }>(`
-      SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, c.expected_errors_json, p.*, r.expected_errors_json run_rules, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_kind, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
+    return this.db.all<RunCaseRow & HealRow & { viewport: ViewportKind; site_id: number; site_name: string; run_id: number; env_name: string; heals_json: string | null; cache_version: number; cache_hash: string; cache_steps: string }>(`
+      SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, c.expected_errors_json, p.*, r.expected_errors_json run_rules, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_name, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
       FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id
         JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id JOIN cached_steps k ON k.case_id = p.case_id AND k.viewport = p.viewport
       WHERE (:siteId IS NULL OR t.site_id = :siteId) AND (:runId IS NULL OR r.run_id = :runId) ORDER BY p.created_at DESC, p.result_id DESC`, { siteId: siteId ?? null, runId: runId ?? null }).flatMap((h) => {
       const cache = usableCache(readCache({ format_version: h.cache_version, spec_hash: h.cache_hash, steps_json: h.cache_steps }), h);
       if ('problem' in this.checkHeal(h, h, cache)) return [];
       const changes = readHeals(h.heals_json).items.flatMap((x) => (x.afterText ? [{ before: x.beforeText, after: x.afterText }] : []));
-      return changes.length ? [{ resultId: h.result_id, runId: h.run_id, siteId: h.site_id, siteName: h.site_name, caseCode: h.code, caseTitle: h.title, viewport: h.viewport, envKind: h.env_kind, changes }] : [];
+      return changes.length ? [{ resultId: h.result_id, runId: h.run_id, siteId: h.site_id, siteName: h.site_name, caseCode: h.code, caseTitle: h.title, viewport: h.viewport, envName: h.env_name, changes }] : [];
     });
   }
   previewCache(caseId: number): CachePreview[] {
@@ -118,7 +118,7 @@ export class CacheStore {
     const index = <T extends { case_id: number; viewport: string }>(rows: T[]) => new Map(rows.map((r) => [key(r), r]));
     const caches = index(this.db.all<CacheRow>(`SELECT k.* FROM cached_steps k JOIN test_cases c ON c.id = k.case_id JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ?`, siteId));
     const heals = index(this.db.all<ProposalRow>(`
-      SELECT p.*, r.expected_errors_json run_rules, r.run_id, r.steps_json result_steps_json, r.heals_json, run.env_kind
+      SELECT p.*, r.expected_errors_json run_rules, r.run_id, r.steps_json result_steps_json, r.heals_json, run.env_name
       FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id WHERE t.site_id = ?`, siteId));
     // 지금 내용으로 통과한 최근 AI 실행이 캐시를 만들지 못했다면 그 이유를 보여 준다. 케이스 내용의 해시는 SQL로 구할 수 없어 목록으로 넘긴다.
     const wanted = cases.flatMap((c) => { const hash = specHash(c); return VIEWPORT_KINDS.map((v) => [c.id, v, hash]); });
@@ -144,7 +144,7 @@ export class CacheStore {
   private pendingView(row: ProposalRow, c: RunCaseRow, current: CaseCache): PendingHealView | null {
     if ('problem' in this.checkHeal(row, c, current)) return null;
     const items = healViews(row.heals_json, readSteps(row.result_steps_json).items).items.filter((h) => h.afterText);
-    return items.length ? { resultId: row.result_id, runId: row.run_id, envKind: row.env_kind, createdAt: row.created_at, items } : null;
+    return items.length ? { resultId: row.result_id, runId: row.run_id, envName: row.env_name, createdAt: row.created_at, items } : null;
   }
 }
 

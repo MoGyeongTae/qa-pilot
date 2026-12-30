@@ -1,36 +1,91 @@
-import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ErrorPolicy, ErrorVerdict, ExecutionMode, ExpectedErrorRule, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, ErrorPolicy, ErrorVerdict, ExecutionMode, ExpectedErrorRule, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
 import type { ThemeId } from './themes';
 
-export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ErrorVerdict, ExecutionMode, ExpectedErrorRule, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
+export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, ErrorVerdict, ExecutionMode, ExpectedErrorRule, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
 /** 가능한 값 전부. VIEWPORT_KINDS의 순서는 화면에 보이는 순서이기도 하다. */
 export const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
 export const VIEWPORT_KINDS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
-export const ENV_KINDS = ['local', 'staging', 'prod'] as const satisfies readonly EnvKind[];
 export const CONNECTIONS = ['api', 'cli'] as const satisfies readonly Settings['connection'][];
 export const DRAFT_MODES = ['auto', 'single'] as const satisfies readonly Settings['draftMode'][];
 export const OPENAI_APIS = ['auto', 'responses', 'chat'] as const satisfies readonly Settings['openaiApi'][];
+/** 로그인한 뒤 세션을 쓸 수 있는 기한(일). never는 기한이 없다. */
+export const SESSION_DAYS = ['1', '7', '30', 'never'] as const;
 export type ResultStatus = CaseStatus | 'running';
 
-export const ENV_LABEL: Record<EnvKind, string> = { local: 'Local', staging: 'Staging', prod: 'Prod' };
+export const MAX_ENVS = 12;
+export const MAX_PROFILES = 30;
+/** 환경과 세션의 이름, 세션 메모의 최대 글자 수 */
+export const NAME_MAX = 40;
+export const MEMO_MAX = 80;
+/** 로그인하지 않고 실행한다는 뜻의 세션 키와 이름. 프로필 키와 겹치지 않는다. */
+export const GUEST = 'none';
+export const GUEST_NAME = '비로그인';
 
-/** none: 저장한 적 없음. damaged: 파일은 있지만 되돌릴 수 없음. unavailable: 파일이나 OS의 암호화 저장소를 지금 쓸 수 없음(세션은 정상일 수 있음) */
-export type SessionStatus = 'none' | 'ready' | 'damaged' | 'unavailable';
-/** 쿠키, 토큰, localStorage의 값은 절대 넘기지 않고 상태만 알린다. */
+/** none: 저장한 적 없음. expired: 정상이지만 보관 기한이 지남. damaged: 파일은 있지만 되돌릴 수 없음. unavailable: 파일이나 OS의 암호화 저장소를 지금 쓸 수 없음(세션은 정상일 수 있음) */
+export type SessionStatus = 'none' | 'ready' | 'expired' | 'damaged' | 'unavailable';
+/** 사이트가 함께 쓰는 세션 프로필. 로그인 상태는 환경마다 따로다. */
+export interface ProfileView {
+  key: string;
+  name: string;
+  memo: string;
+  /** 이 세션으로 실행하도록 지정한 케이스 수 */
+  caseCount: number;
+}
+/** 한 환경에서 한 프로필의 로그인 상태. 쿠키, 토큰, localStorage의 값은 절대 넘기지 않는다. */
+export interface SessionState {
+  profileKey: string;
+  status: SessionStatus;
+  /** 로그인한 시각(ms). ready와 expired일 때만 값이 있다. */
+  at: number | null;
+  /** 보관 기한이 끝나는 시각. 기한이 없으면 null */
+  expiresAt: number | null;
+  /** 세션에 문제가 있거나 예전 평문 파일이 남아 있을 때의 안내 */
+  note: string | null;
+}
 export interface EnvView {
   id: number;
-  kind: EnvKind;
+  /** 이름을 바꿔도 그대로인 키 */
+  key: string;
+  name: string;
   url: string;
-  /** 로그인한 시각(ms). ready일 때만 값이 있다. */
-  sessionAt: number | null;
-  sessionStatus: SessionStatus;
-  /** 세션에 문제가 있거나 예전 평문 파일이 남아 있을 때의 안내 */
-  sessionNote: string | null;
+  /** 실제 서비스인지. 켜져 있으면 AI에게 기존 데이터를 수정하거나 삭제하지 말라고 지시한다. */
+  production: boolean;
+  /** 이 환경에서 고른 세션. GUEST이거나 프로필 키이며, 삭제된 프로필의 키일 수 있다. */
+  sessionKey: string;
+  /** 프로필마다 하나씩, SiteSummary.profiles와 같은 순서 */
+  sessions: SessionState[];
+}
+/** 실행할 때 쓴 세션의 기록. name이 null이면 세션을 기록하기 전의 결과다. */
+export interface SessionTag {
+  key: string;
+  name: string | null;
+  memo: string | null;
+}
+/** 케이스에 지정한 세션. deleted와 missing은 다시 고를 때까지 실행하지 않는다. missing의 name은 가져온 파일에 적혀 있던 이름이다. */
+export type CaseSession = { kind: 'current' } | { kind: 'guest' } | { kind: 'profile'; key: string; name: string; memo: string } | { kind: 'deleted' } | { kind: 'missing'; name: string };
+/** 저장할 환경. key가 없으면 새 환경이다. */
+export interface EnvInput {
+  key?: string;
+  name: string;
+  url: string;
+  production: boolean;
+}
+/** 환경을 바꾸면 지워지는 로그인 세션 */
+export interface SessionDrop {
+  envKey: string;
+  envName: string;
+  /** removed: 환경을 삭제함, moved: 주소의 호스트, 포트, 스킴이 바뀜 */
+  reason: 'removed' | 'moved';
+  sessions: { key: string; name: string }[];
 }
 export interface SiteSummary {
   id: number;
   name: string;
   favicon: string | null;
   envs: EnvView[];
+  profiles: ProfileView[];
+  /** 마지막으로 쓴 환경. 없으면 첫 환경. 일괄 실행이 이 환경에서 돈다. */
+  lastEnvId: number | null;
   caseCount: number;
   /** 케이스별 최근 결과 기준. executed는 완료한 결과가 있는 케이스 수이고 passed와 free의 분모다. */
   executed: number;
@@ -53,7 +108,7 @@ export interface RunPoint {
   runId: number;
   /** 이 실행을 열 때 보여 줄 결과. 통과하지 못한 것, 자가복구한 것, 첫 번째 순으로 고른다. */
   resultId: number;
-  envKind: EnvKind;
+  envName: string;
   startedAt: number;
   passed: number;
   total: number;
@@ -80,7 +135,7 @@ export interface LatestResult {
   status: ResultStatus;
   startedAt: number;
   /** 가장 최근 실행에서 직전 완료 결과와 달라진 것. 뷰포트가 여럿이면 가장 중요한 것 하나다. */
-  change: { kind: StatusChange; resultId: number; viewport: ViewportKind; envKind: EnvKind; baselineAt: number | null } | null;
+  change: { kind: StatusChange; resultId: number; viewport: ViewportKind; envName: string; session: SessionTag; baselineAt: number | null } | null;
 }
 /** 자가복구 기록. 로케이터는 사람이 읽는 문구로만 넘긴다. */
 export interface HealView extends Omit<HealRecord, 'beforeLocator' | 'afterLocator'> {
@@ -92,7 +147,7 @@ export interface PendingHealView {
   /** 이 제안을 만든 실행 결과 */
   resultId: number;
   runId: number;
-  envKind: EnvKind;
+  envName: string;
   createdAt: number;
   items: HealView[];
 }
@@ -104,7 +159,7 @@ export interface PendingHealItem {
   caseCode: string;
   caseTitle: string;
   viewport: ViewportKind;
-  envKind: EnvKind;
+  envName: string;
   changes: { before: string; after: string }[];
 }
 export interface CacheView {
@@ -135,6 +190,7 @@ export interface CaseView {
   expectedErrors: ExpectedErrorRule[];
   /** 저장된 규칙을 읽을 수 없는지. 다시 등록할 때까지 이 케이스는 실행하지 않는다. */
   rulesDamaged: boolean;
+  session: CaseSession;
   latest: LatestResult | null;
   caches: CacheView[];
 }
@@ -144,7 +200,6 @@ export interface SuiteView {
   cases: CaseView[];
 }
 export interface SiteDetail extends SiteSummary {
-  lastEnvId: number | null;
   scan: { at: number; pages: number; duplicatesSkipped: number; mapChars: number; failed: { path: string; reason: string }[] } | null;
   suites: SuiteView[];
 }
@@ -157,7 +212,8 @@ export interface FailureView {
   status: ResultStatus;
   summary: string;
   startedAt: number;
-  envKind: EnvKind;
+  envName: string;
+  session: SessionTag;
   /** 최근 실행에서 통과하지 못한 화면 크기. resultId는 그중 변화가 가장 중요한 것이다. */
   viewports: ViewportKind[];
   change: StatusChange | null;
@@ -168,7 +224,7 @@ export interface RunView {
   id: number;
   siteId: number;
   siteName: string;
-  envKind: EnvKind;
+  envName: string;
   baseUrl: string;
   headed: boolean;
   status: 'running' | 'done' | 'cancelled';
@@ -188,6 +244,7 @@ export interface ResultRow {
   llmCalls: number;
   /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
   healPending: boolean;
+  session: SessionTag;
 }
 export interface ResultDetail extends ResultRow {
   /** 처음 보여 줄 스텝의 배열 위치 */
@@ -220,7 +277,7 @@ export interface BaselineRun {
   startedAt: number;
   passed: number;
   total: number;
-  /** 보고 있는 케이스와 뷰포트의 완료 결과가 있는지 */
+  /** 보고 있는 케이스와 세션, 뷰포트의 완료 결과가 있는지 */
   hasCase: boolean;
 }
 export interface BaselineStep {
@@ -231,7 +288,7 @@ export interface BaselineStep {
   screenshot: string | null;
 }
 export interface ComparisonView {
-  /** 직접 고른 실행. null이면 케이스·뷰포트별 직전 완료 결과와 비교한다. */
+  /** 직접 고른 실행. null이면 케이스·세션·뷰포트별 직전 완료 결과와 비교한다. */
   selectedRunId: number | null;
   runs: BaselineRun[];
   /** 이 실행에 속한 결과들의 상태 변화. 표시할 것이 없는 결과는 빠진다. */
@@ -279,6 +336,8 @@ export interface Settings extends ErrorPolicy {
   headed: boolean;
   crawlDepth: number;
   crawlPages: number;
+  /** 로그인 세션의 보관 기한 */
+  sessionDays: (typeof SESSION_DAYS)[number];
 }
 /** 설정을 저장하면서 OpenAI 키를 지운 이유. host_changed: API 서버가 바뀜, damaged: 저장된 설정이 손상되었거나 주소를 읽을 수 없어 이전 서버를 모름 */
 export type KeyClearReason = 'host_changed' | 'damaged';
@@ -290,20 +349,24 @@ export interface AppState extends DashboardView {
   theme: ThemeId;
   /** 키 자체는 절대 넘기지 않고 등록 여부만 알린다. */
   hasKey: Record<ProviderKind, boolean>;
+  /** 저장돼 있지만 고정 키로 암호화되어 평문과 다름없는 API Key. 쓰지 않으며 다시 등록하거나 삭제해야 한다. */
+  weakKey: Record<ProviderKind, boolean>;
   /** 현재 연결 방식의 표시 이름과 준비 여부. problem은 준비되지 않은 이유. */
   llm: { label: string; problem: string | null };
   suggestions: Record<ProviderKind, string[]>;
   dataDir: string;
   scanning: boolean;
   run: RunProgress | null;
-  /** 열려 있는 로그인 창. replaces는 읽지 못해 빈 창으로 연 기존 세션의 상태이며, 이때는 완료를 눌러야만 저장해 기존 세션을 대신한다. */
-  login: { envId: number; replaces: 'damaged' | 'unavailable' | null } | null;
+  /** 열려 있는 로그인 창. replaces는 쓸 수 없어 빈 창으로 연 기존 세션의 상태이며, 이때는 완료를 눌러야만 저장해 기존 세션을 대신한다. */
+  login: { envId: number; profileKey: string; envName: string; profileName: string; replaces: 'damaged' | 'unavailable' | 'expired' | null } | null;
 }
 export interface ScanProgress {
   stage: 'crawl' | 'draft' | 'done';
   percent: number;
   message: string;
   detail: string;
+  /** 스캔에 쓰는 환경과 세션. 등록하지 않은 주소면 envName이 null이고 항상 비로그인이다. */
+  target: { envName: string | null; session: SessionTag };
 }
 export interface RunProgress {
   runId: number;
@@ -317,6 +380,8 @@ export interface RunProgress {
   stepTitle: string;
   headed: boolean;
   executionMode: ExecutionMode;
+  envName: string;
+  session: SessionTag;
   /** 이 케이스를 실행하다 자가복구로 AI를 불렀는지 */
   healing: boolean;
 }
@@ -327,16 +392,30 @@ export interface CaseInput {
   path: string;
   /** 없으면 저장된 규칙을 그대로 둔다. */
   expectedErrors?: ExpectedErrorRule[];
+  /** null이면 실행할 때 고른 세션, 아니면 GUEST나 프로필 키. 없으면 저장된 지정을 그대로 둔다. */
+  sessionKey?: string | null;
+}
+/** 일괄 실행이 실제로 실행할 것. 누르기 전에 보여 준다. */
+export interface BatchItem {
+  siteId: number;
+  siteName: string;
+  envName: string;
+  production: boolean;
+  caseCount: number;
+  /** 케이스마다 쓰는 세션을 겹치지 않게 모은 이름 */
+  sessions: string[];
 }
 
 /** 요청/응답 IPC. 채널 이름은 `qa:<키>`이고 인자는 객체 하나다. */
 export interface Api {
   getState(): Promise<AppState>;
   getSite(a: { siteId: number }): Promise<SiteDetail>;
-  scan(a: { url: string; include: string[]; exclude: string[] }): Promise<{ siteId: number; draftError: string | null }>;
+  /** envId를 주면 그 환경에서 고른 세션으로 스캔한다. 없으면 주소가 등록된 환경을 찾는다. */
+  scan(a: { url: string; include: string[]; exclude: string[]; envId?: number }): Promise<{ siteId: number; draftError: string | null }>;
   cancelScan(): Promise<void>;
-  createSite(a: { name: string; envs: { kind: EnvKind; url: string }[] }): Promise<{ siteId: number }>;
-  updateSite(a: { siteId: number; name: string; envs: { kind: EnvKind; url: string }[] }): Promise<void>;
+  createSite(a: { name: string; envs: EnvInput[] }): Promise<{ siteId: number }>;
+  /** confirmed에 없는 로그인 세션이 지워진다면 아무것도 바꾸지 않고 그 목록을 돌려준다. confirmed는 dropKeys(drops)다. */
+  updateSite(a: { siteId: number; name: string; envs: EnvInput[]; confirmed: string[] }): Promise<{ saved: true } | { saved: false; drops: SessionDrop[] }>;
   deleteSite(a: { siteId: number }): Promise<void>;
   generateDraft(a: { siteId: number }): Promise<{ added: number }>;
   addCase(a: { siteId: number; suiteId: number | null; title: string }): Promise<void>;
@@ -352,9 +431,11 @@ export interface Api {
   acceptHeal(a: { caseId: number; viewport: ViewportKind; resultId?: number }): Promise<void>;
   /** 복구 제안을 버린다. 확정 캐시는 그대로다. */
   rejectHeal(a: { caseId: number; viewport: ViewportKind; resultId?: number }): Promise<void>;
-  importSpec(a: { siteId: number }): Promise<{ added: number; updated: number } | null>;
+  /** missing은 파일에 적힌 세션을 찾지 못해 다시 고를 때까지 실행하지 않는 케이스다. */
+  importSpec(a: { siteId: number }): Promise<{ added: number; updated: number; missing: string[] } | null>;
   exportSpec(a: { siteId: number }): Promise<string | null>;
   startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean; /** 캐시가 있어도 AI로 실행한다 */ forceAi?: boolean }): Promise<{ runId: number }>;
+  getBatch(): Promise<BatchItem[]>;
   startBatch(): Promise<{ runId: number }>;
   cancelRun(): Promise<void>;
   listRuns(): Promise<RunView[]>;
@@ -362,9 +443,18 @@ export interface Api {
   getResult(a: { resultId: number }): Promise<ResultDetail>;
   /** baselineRunId가 null이면 자동 기준. 같은 사이트·환경의 과거 완료 실행이 아니면 거부한다. */
   getComparison(a: { resultId: number; baselineRunId: number | null }): Promise<ComparisonView>;
-  startLogin(a: { envId: number }): Promise<void>;
+  /** key가 없으면 새로 만든다. useIn은 저장하면서 이 세션을 고를 환경이다. */
+  saveProfile(a: { siteId: number; key?: string; name: string; memo: string; useIn?: number }): Promise<{ key: string }>;
+  /** 모든 환경의 로그인 상태도 지운다. caseCount는 화면에서 알린 케이스 수이고, 그사이 달라졌으면 거부한다. */
+  deleteProfile(a: { siteId: number; key: string; caseCount: number }): Promise<void>;
+  /** 이 환경에서 쓸 세션을 고른다. */
+  selectSession(a: { envId: number; key: string }): Promise<void>;
+  startLogin(a: { envId: number; profileKey: string }): Promise<void>;
   finishLogin(a: { save: boolean }): Promise<void>;
-  clearSession(a: { envId: number }): Promise<void>;
+  clearSession(a: { envId: number; profileKey: string }): Promise<void>;
+  /** 저장된 모든 세션의 수. unavailable은 지금 확인할 수 없어 정상일 수도 있는 것이다. */
+  countSessions(): Promise<{ total: number; unavailable: number }>;
+  clearAllSessions(): Promise<void>;
   /** keyClearReason은 저장되어 있던 OpenAI 키를 실제로 지웠을 때만 값이 있다. */
   saveSettings(a: Settings): Promise<{ keyClearReason: KeyClearReason | null }>;
   /** 다른 설정과 따로 바로 저장한다. */
@@ -378,8 +468,8 @@ export interface Api {
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'addExpectedError', 'setCasesEnabled',
-  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'startLogin', 'finishLogin',
-  'clearSession', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
+  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'getBatch', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'finishLogin',
+  'clearSession', 'countSessions', 'clearAllSessions', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
 export interface Events {
@@ -392,6 +482,14 @@ export const EVENT_NAMES = ['scan', 'run', 'changed'] as const satisfies readonl
 export type Bridge = Api & { on<K extends keyof Events>(name: K, cb: (payload: Events[K]) => void): () => void };
 /** 핸들러 오류를 "Error invoking remote method…" 접두어 없이 전달하기 위한 봉투. */
 export type Envelope = { ok: true; value: unknown } | { ok: false; error: string };
+
+export const dropKeys = (drops: SessionDrop[]): string[] => drops.flatMap((d) => d.sessions.map((s) => `${d.envKey}/${s.key}`));
+/** 이 환경에서 고른 세션. deleted면 다시 고를 때까지 실행하지 않는다. state는 비로그인이면 null이다. */
+export function currentSession(site: Pick<SiteSummary, 'profiles'>, env: EnvView): { name: string; memo: string; deleted: boolean; state: SessionState | null } {
+  if (env.sessionKey === GUEST) return { name: GUEST_NAME, memo: '', deleted: false, state: null };
+  const profile = site.profiles.find((p) => p.key === env.sessionKey);
+  return profile ? { name: profile.name, memo: profile.memo, deleted: false, state: env.sessions.find((s) => s.profileKey === profile.key) ?? null } : { name: '삭제된 세션', memo: '', deleted: true, state: null };
+}
 
 export const shotUrl = (runId: number, resultId: number, file: string) => `qa-shot://shot/${runId}/${resultId}/${file}`;
 

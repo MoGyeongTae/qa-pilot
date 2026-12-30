@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { shotUrl, type HealView, type PendingHealView, type ViewportKind } from '../../../shared/api';
 import { ReviewTag } from './Badges';
 import { api, useStore } from '../store';
-import { ENV_LABEL } from '../util';
 
 /** 조작하기 직전 화면에 AI가 고른 요소를 표시한다. 없으면 스텝이 끝난 뒤의 화면을 보여 준다. */
 function Shot({ heal, runId, resultId, mobile }: { heal: HealView; runId: number; resultId: number; mobile: boolean }) {
@@ -50,7 +49,7 @@ export function HealReview({ caseId, viewport, heal, pending = true, steps = [],
           </span>
         )}
       </div>
-      {pending && <p className="mt-1">{ENV_LABEL[heal.envKind]} 환경의 실행에서 나온 제안입니다. 수락하면 캐시를 함께 쓰는 다른 환경에도 적용됩니다.</p>}
+      {pending && <p className="mt-1">{heal.envName} 환경의 실행에서 나온 제안입니다. 수락하면 캐시를 함께 쓰는 다른 환경에도 적용됩니다.</p>}
       <ol>
         {heal.items.map((h) => (
           <li key={h.stepIndex} className="mt-2 border-t border-line pt-2 select-text">

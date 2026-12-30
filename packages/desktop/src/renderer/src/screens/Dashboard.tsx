@@ -1,8 +1,8 @@
 import { useState, type ReactNode, type SyntheticEvent } from 'react';
-import type { FailureView, Overview, PendingHealItem, RunPoint, SiteSummary } from '../../../shared/api';
-import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, SessionBadge } from '../components/Badges';
+import { currentSession, type BatchItem, type FailureView, type Overview, type PendingHealItem, type RunPoint, type SiteSummary } from '../../../shared/api';
+import { ChangeTag, ContextTags, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, SessionSummary } from '../components/Badges';
 import { api, useStore } from '../store';
-import { ago, ENV_LABEL, formatDateTime, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
+import { ago, formatDateTime, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
 
 const BASIS = '케이스마다 가장 최근에 완료한 결과를 센 값입니다. 화면 크기가 여럿이면 모두 만족해야 셉니다.';
 
@@ -46,7 +46,7 @@ function Trend({ site }: { site: SiteSummary }) {
       <ol aria-label={`${site.name} 최근 완료 실행 추이, 오래된 것부터`} className="flex" onMouseOver={place} onFocus={place}>
         {site.runs.map((r) => {
           const { text, cls, shape } = POINT[r.state];
-          const detail = `${formatDateTime(r.startedAt)} · ${ENV_LABEL[r.envKind]} · ${r.passed}/${r.total} 통과`;
+          const detail = `${formatDateTime(r.startedAt)} · ${r.envName} · ${r.passed}/${r.total} 통과`;
           return (
             <li key={r.runId}>
               <button data-state={r.state} aria-label={`${detail} · ${text}, 리포트 열기`} className={`peer block scroll-my-16 rounded-[3px] p-[3px] hover:inset-ring hover:inset-ring-current ${cls}`} onClick={() => void openResult(r.resultId)}><svg aria-hidden width="12" height="12" viewBox="0 0 12 12">{shape}</svg></button>
@@ -80,6 +80,8 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
   const running = useStore((s) => s.run !== null);
   const url = s.envs[0]?.url;
   const { reportId } = s;
+  const env = s.envs.find((e) => e.id === s.lastEnvId);
+  const current = env && currentSession(s, env);
   const { new_failure: fresh, still_failing: still, now_passing: passing, first } = s.changes;
   return (
     <article aria-label={s.name} className="flex flex-col justify-between gap-2.5 rounded-[9px] border border-line bg-surface p-3.5 text-[11px] transition hover:border-info">
@@ -96,8 +98,8 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
         {passing && <ChangeTag change="now_passing" count={passing} />}
         {s.reviews > 0 && (fresh || s.executed > s.passed) && <ReviewTag>복구 검토 {s.reviews}</ReviewTag>}
         {first && <ChangeTag change="first" count={first} />}
-        <InfoBadge>{s.envs.map((e) => ENV_LABEL[e.kind]).join(' · ')}</InfoBadge>
-        <SessionBadge envs={s.envs} labels={{ none: '비로그인', ready: '🔐 세션 저장됨', damaged: '⚠ 세션 손상', unavailable: '⚠ 세션 확인 불가' }} />
+        <InfoBadge title={s.envs.map((e) => e.name).join('\n')}><span className="max-w-[150px] truncate">{s.envs.map((e) => e.name).join(' · ')}</span>{s.envs.length > 1 && ` (${s.envs.length})`}</InfoBadge>
+        <SessionSummary site={s} />
       </div>
       {s.executed > 0 && (
         <div className="relative flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -105,6 +107,7 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
           {s.runs.length > 0 && <Trend site={s} />}
         </div>
       )}
+      {env && current && <div className="flex min-w-0 items-center gap-1.5"><span className="shrink-0">바로 실행</span><ContextTags env={env.name} session={{ key: env.sessionKey, name: current.name, memo: null }} deleted={current.deleted} /></div>}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-line pt-2">
         <span>{ago(s.lastRunAt)}</span>
         <span className="flex items-center gap-2.5">
@@ -140,7 +143,8 @@ function FailureItem({ item: f }: { item: FailureView }) {
     <PanelItem title={`${f.siteName} · ${f.caseCode} ${f.caseTitle}`} action="보기" name={`${f.siteName} ${f.caseCode} 리포트 보기`} onOpen={() => void openResult(f.resultId)}>
       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
         {f.change && <ChangeTag change={f.change} />}<ResultBadge status={f.status} /><ModeTag mode={f.executionMode} usedAi={f.llmCalls > 0} />
-        <span>{ENV_LABEL[f.envKind]} · {f.viewports.map((v) => VIEWPORT_SHORT[v]).join('·')} · {ago(f.startedAt)}</span>
+        <ContextTags env={f.envName} session={{ ...f.session, memo: null }} />
+        <span>{f.viewports.map((v) => VIEWPORT_SHORT[v]).join('·')} · {ago(f.startedAt)}</span>
       </div>
       <p className="mt-1 line-clamp-1 text-[11px] break-all" title={f.summary}>{f.summary}</p>
     </PanelItem>
@@ -151,7 +155,7 @@ function HealItem({ item: h }: { item: PendingHealItem }) {
   return (
     <PanelItem title={`${h.siteName} · ${h.caseCode} ${h.caseTitle}`} action="검토" name={`${h.caseCode} 복구 제안 검토`} onOpen={() => void openResult(h.resultId)}>
       {h.changes.map((c, i) => <div key={i} className="mt-1 font-mono text-[11px] break-words">{c.before} → {c.after}</div>)}
-      <div className="mt-1 text-[11px]">{ENV_LABEL[h.envKind]} · {VIEWPORT_SHORT[h.viewport]} · {h.changes.length}스텝 변경</div>
+      <div className="mt-1 text-[11px]">{h.envName} · {VIEWPORT_SHORT[h.viewport]} · {h.changes.length}스텝 변경</div>
     </PanelItem>
   );
 }
@@ -162,6 +166,8 @@ export function Dashboard() {
   const attempt = useStore((s) => s.attempt);
   const running = useStore((s) => s.run !== null);
   const [confirming, setConfirming] = useState(false);
+  /** 일괄 실행이 실제로 실행할 것. 아직 모르면 null이고, 그동안은 운영 환경이 있을 수 있다고 알린다. */
+  const [batch, setBatch] = useState<BatchItem[] | null>(null);
   if (!app) return null;
   const total = app.sites.reduce((n, s) => n + s.caseCount, 0);
   const { overview: o, failures, pendingHeals } = app;
@@ -169,6 +175,8 @@ export function Dashboard() {
   const rateTone = rate === 100 ? 'ok' : rate >= 80 ? 'warn' : 'err';
   const freeRate = percent(o.free, o.total);
   const fresh = failures.filter((f) => f.change === 'new_failure').length;
+
+  const production = (batch ?? []).filter((b) => b.production);
 
   const quickRun = (s: SiteSummary) => attempt(async () => {
     const site = await api.getSite({ siteId: s.id });
@@ -182,7 +190,7 @@ export function Dashboard() {
     <>
       <Header title="통합 QA 대시보드" sub={`등록된 ${app.sites.length}개 사이트의 최근 자동 검증 현황`}>
         <button className="btn btn-sm" onClick={() => go('zero')}>+ 새 사이트</button>
-        <button className="btn btn-primary btn-sm" disabled={running || total === 0} onClick={() => setConfirming(true)}>▶ 전체 사이트 일괄 QA</button>
+        <button className="btn btn-primary btn-sm" disabled={running || total === 0} onClick={() => { setBatch(null); setConfirming(true); void attempt(async () => setBatch(await api.getBatch())); }}>▶ 전체 사이트 일괄 QA</button>
       </Header>
 
       <div className="mb-4 grid grid-cols-2 gap-2.5 min-[1100px]:grid-cols-4">
@@ -220,10 +228,15 @@ export function Dashboard() {
       {confirming && (
         <Modal title="전체 사이트 일괄 QA" onClose={() => setConfirming(false)}>
           <p className="mb-2 text-xs text-dim">각 사이트의 마지막 사용 환경에서 체크된 케이스를 순서대로 Headless로 실행합니다.</p>
-          <ul className="card mb-3 p-3 text-xs">
-            {app.sites.filter((s) => s.caseCount > 0).map((s) => <li key={s.id} className="py-0.5">{s.name} <span className="text-dim">· 케이스 {s.caseCount}개 · {s.envs.map((e) => ENV_LABEL[e.kind]).join('/')}</span></li>)}
+          <ul aria-label="실행할 사이트" className="card mb-3 max-h-60 overflow-y-auto p-3 text-xs">
+            {!batch && <li className="text-dim">확인하는 중...</li>}
+            {batch?.length === 0 && <li>체크된 케이스가 없습니다.</li>}
+            {batch?.map((b) => <li key={b.siteId} className="py-0.5 break-words">{b.siteName} · 케이스 {b.caseCount}개 · {b.envName}{b.production && ' (운영 환경)'} · 세션 {b.sessions.join(', ')}</li>)}
           </ul>
-          <p className="mb-3 text-[11px] text-warn">운영(Prod) 환경에서는 실제 데이터가 바뀔 수 있고, 캐시가 없거나 자가복구를 하는 케이스마다 AI 사용료가 발생합니다.</p>
+          <p className="mb-3 text-[11px] break-words text-warn">
+            {!batch ? '운영 환경에서는 실제 데이터가 바뀔 수 있습니다. ' : production.length > 0 && `운영 환경이 포함되어 있어 실제 데이터가 바뀔 수 있습니다: ${production.map((b) => `${b.siteName} (${b.envName})`).join(', ')}. `}
+            캐시가 없거나 자가복구를 하는 케이스마다 AI 사용료가 발생합니다.
+          </p>
           <div className="flex justify-end gap-2">
             <button className="btn btn-sm" onClick={() => setConfirming(false)}>취소</button>
             <button className="btn btn-primary btn-sm" autoFocus onClick={() => { setConfirming(false); void attempt(() => api.startBatch()); }}>실행</button>

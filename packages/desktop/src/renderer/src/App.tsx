@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { ModeTag, Pill } from './components/Badges';
+import { ContextTags, ModeTag, Pill } from './components/Badges';
 import { Dashboard } from './screens/Dashboard';
 import { Report } from './screens/Report';
 import { SettingsScreen } from './screens/Settings';
 import { Workspace } from './screens/Workspace';
 import { Zero } from './screens/Zero';
 import { api, useStore } from './store';
-import { ENV_LABEL, hostOf, Progress, SiteIcon, VIEWPORT_SHORT } from './util';
+import { hostOf, Progress, SiteIcon, VIEWPORT_SHORT } from './util';
 
 /** 진행률은 스텝마다 바뀌므로 이 배너만 다시 그린다. */
 function RunBanner() {
@@ -24,7 +24,7 @@ function RunBanner() {
         </span>
       </div>
       <Progress label="실행 진행률" percent={Math.round(((run.index - 0.5) / run.total) * 100)} />
-      <div className="truncate text-[11px] text-dim">{VIEWPORT_SHORT[run.viewport]} · {run.stepTitle}</div>
+      <div className="flex min-w-0 items-center gap-2 text-[11px]"><span className="max-w-[60%] min-w-0 shrink-0"><ContextTags env={run.envName} session={run.session} /></span><span className="truncate text-dim">{VIEWPORT_SHORT[run.viewport]} · {run.stepTitle}</span></div>
     </div>
   );
 }
@@ -54,7 +54,7 @@ export function App() {
   const path = {
     zero: app.sites.length ? '새 URL 추가 — 스캔하면 사이트 카테고리로 자동 등록' : '시작하기 — 등록된 사이트 없음',
     dashboard: `통합 대시보드 — ${app.sites.length}개 사이트 관리 중`,
-    workspace: site ? `${site.name}${env ? ` — ${ENV_LABEL[env.kind]} (${hostOf(env.url)})` : ''}` : '',
+    workspace: site ? `${site.name}${env ? ` — ${env.name} (${hostOf(env.url)})` : ''}` : '',
     report: caseCode ? `실행 리포트 — ${reportSite} / ${caseCode}` : '실행 리포트',
     settings: '설정 — AI 연결 및 실행 안전장치',
   }[screen];
@@ -63,7 +63,7 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="drag flex h-10 shrink-0 items-center justify-between gap-3 border-b border-line bg-titlebar pl-4 pr-[150px]">
-        <div className="flex items-center gap-1.5 text-xs font-bold">QA Pilot <Pill tone="info"><span className="text-[10px]">v{app.version} MVP</span></Pill></div>
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-bold">QA Pilot <Pill tone="info"><span className="text-[10px]">v{app.version} MVP</span></Pill></div>
         <div className="truncate font-mono text-xs text-dim">{path}</div>
         <Pill tone={problem ? 'warn' : 'ok'}>
           <span className="size-1.5 rounded-full bg-current" /><span className="font-medium">{label}{problem && ` · ${problem}`}</span>

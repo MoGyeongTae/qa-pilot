@@ -415,3 +415,37 @@ describe('예상 오류로 추가', () => {
     expect(store().result!.id).toBe(8);
   });
 });
+
+describe('스캔 진행 상태', () => {
+  const input = { url: 'http://a.test/', include: [], exclude: [] };
+  it('요청하자마자 있고, 끝나거나 실패하면 지운다', async () => {
+    for (const end of [(c: Call) => c.resolve({ siteId: 1, draftError: null }), (c: Call) => c.reject('취소')]) {
+      const scan = mod.scanSite(input).catch(() => {});
+      expect(store().scan).toMatchObject({ stage: 'crawl', detail: input.url });
+      listeners.scan!({ stage: 'done', percent: 100, message: '', detail: '', target: { envName: null, session: { key: 'none', name: '비로그인', memo: '' } } });
+      await end(take('scan'));
+      await scan;
+      expect(store().scan).toBeNull();
+    }
+  });
+  it('응답보다 늦게 도착한 진행 이벤트가 끝난 스캔을 되살리지 않는다', async () => {
+    const target = { envName: null, session: { key: 'none' as const, name: '비로그인', memo: '' } };
+    const scan = mod.scanSite(input);
+    listeners.scan!({ stage: 'draft', percent: 68, message: '초안', detail: '', target });
+    expect(store().scan).toMatchObject({ stage: 'draft' });
+    await take('scan').resolve({ siteId: 1, draftError: null });
+    await scan;
+    listeners.scan!({ stage: 'done', percent: 100, message: '', detail: '', target });
+    expect(store().scan).toBeNull();
+  });
+  it('이미 스캔하는 중에 거부된 요청은 진행 중인 상태를 지우지 않는다', async () => {
+    const first = mod.scanSite(input);
+    const second = mod.scanSite({ ...input, url: 'http://b.test/' }).catch(() => {});
+    await take('scan', { url: 'http://b.test/' }).reject('이미 스캔이 진행 중입니다.');
+    await second;
+    expect(store().scan).toMatchObject({ detail: input.url });
+    await take('scan').resolve({ siteId: 1, draftError: null });
+    await first;
+    expect(store().scan).toBeNull();
+  });
+});

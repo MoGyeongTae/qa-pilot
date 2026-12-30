@@ -1,8 +1,8 @@
 import { compareResults, initialStep, matchesRule, matchStep, specHash, statusChange, type CaseCache, type CaseRunResult, type Comparable, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import type { BaselineRun, ComparisonView, ResultDetail, ResultRow, ResultStatus, RunView } from '../../shared/api';
+import type { BaselineRun, ComparisonView, ResultDetail, ResultRow, ResultStatus, RunView, SessionTag } from '../../shared/api';
 import { healViews, type CacheStore } from './cache';
 import { readDiagnostics, readRules, readSteps, readVerdict, type DbClient } from './client';
-import { AUTO_BASELINE, CHOSEN_BASELINE, COMPLETED, type CaseRow, type EnvRow, type ResultRecord, type RunCaseRow, type RunRow } from './schema';
+import { AUTO_BASELINE, CHOSEN_BASELINE, COMPLETED, type CaseRow, type EnvRow, type ResultRecord, tagOf, type RunCaseRow, type RunRow } from './schema';
 
 /** recordResult에 넘기는 값 */
 export interface RecordInput { runId: number; resultId: number; caseId: number; viewport: ViewportKind; base: CaseCache | null; model: string | null; result: CaseRunResult }
@@ -17,13 +17,13 @@ export class RunStore {
     return ids ? rows.filter((r) => ids.includes(r.id)) : rows.filter((r) => r.enabled);
   }
   createRun(env: EnvRow, headed: boolean, model: string): number {
-    return this.db.exec(`INSERT INTO test_runs (site_id, env_kind, base_url, headed, model, status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)`,
-      env.site_id, env.kind, env.base_url, headed ? 1 : 0, model, Date.now());
+    return this.db.exec(`INSERT INTO test_runs (id, site_id, env_key, env_name, base_url, headed, model, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+      this.db.newId('runs'), env.site_id, env.env_key, env.name, env.base_url, headed ? 1 : 0, model, Date.now());
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.db.exec('UPDATE test_runs SET status = ?, finished_at = ? WHERE id = ?', status, Date.now(), runId); }
-  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode): number {
-    return this.db.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, expected_errors_json, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
-      runId, c.id, c.code, c.title, viewport, mode, specHash(c), c.expected_errors_json, Date.now());
+  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag): number {
+    return this.db.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, expected_errors_json, session_key, session_name, session_memo, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+      runId, c.id, c.code, c.title, viewport, mode, specHash(c), c.expected_errors_json, session.key, session.name, session.memo, Date.now());
   }
   /**
    * 한 케이스의 결과와 거기서 나온 캐시·복구 제안·모델을 함께 저장한다. 도중에 실패하면 아무것도 남지 않는다.
@@ -76,16 +76,16 @@ export class RunStore {
   }
 
   // ── 회귀 비교 ──
-  /** 같은 사이트·환경에서 이 실행보다 먼저 끝까지 실행한 것. (사이트, 환경 종류)는 유일하므로 환경 id와 같은 뜻이고, 환경을 지워도 남는다. */
+  /** 같은 사이트·환경에서 이 실행보다 먼저 끝까지 실행한 것. 환경 키는 이름을 바꿔도 그대로이고 다시 쓰지 않으며, 환경을 지워도 남는다. */
   private baselineRuns(run: RunRow, r: ResultRecord): BaselineRun[] {
     return this.db.all<{ runId: number; startedAt: number; passed: number; total: number; hasCase: number }>(`
       SELECT t.id runId, t.started_at startedAt, SUM(b.status = 'passed') passed, COUNT(*) total,
-        MAX(b.case_id IS ? AND b.case_id IS NOT NULL AND b.viewport = ? AND ${COMPLETED}) hasCase
+        MAX(b.case_id IS ? AND b.case_id IS NOT NULL AND b.viewport = ? AND b.session_key = ? AND ${COMPLETED}) hasCase
       FROM test_runs t JOIN run_results b ON b.run_id = t.id
-      WHERE t.site_id = ? AND t.env_kind = ? AND t.id < ? AND t.status = 'done' GROUP BY t.id ORDER BY t.id DESC`, r.case_id, r.viewport, run.site_id, run.env_kind, run.id)
+      WHERE t.site_id = ? AND t.env_key = ? AND t.id < ? AND t.status = 'done' GROUP BY t.id ORDER BY t.id DESC`, r.case_id, r.viewport, r.session_key, run.site_id, run.env_key, run.id)
       .map((x) => ({ ...x, hasCase: !!x.hasCase }));
   }
-  /** baselineRunId가 null이면 케이스·뷰포트별 직전 완료 결과, 아니면 그 실행의 결과와 비교한다. */
+  /** baselineRunId가 null이면 케이스·세션·뷰포트별 직전 완료 결과, 아니면 그 실행의 결과와 비교한다. */
   getComparison(resultId: number, baselineRunId: number | null): ComparisonView {
     const current = this.db.one<ResultRecord>('SELECT * FROM run_results WHERE id = ?', resultId);
     if (!current) throw new Error('결과를 찾을 수 없습니다.');
@@ -126,16 +126,16 @@ export class RunStore {
 
 type NamedRun = RunRow & { site_name: string };
 /** 목록에 보이는 열. 스텝과 진단은 읽지 않는다. */
-const RESULT_COLUMNS = 'id, run_id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls';
-type ResultColumns = Pick<ResultRecord, 'id' | 'run_id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls'>;
+const RESULT_COLUMNS = 'id, run_id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls, session_key, session_name, session_memo';
+type ResultColumns = Pick<ResultRecord, 'id' | 'run_id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls' | 'session_key' | 'session_name' | 'session_memo'>;
 function toRun(r: NamedRun, results: ResultColumns[], reviewing: Set<number>): RunView {
   return {
-    id: r.id, siteId: r.site_id, siteName: r.site_name, envKind: r.env_kind, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
+    id: r.id, siteId: r.site_id, siteName: r.site_name, envName: r.env_name, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
     startedAt: r.started_at, finishedAt: r.finished_at, results: results.map((x) => toRow(x, reviewing.has(x.id))),
   };
 }
 function toRow(r: ResultColumns, healPending: boolean): ResultRow {
-  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending };
+  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending, session: tagOf(r) };
 }
 
 function toComparable(r: ResultRecord & { base_url: string }): Comparable {

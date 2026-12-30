@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { isFreeCacheResult, matchesFilter, type ComparisonView, type Diagnostic, type ErrorVerdict, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
-import { ChangeTag, Delta, ExpectedTag, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
+import { isFreeCacheResult, matchesFilter, type ComparisonView, type Diagnostic, type ErrorVerdict, type ResultDetail, type ResultFilter, type ResultRow, type RunView, type SessionTag } from '../../../shared/api';
+import { ChangeTag, ContextTags, Delta, ExpectedTag, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
 import { BaselinePicker, ResultLanes, StepShots } from '../components/Compare';
 import { HealReview } from '../components/HealReview';
 import { StepList } from '../components/StepList';
 import { api, runListKey, useStore } from '../store';
-import { ago, ENV_LABEL, formatDateTime, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } from '../util';
+import { ago, formatDateTime, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } from '../util';
 
 const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
 const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty || !!d.expected || !!d.exempt;
@@ -68,7 +68,7 @@ function VerdictNote({ verdict }: { verdict: ErrorVerdict }) {
 const FILTERS: [ResultFilter, string][] = [['all', '전체'], ['failed', '실패 · 신규 실패'], ['healed', '자가복구 · 검토'], ['now_passing', '통과 전환']];
 
 /** 이 실행의 결과(케이스 × 화면 크기) 목록 */
-function CaseList({ rows, currentId, mixed, comparison }: { rows: ResultRow[]; currentId: number; mixed: boolean; comparison: ComparisonView | null }) {
+function CaseList({ rows, currentId, mixed, roles, comparison }: { rows: ResultRow[]; currentId: number; mixed: boolean; /** 세션이 여럿인 실행인지 */ roles: boolean; comparison: ComparisonView | null }) {
   const openResult = useStore((s) => s.openResult);
   const list = useRef<HTMLUListElement>(null);
   // 케이스가 많아도 고른 케이스가 목록 안에서 보이게 한다. 화면 전체는 움직이지 않는다.
@@ -88,6 +88,7 @@ function CaseList({ rows, currentId, mixed, comparison }: { rows: ResultRow[]; c
             <button aria-current={on} title={r.caseTitle} className={`block w-full border-l-[3px] px-2.5 py-2 text-left text-xs -outline-offset-2 ${on ? 'border-l-info bg-canvas inset-ring inset-ring-info' : 'border-l-transparent hover:border-l-line'}`} onClick={() => void openResult(r.id, 'case')}>
               <span className="flex items-center justify-between gap-1.5"><strong className="font-mono">{r.caseCode}{mixed && ` ${VIEWPORT_SHORT[r.viewport]}`}</strong><ResultBadge status={r.status} /></span>
               <span className="mt-0.5 line-clamp-2 break-words">{r.caseTitle}</span>
+              {roles && <span className="mt-1 block"><ContextTags session={{ ...r.session, memo: null }} /></span>}
               <span className="mt-1 flex flex-wrap gap-1"><ModeTag mode={r.executionMode} usedAi={r.llmCalls > 0} />{change && <ChangeTag change={change} />}{r.healPending && <ReviewTag>검토 필요</ReviewTag>}</span>
             </button>
           </li>
@@ -116,13 +117,14 @@ function Detail({ result, run, comparison, wide }: { result: ResultDetail; run: 
   return (
     <>
       <h2 className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[13px] font-bold select-text"><span className="min-w-0 break-words">{result.caseCode} · {result.caseTitle}</span><span className="text-[11px] font-normal">{ago(result.startedAt)} 실행</span></h2>
+      <div className="mb-2"><ContextTags env={run.envName} session={result.session} /></div>
       <div className="mb-3"><ResultLanes result={result} run={run} comparison={comparison} /></div>
       {result.errorVerdict && <VerdictNote verdict={result.errorVerdict} />}
       {result.damaged && <p className="mb-3 text-xs">저장된 기록 일부를 읽을 수 없어 그 부분을 빼고 보여 줍니다.</p>}
 
       {result.heals.length > 0 && (
         <HealReview caseId={result.caseId} viewport={result.viewport} pending={result.healPending} steps={result.steps.map((s) => s.index)} onShow={(n) => setIndex(result.steps.findIndex((s) => s.index === n))}
-          heal={{ resultId: result.id, runId: result.runId, envKind: run.envKind, createdAt: result.startedAt, items: result.heals }} />
+          heal={{ resultId: result.id, runId: result.runId, envName: run.envName, createdAt: result.startedAt, items: result.heals }} />
       )}
       <div className={`mb-3 grid items-start gap-3 ${wide ? 'grid-cols-[230px_minmax(0,1fr)]' : 'min-[1180px]:grid-cols-[190px_minmax(0,1fr)]'}`}>
         <ol className={`rounded-lg border border-line ${wide ? 'overflow-hidden' : 'max-h-[176px] overflow-y-auto min-[1180px]:max-h-none min-[1180px]:overflow-hidden'}`} aria-label="스텝 타임라인">
@@ -184,12 +186,16 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
   const passed = run.results.filter((r) => r.status === 'passed').length;
   const free = run.results.filter((r) => isFreeCacheResult(r) && r.status !== 'running' && r.status !== 'cancelled').length;
   const single = run.results.length === 1;
+  const sessions = [...new Map(run.results.map((r): [string, SessionTag] => [JSON.stringify(r.session), r.session])).values()];
   return (
     <>
-      <Header title={`실행 리포트 · ${run.siteName} (${ENV_LABEL[run.envKind]})`}
+      <Header title={<span className="min-w-0 break-words">실행 리포트 · {run.siteName}</span>}
         sub={`${formatDateTime(run.startedAt)} · ${passed}/${run.results.length} 통과 · 캐시 0토큰 ${free}건${run.status === 'running' ? ' · 실행 중' : run.status === 'cancelled' ? ' · 중단됨' : ''}`}>
         <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
       </Header>
+      <div role="group" aria-label="이 실행의 환경과 세션" className="-mt-2 mb-3 flex flex-wrap items-center gap-1">
+        {sessions.map((s, i) => <ContextTags key={i} {...(i === 0 ? { env: run.envName } : {})} session={s} />)}
+      </div>
       <section aria-label="필터와 비교 기준" className="card mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 text-xs">
         <div role="group" aria-label="케이스 필터" className="flex flex-wrap gap-1.5">
           {FILTERS.map(([f, label]) => <button key={f} className="chip" aria-pressed={filter === f} onClick={() => useStore.setState({ filter: f })}>{label} ({matching(f).length})</button>)}
@@ -203,7 +209,7 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
         </div>
       ) : (
         <div className={single ? '' : 'grid grid-cols-[190px_minmax(0,1fr)] items-start gap-3 min-[1180px]:grid-cols-[230px_minmax(0,1fr)]'}>
-          {!single && <CaseList rows={rows} currentId={result.id} mixed={run.results.some((r) => r.viewport !== run.results[0]!.viewport)} comparison={comparison} />}
+          {!single && <CaseList rows={rows} currentId={result.id} mixed={run.results.some((r) => r.viewport !== run.results[0]!.viewport)} roles={sessions.length > 1} comparison={comparison} />}
           <div className="min-w-0">
             {next === undefined ? <Detail key={`${result.id}-${result.status === 'running'}`} result={result} run={run} comparison={comparison} wide={single} /> : <p className="p-8 text-center text-xs">불러오는 중...</p>}
           </div>
@@ -237,7 +243,7 @@ export function Report() {
           return (
             <li key={r.id}>
               <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-hover ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
-                <span>{r.siteName} <span className="text-dim">· {ENV_LABEL[r.envKind]} · {formatDateTime(r.startedAt)}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
+                <span className="min-w-0 break-words">{r.siteName} <span className="text-dim">· {r.envName} · {formatDateTime(r.startedAt)}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
                 <Pill tone={r.results.length && passed === r.results.length ? 'ok' : 'err'}>{passed}/{r.results.length} 통과</Pill>
               </button>
             </li>

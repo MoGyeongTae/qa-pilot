@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ProviderKind, Settings } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { Field, Header, keyClearNotice, keyToSave, VIEWPORT_LABEL } from '../util';
+import { Field, Header, keyClearNotice, keyToSave, Modal, VIEWPORT_LABEL } from '../util';
 import { CliFields } from '../components/CliFields';
 import { ThemePicker } from '../components/ThemePicker';
 
@@ -18,6 +18,10 @@ export function SettingsScreen() {
   const models = s.models[s.provider];
   const setModel = (p: Partial<typeof models>) => patch({ models: { ...s.models, [s.provider]: { ...models, ...p } } });
   const hasKey = app!.hasKey[s.provider];
+  const weakKey = app!.weakKey[s.provider];
+  const locked = useStore((x) => x.run !== null || !!x.app?.login || !!x.app?.scanning || x.scan !== null);
+  /** 모든 세션 삭제를 확인하는 동안 지워질 수 */
+  const [clearing, setClearing] = useState<{ total: number; unavailable: number } | null>(null);
   const num = (k: 'maxSteps' | 'timeoutSec' | 'slowApiMs' | 'crawlDepth' | 'crawlPages') => ({ type: 'number', className: 'input w-full', value: Number.isNaN(s[k]) ? '' : s[k], onChange: (e: React.ChangeEvent<HTMLInputElement>) => patch({ [k]: e.target.valueAsNumber }) });
 
   // API 주소가 바뀌면 이전 키가 지워지므로 설정을 먼저 저장한 뒤 새 키를 등록한다.
@@ -79,9 +83,10 @@ export function SettingsScreen() {
           <Field label="API Key (로컬 암호화 보관)">
             <span className="flex gap-2">
               <input className="input min-w-0 flex-1" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={hasKey ? '•••••••••••• 등록됨 (바꾸려면 새 키 입력)' : 'API Key 입력'} />
-              {hasKey && <button type="button" className="btn btn-sm btn-danger" onClick={() => void attempt(async () => { await api.setApiKey({ provider: s.provider, key: '' }); notify('ok', 'API Key를 삭제했습니다.'); })}>삭제</button>}
+              {(hasKey || weakKey) && <button type="button" className="btn btn-sm btn-danger" onClick={() => void attempt(async () => { await api.setApiKey({ provider: s.provider, key: '' }); notify('ok', 'API Key를 삭제했습니다.'); })}>삭제</button>}
             </span>
           </Field>
+          {weakKey && <p role="alert" className="mb-2.5 rounded-[7px] border border-warn p-2 text-[11px]"><b>저장된 키가 사실상 평문입니다.</b> 키링 없이 누구나 아는 고정 키로 저장된 것이라 쓰지 않습니다. 삭제하거나, 키링을 켜고 앱을 다시 시작한 뒤 새로 등록해 주세요.</p>}
           <Field label="기본 모델 (실행)"><input className="input w-full font-mono" list="model-list" value={models.run} onChange={(e) => setModel({ run: e.target.value })} /></Field>
           <Field label="초안 생성용 모델">
             <select className="input w-full" value={s.draftMode} onChange={(e) => patch({ draftMode: e.target.value as Settings['draftMode'] })}>
@@ -115,11 +120,27 @@ export function SettingsScreen() {
           </fieldset>
           <label className="mb-1 flex items-center gap-2 text-xs"><input type="checkbox" role="switch" aria-describedby="heal-help" checked={s.selfHealingEnabled} onChange={(e) => patch({ selfHealingEnabled: e.target.checked })} />자가복구 (Self-Healing)</label>
           <p id="heal-help" className="mb-3 pl-5 text-[11px]">캐시로 실행하다 요소를 못 찾으면 AI가 대신할 요소를 찾아 이어서 실행합니다(케이스당 최대 2스텝, AI 사용량 발생). 찾은 요소는 내가 수락한 뒤에만 캐시에 반영됩니다.</p>
+          <Field label="세션 자동 만료 기한" hint="로그인한 뒤 이 기간이 지난 세션으로는 실행하지 않습니다. 파일은 지우지 않으므로 기한을 늘리면 다시 쓸 수 있습니다.">
+            <select className="input w-full" value={s.sessionDays} onChange={(e) => patch({ sessionDays: e.target.value as Settings['sessionDays'] })}>
+              <option value="1">1일</option><option value="7">7일 (기본)</option><option value="30">30일</option><option value="never">만료 안 함</option>
+            </select>
+          </Field>
+          <button type="button" className="btn btn-sm btn-danger mb-3" disabled={locked} title={locked ? '실행, 스캔, 로그인이 끝난 뒤 지울 수 있습니다.' : undefined} onClick={() => void attempt(async () => setClearing(await api.countSessions()))}>저장된 모든 세션 삭제</button>
           <Field label="로컬 데이터 폴더 (SQLite · 스크린샷 · 세션)">
             <span className="flex gap-2"><input className="input min-w-0 flex-1 font-mono" readOnly value={app!.dataDir} /><button type="button" className="btn btn-sm" onClick={() => void attempt(() => api.openDataFolder())}>열기</button></span>
           </Field>
         </section>
       </form>
+      {clearing && (
+        <Modal title="저장된 모든 세션 삭제" onClose={() => setClearing(null)}>
+          <p className="mb-2 text-xs">모든 사이트의 로그인 세션 <b>{clearing.total}개</b>를 지웁니다. 세션의 이름과 메모, 케이스에 지정한 세션은 남고, 다시 로그인하면 쓸 수 있습니다.</p>
+          {clearing.unavailable > 0 && <p className="mb-2 text-xs text-warn">지금 확인할 수 없는 세션 {clearing.unavailable}개도 지웁니다. 잠금이 풀리면 다시 쓸 수 있는 정상 세션일 수 있습니다.</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn btn-sm" autoFocus onClick={() => setClearing(null)}>취소</button>
+            <button type="button" className="btn btn-sm btn-danger" onClick={() => { setClearing(null); void attempt(async () => { await api.clearAllSessions(); notify('ok', '저장된 모든 로그인 세션을 삭제했습니다.'); }); }}>모두 삭제</button>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }
