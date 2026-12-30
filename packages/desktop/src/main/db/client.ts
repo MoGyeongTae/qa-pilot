@@ -21,8 +21,18 @@ export class DbClient {
   transaction<T>(f: () => T): () => T { return this.raw.transaction(f); }
 }
 
-/** 읽기 전이라 어떤 값이 들어 있는지 모르는 객체 */
+/** 아직 확인하지 않아 어떤 값이 들어 있는지 모르는 객체 */
 type Loose = Record<string, unknown>;
+export const isRecord = (v: unknown): v is Loose => !!v && typeof v === 'object' && !Array.isArray(v);
+/** 저장된 JSON을 읽는다. 없거나 깨졌으면 fallback이다. 형식까지 맞는지는 호출자가 확인한다. */
+export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 /** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */
 function readList<T>(json: string, valid: (v: Loose) => boolean): { items: T[]; damaged: boolean } {
