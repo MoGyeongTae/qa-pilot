@@ -1,5 +1,5 @@
 // 스텝 캐시를 실제 Electron 앱으로 확인한다: v0.1 DB 이전 → 캐시 생성 → 0토큰 재실행 → 강제 AI → 문구 수정 무효화 → 요소 변경 실패 → PC·모바일 분리 → 잔존 데이터 검증 불가 → 첫 화면만 보는 케이스.
-// 모의 LLM과 이 파일의 작은 사이트만 쓰고, 임시 데이터 폴더를 지우고 끝난다.
+// 자가복구는 끄고 확인한다(켠 상태는 e2e-heal.mjs). 모의 LLM과 이 파일의 작은 사이트만 쓰고, 임시 데이터 폴더를 지우고 끝난다.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -97,7 +97,7 @@ try {
   await page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor();
   const old = await qa(() => window.qa.getResult({ resultId: 1 }));
   assert.deepEqual([old.summary, old.executionMode, old.status], ['예전 요약', 'ai', 'passed']);
-  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 2);
+  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 3);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
   await nav(/최근 실행 리포트/).click();
   await page.getByText(/^AI 실행 \(0스텝/).waitFor();
@@ -108,7 +108,7 @@ try {
   // 2. 캐시 생성
   await qa(async ([url, key]) => {
     const { settings } = await window.qa.getState();
-    await window.qa.saveSettings({ ...settings, provider: 'openai', openaiBaseUrl: url, headed: false, models: { ...settings.models, openai: { run: 'mock-model', draft: 'mock-draft' } } });
+    await window.qa.saveSettings({ ...settings, provider: 'openai', openaiBaseUrl: url, headed: false, selfHealingEnabled: false, models: { ...settings.models, openai: { run: 'mock-model', draft: 'mock-draft' } } });
     await window.qa.setApiKey({ provider: 'openai', key });
   }, [llm.url, KEY]);
   await page.getByLabel(/Headed/).uncheck();
