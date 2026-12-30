@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { shotUrl, type HealView, type PendingHealView, type ViewportKind } from '../../shared/api';
+import { ReviewTag } from './Badges';
 import { api, useStore } from './store';
 import { ENV_LABEL } from './util';
 
@@ -34,11 +35,11 @@ export function HealReview({ caseId, viewport, heal, pending = true, steps = [],
     setBusy(false);
   };
   return (
-    <section aria-label={tried ?? '복구 제안'} className={`card my-2 border-l-[3px] p-3 text-xs ${pending ? 'border-l-warn' : ''}`}>
+    <section aria-label={tried ?? '복구 제안'} className={`card my-2 border-l-[3px] p-3 text-xs ${pending ? 'border-l-heal' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-2">
           <strong>{tried ?? `자가복구 ${heal.items.length}스텝`}</strong>
-          {pending && <span className="badge b-warn">복구 검토 필요</span>}
+          {pending && <ReviewTag />}
         </span>
         {pending && (
           <span className="flex gap-1.5">

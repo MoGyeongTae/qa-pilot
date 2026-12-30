@@ -69,6 +69,8 @@ async function scenario(label, body) {
   };
   x.qa = (f, arg) => x.page.evaluate(f, arg);
   x.nav = (name) => x.page.getByRole('navigation').getByRole('button', { name }).click();
+  /** 리포트의 실행 방식 태그와 스텝·호출 수 */
+  x.mode = async (tag, steps) => { const lane = x.page.getByRole('group', { name: '실행 정보' }); await lane.getByText(tag, { exact: true }).waitFor(); await lane.getByText(`${steps}스텝 · LLM 1회`).waitFor(); };
   x.shot = async (name) => {
     await x.page.getByRole('alert').waitFor({ state: 'detached' });
     await x.page.mouse.move(640, 5);
@@ -148,10 +150,10 @@ const review = scenario('검토', async (x) => {
   assert.ok(first.inputTokens > 0);
   await x.page.getByText('검토할 복구 제안이 1건 있습니다.').waitFor();
   await x.nav(/통합 대시보드/);
-  await x.page.getByRole('region', { name: '복구 검토 필요' }).getByText(/TC-01/).waitFor();
+  await x.page.getByRole('region', { name: '자가복구 검토 대기' }).getByText('link "상품 1" → link "머그컵"').waitFor();
   await x.shot('7-heal-dashboard');
   await x.page.getByRole('button', { name: 'TC-01 복구 제안 검토' }).click();
-  await x.page.getByText('Self-Healed (3스텝 · LLM 1회)').waitFor();
+  await x.mode('자가복구', 3);
   const box = x.page.getByRole('region', { name: '복구 제안' });
   for (const t of ['link "상품 1"', 'link "머그컵"', '이름만 바뀐 같은 link입니다.', /Staging 환경의 실행에서 나온 제안.*다른 환경에도 적용/]) await box.getByText(t).waitFor();
   await box.locator('img').evaluate((i) => i.decode());
@@ -271,8 +273,8 @@ const guard = scenario('보호', async (x) => {
   look.heading = '상품 상세';
   assert.deepEqual([failed.status, failed.executionMode, failed.llmCalls, failed.heals.length, failed.healPending], ['failed', 'cached', 1, 1, false]);
   assert.deepEqual([pending(), cached()], [kept, original]);
-  await x.page.getByText('캐시 + AI 복구 시도 (3스텝 · LLM 1회)').waitFor();
-  assert.equal(await x.page.getByText(/캐시 0토큰/).count(), 0);
+  await x.mode('캐시 + AI 복구 시도', 3);
+  assert.equal(await x.page.getByRole('group', { name: '실행 정보' }).getByText(/캐시 0토큰/).count(), 0);
   assert.equal(await x.page.getByRole('button', { name: '변경 수락' }).count(), 0);
   await x.shot('7e-heal-failed');
   ok('복구 뒤 검증 실패: 이력만 남기고 기존 제안과 캐시 유지, 0토큰으로 표시하지 않음');
@@ -370,7 +372,7 @@ const records = scenario('기록', async (x) => {
   const missed = await run();
   look.button = false;
   assert.deepEqual([missed.status, missed.llmCalls, missed.heals.map((h) => [h.stepIndex, h.afterText])], ['failed', 1, [[2, undefined]]]);
-  await x.page.getByText('캐시 + AI 복구 시도 (2스텝 · LLM 1회)').waitFor();
+  await x.mode('캐시 + AI 복구 시도', 2);
   await region('자가복구 시도 1스텝').waitFor();
   assert.equal(await region('복구 제안').count(), 0);
   await x.page.getByText('Step 2 스크린샷').waitFor();

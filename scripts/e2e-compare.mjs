@@ -88,13 +88,17 @@ const run = async (caseIds = [1], viewports = ['pc'], during) => {
   for (const r of results) assert.deepEqual([r.llmCalls, r.executionMode], [0, 'cached'], '비교는 AI를 부르지 않아야 한다');
   return { runId, results, ids: results.map((r) => r.id) };
 };
-const bar = () => page.getByRole('region', { name: '회귀 비교' });
-const summary = async (scope = bar()) => (await scope.getByRole('group', { name: '상태 변화 요약' }).innerText()).replace(/\s+/g, ' ');
+/** 케이스 상세의 '직전 비교' 줄 */
+const bar = () => page.getByRole('group', { name: '직전 비교' });
+/** 실행 전체의 비교 기준과 건수 */
+const tools = () => page.getByRole('region', { name: '필터와 비교 기준' });
+const summary = async (scope = tools()) => (await scope.getByRole('group', { name: '상태 변화 요약' }).innerText()).replace(/\s+/g, ' ');
 /** 워크스페이스의 케이스 행에서 최근 결과를 연다. */
 const openLatest = async (code, label) => {
   await nav(/쇼핑몰/);
   await page.locator('div', { has: page.getByRole('button', { name: `${code} 편집` }) }).last().getByRole('button', { name: `${label} · 보기` }).click();
-  await page.getByRole('heading', { name: `실행 리포트 · ${code} ${label}` }).waitFor();
+  await page.getByRole('heading', { name: new RegExp(`^${code} ·`) }).waitFor();
+  await verdict(label).waitFor();
 };
 /** 이미지가 실제로 디코딩되어 화면에 보이고, 기대한 실행의 파일인지 확인한다. */
 const shown = async (alt, runId, width = 1440) => {
@@ -104,16 +108,18 @@ const shown = async (alt, runId, width = 1440) => {
   assert.deepEqual([got.natural, got.visible, got.src.startsWith(`qa-shot://shot/${runId}/`)], [width, true, true], `${alt}: ${JSON.stringify(got)}`);
 };
 const pressed = (name) => page.getByRole('button', { name, exact: true });
-const pick = (value) => bar().getByLabel('비교 기준').selectOption(String(value));
-const heading = () => page.locator('main h1').locator('xpath=../..');
-const badge = (text) => heading().getByText(text, { exact: true });
+const pick = (value) => tools().getByLabel('비교 기준').selectOption(String(value));
+const info = () => page.getByRole('group', { name: '실행 정보' });
+const verdict = (text) => info().getByText(text, { exact: true });
+/** 변화 배지 */
+const badge = (text) => bar().getByText(text, { exact: true });
 const shot = async (name) => { await page.getByRole('alert').waitFor({ state: 'detached' }); await page.mouse.move(640, 5); await hiddenUserShot(page, join(shots, `${name}.png`)); };
 /** 창을 가장 작게 줄여도 가로로 넘치거나 배지·버튼의 글자가 잘리지 않는지 확인한다. */
 const narrow = async (name) => {
   const size = (w, h) => app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0].setSize(...s), [w, h]);
   await size(940, 640);
   await page.waitForFunction(() => innerWidth < 960);
-  const cut = await qa(() => [document.querySelector('main'), ...document.querySelectorAll('main .badge, main .btn, main section, main figure')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.innerText.slice(0, 60)));
+  const cut = await qa(() => [document.querySelector('main'), ...document.querySelectorAll('main .badge, main .tag, main .delta, main .chip, main .btn, main section, main figure')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.innerText.slice(0, 60)));
   await shot(name);
   await size(1280, 840);
   await page.waitForFunction(() => innerWidth > 1200);
@@ -135,14 +141,15 @@ try {
   assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 4);
   await openLatest('TC-01', '통과');
   await badge('신규').waitFor();
-  await bar().getByText('이 환경·화면 크기에서 먼저 완료한 결과가 없습니다.').waitFor();
+  await bar().getByText('비교 기준 없음 (첫 실행)').waitFor();
   await page.getByText('스크린샷 파일이 없습니다. 지워졌거나 옮겨졌을 수 있습니다.').waitFor();
   assert.equal(await page.getByRole('img').count(), 0, '깨진 이미지를 보이면 안 된다');
   const one = await run();
   assert.deepEqual([one.results[0].status, one.results[0].apiCount], ['passed', 3]);
   await openLatest('TC-01', '통과');
   await bar().getByText('API 3회 · 비교 불가 (기준 실행에 횟수 기록이 없습니다)').waitFor();
-  assert.equal(await summary(), '신규 실패 0건 · 통과 전환 0건 · 지속 실패 0건');
+  assert.equal(await summary(), '신규 실패 0건 지속 실패 0건');
+  await badge('통과 유지').waitFor();
   for (const label of ['신규', '신규 실패', '통과 전환', '지속 실패']) assert.equal(await badge(label).count(), 0, '통과를 유지하면 배지가 없어야 한다');
   await page.getByText('Step 3 스크린샷').waitFor();
   await page.getByText('스크린샷 파일이 없습니다. 지워졌거나 옮겨졌을 수 있습니다.').waitFor();
@@ -153,10 +160,12 @@ try {
   Object.assign(look, BAD);
   const two = await run();
   assert.deepEqual([two.results[0].status, two.results[0].apiCount], ['failed', 12]);
-  await page.getByRole('heading', { name: '실행 리포트 · TC-01 실패' }).waitFor();
+  await verdict('실패').waitFor();
   await badge('신규 실패').waitFor();
-  await badge('캐시 0토큰 (3스텝)').waitFor();
-  assert.equal(await summary(), '신규 실패 1건 · 통과 전환 0건 · 지속 실패 0건');
+  await verdict('캐시 0토큰').waitFor();
+  await info().getByText('3스텝 · LLM 0회').waitFor();
+  assert.equal(await summary(), '신규 실패 1건 지속 실패 0건');
+  await bar().getByText('통과 → 실패').waitFor();
   await bar().getByText('API 3회 → 12회 (+9)').waitFor();
   await bar().getByText('API 급증').waitFor();
   assert.match(await bar().innerText(), /소요 \d+\.\ds → \d+\.\ds \(\+\d+\.\ds\)/);
@@ -194,14 +203,15 @@ try {
   const three = await run();
   await nav(/쇼핑몰/);
   const changes = page.getByRole('region', { name: '최근 결과의 변화' });
-  assert.equal(await summary(changes), '신규 실패 0건 · 통과 전환 1건 · 지속 실패 0건');
+  assert.equal(await summary(changes), '신규 실패 0건 통과 전환 1건 지속 실패 0건');
   await page.getByRole('button', { name: 'TC-01 통과 전환' }).click();
   await badge('통과 전환').waitFor();
-  assert.equal(await summary(), '신규 실패 0건 · 통과 전환 1건 · 지속 실패 0건');
+  assert.equal(await summary(), '신규 실패 0건 지속 실패 0건');
+  await tools().getByRole('button', { name: '통과 전환 (1)' }).waitFor();
   await bar().getByText('기존 오류 1종 · 사라진 오류 2종').waitFor();
   await bar().getByText('API 12회 → 3회 (-9)').waitFor();
   assert.equal(await bar().getByText('API 급증').count(), 0);
-  const options = await bar().getByLabel('비교 기준').locator('option').allInnerTexts();
+  const options = await tools().getByLabel('비교 기준').locator('option').allInnerTexts();
   assert.deepEqual(options.map((o) => o.replace(/\d{4}\..*? · /, '')), ['자동 (케이스별 직전 완료 결과)', '0/1 통과', '✅ 1/1 전부 통과', '✅ 1/1 전부 통과']);
   await pick(one.runId);
   await badge('통과 전환').waitFor({ state: 'detached' });
@@ -217,20 +227,20 @@ try {
   await run();
   const five = await run([1, 2]);
   await badge('지속 실패').waitFor();
-  assert.equal(await summary(), '신규 실패 0건 · 통과 전환 0건 · 지속 실패 1건');
-  const chip = (code) => page.getByLabel('이 실행의 다른 결과').getByRole('button', { name: code });
-  await chip('TC-02').getByText('TC-02 통과 · 신규').waitFor();
+  assert.equal(await summary(), '신규 실패 0건 지속 실패 1건');
+  const chip = (code) => page.getByRole('list', { name: '이 실행의 케이스' }).getByRole('button', { name: code });
+  for (const text of ['통과', '신규']) await chip('TC-02').getByText(text, { exact: true }).waitFor();
   await pick(three.runId);
   await badge('신규 실패').waitFor();
   await chip('TC-02').click();
   await badge('비교 대상 없음').waitFor();
-  assert.equal(await bar().getByLabel('비교 기준').inputValue(), String(three.runId), '같은 실행의 다른 케이스에서는 고른 기준을 유지해야 한다');
+  assert.equal(await tools().getByLabel('비교 기준').inputValue(), String(three.runId), '같은 실행의 다른 케이스에서는 고른 기준을 유지해야 한다');
   await bar().getByText('고른 실행에는 이 케이스·화면 크기의 완료 결과가 없습니다.').waitFor();
-  assert.equal(await summary(), '신규 실패 1건 · 통과 전환 0건 · 지속 실패 0건');
+  assert.equal(await summary(), '신규 실패 1건 지속 실패 0건');
   await shot('8c-compare-none');
   await page.getByRole('button', { name: /0\/1 통과/ }).first().click();
   await badge('신규 실패').waitFor();
-  assert.equal(await bar().getByLabel('비교 기준').inputValue(), '', '다른 실행을 열면 자동으로 돌아가야 한다');
+  assert.equal(await tools().getByLabel('비교 기준').inputValue(), '', '다른 실행을 열면 자동으로 돌아가야 한다');
   const refuse = (baselineRunId) => qa(([r, b]) => window.qa.getComparison({ resultId: r, baselineRunId: b }).then(() => null, (e) => e.message), [three.ids[0], baselineRunId]);
   for (const id of [three.runId, five.runId, 999]) assert.match(await refuse(id), /비교 기준으로 쓸 수 없는 실행입니다/);
   for (const id of ['1', -1, 1.5, undefined]) assert.match(await refuse(id), /잘못된 요청입니다/);
@@ -238,7 +248,7 @@ try {
   await nav(/쇼핑몰/);
   await page.getByRole('button', { name: 'TC-01 지속 실패' }).waitFor();
   await page.getByRole('button', { name: 'TC-02 신규' }).waitFor();
-  assert.equal(await summary(changes), '신규 실패 0건 · 통과 전환 0건 · 지속 실패 1건');
+  assert.equal(await summary(changes), '신규 실패 0건 통과 전환 0건 지속 실패 1건');
   await shot('8d-compare-workspace');
   await themes('compare-workspace');
   await narrow('8i-compare-workspace-narrow');

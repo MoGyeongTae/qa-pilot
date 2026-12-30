@@ -1,8 +1,8 @@
 import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { ChangeSummary } from '../Compare';
-import { ago, CHANGE, ENV_LABEL, Field, Header, Modal, SiteIcon, STATUS, VIEWPORT_LABEL } from '../util';
+import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, STATUS } from '../Badges';
+import { ago, ENV_LABEL, Field, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from './CachePanel';
 import { SiteForm } from './SiteForm';
 
@@ -23,6 +23,17 @@ function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) 
       </form>
     </Modal>
   );
+}
+
+/** 다음 실행이 캐시를 쓰는지. 누르면 저장된 스텝을 펼친다. */
+function CacheTag({ item, viewports, open, onClick }: { item: CaseView; viewports: ViewportKind[]; open: boolean; onClick: () => void }) {
+  const cached = isCached(item, viewports);
+  const label = cached ? '캐시 0토큰' : '캐시 없음';
+  const props = {
+    onClick, 'aria-expanded': open, 'aria-label': `${item.code} ${label}`, children: `${label} ${open ? '▴' : '▾'}`,
+    title: cached ? '저장된 스텝으로 실행합니다. 눌러서 확인' : (item.caches.find((x) => viewports.includes(x.viewport) && !x.ready)?.note ?? ''),
+  };
+  return cached ? <ModeTag mode="cached" usedAi={false} {...props} /> : <PlainTag {...props} />;
 }
 
 export function Workspace({ site }: { site: SiteDetail }) {
@@ -72,9 +83,9 @@ export function Workspace({ site }: { site: SiteDetail }) {
             <option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option><option value="both">PC + 모바일 모두</option>
           </select>
           {env?.sessionAt
-            ? <span className="badge b-ok" title={new Date(env.sessionAt).toLocaleString('ko-KR')}>🔐 로그인 세션 저장됨 <button aria-label="세션 삭제" onClick={() => void attempt(() => api.clearSession({ envId: env.id }))}>✕</button></span>
-            : <span className="badge b-muted">🔓 비로그인</span>}
-          {env?.kind === 'prod' && <span className="badge b-warn">운영 환경 · 실제 데이터 주의</span>}
+            ? <InfoBadge title={new Date(env.sessionAt).toLocaleString('ko-KR')}>🔐 로그인 세션 저장됨 <button aria-label="세션 삭제" onClick={() => void attempt(() => api.clearSession({ envId: env.id }))}>✕</button></InfoBadge>
+            : <InfoBadge>🔓 비로그인</InfoBadge>}
+          {env?.kind === 'prod' && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
         </div>
         <div className="flex items-center gap-2">
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-[11px]">
@@ -87,7 +98,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
       {cases.some((c) => c.latest) && (
         <section aria-label="최근 결과의 변화" className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
           <span><strong>최근 결과의 변화</strong> · 케이스마다 같은 환경·화면 크기의 직전 완료 결과와 비교</span>
-          <ChangeSummary changes={cases.map((c) => c.latest?.change?.kind)} />
+          <ChangeSummary kinds={['new_failure', 'now_passing', 'still_failing']} changes={cases.map((c) => c.latest?.change?.kind)} />
         </section>
       )}
 
@@ -125,19 +136,15 @@ export function Workspace({ site }: { site: SiteDetail }) {
                 </label>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <button className="px-1 text-[11px] text-dim hover:text-fg" aria-label={`${c.code} 편집`} onClick={() => setEditing(c)}>편집</button>
-                  {c.caches.some((x) => x.heal) && (
-                    <button className="badge b-warn" aria-label={`${c.code} 복구 검토 필요`} title="AI가 다시 찾은 요소를 확인하고 수락하거나 거절해 주세요." onClick={() => setOpenCache(c.id)}>복구 검토 필요</button>
-                  )}
-                  <button className={`badge ${isCached(c, viewports) ? 'b-info' : 'b-plain'}`} aria-expanded={openCache === c.id} aria-label={`${c.code} ${isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'}`}
-                    title={isCached(c, viewports) ? '저장된 스텝으로 실행합니다. 눌러서 확인' : c.caches.find((x) => viewports.includes(x.viewport) && !x.ready)?.note ?? ''}
-                    onClick={() => setOpenCache(openCache === c.id ? null : c.id)}>{isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'} {openCache === c.id ? '▴' : '▾'}</button>
+                  {c.caches.some((x) => x.heal) && <ReviewTag aria-label={`${c.code} 복구 검토 필요`} title="AI가 다시 찾은 요소를 확인하고 수락하거나 거절해 주세요." onClick={() => setOpenCache(c.id)} />}
+                  <CacheTag item={c} viewports={viewports} open={openCache === c.id} onClick={() => setOpenCache(openCache === c.id ? null : c.id)} />
                   {c.latest?.change && (
-                    <button className={`badge ${CHANGE[c.latest.change.kind].cls}`} aria-label={`${c.code} ${CHANGE[c.latest.change.kind].label}`} onClick={() => void openResult(c.latest!.change!.resultId)}
-                      title={`${ENV_LABEL[c.latest.change.envKind]} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${new Date(c.latest.change.baselineAt).toLocaleString('ko-KR')} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`}>{CHANGE[c.latest.change.kind].label}</button>
+                    <ChangeTag change={c.latest.change.kind} aria-label={`${c.code} ${CHANGE[c.latest.change.kind].label}`} onClick={() => void openResult(c.latest!.change!.resultId)}
+                      title={`${ENV_LABEL[c.latest.change.envKind]} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${new Date(c.latest.change.baselineAt).toLocaleString('ko-KR')} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`} />
                   )}
                   {c.latest
-                    ? <button className={`badge ${STATUS[c.latest.status].cls}`} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</button>
-                    : <span className="badge b-muted">미실행</span>}
+                    ? <ResultBadge status={c.latest.status} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</ResultBadge>
+                    : <Pill tone="muted">미실행</Pill>}
                 </span>
               </div>
               {openCache === c.id && env && <CachePanel item={c} viewports={viewports} onForce={() => void force(c)} />}
