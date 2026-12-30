@@ -1,7 +1,7 @@
-import { useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
 import { MAX_AUTH_HEADERS, type EnvView, type ProfileView } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { Field, formatDateTime, Modal } from '../util';
+import { Field, focusLost, formatDateTime, Modal } from '../util';
 
 const SHORT = '값이 6자보다 짧아 리포트, 로그, AI에 보내는 글에서 가리지 못합니다. 더 긴 값을 쓰는 것이 안전합니다.';
 const LINE_BREAK = '붙여 넣은 값에 줄바꿈이 있어 넣지 않았습니다. 한 줄로 붙여 넣어 주세요.';
@@ -19,11 +19,15 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
   const added = useRef<HTMLInputElement>(null);
   const replaced = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { (nameInput.current ?? closeButton.current)?.focus(); }, []);
   if (!s) return null;
   const { headerNames: names, headersStatus: status } = s;
   const usable = status !== 'damaged' && status !== 'unavailable';
   const target = { envId: env.id, profileKey: profile.key };
 
+  /** 일을 시작한 자리에 있거나 포커스가 사라졌을 때만 다음 자리로 옮긴다. 그사이 사용자가 옮긴 포커스는 뺏지 않는다. */
+  const moveFrom = (from: Element | null) => (next: HTMLInputElement | null) => { if (focusLost() || document.activeElement === from) (next ?? closeButton.current)?.focus(); };
   const work = async (fn: () => Promise<string | { short: boolean }>) => {
     setBusy(true);
     setMessage(null);
@@ -42,11 +46,12 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
   const take = (input: HTMLInputElement | null) => { const value = input?.value ?? ''; if (input) input.value = ''; return value; };
   const save = async (input: HTMLInputElement | null, header: string, replace: boolean) => {
     const value = take(input);
+    const move = moveFrom(document.activeElement);
     if (!value.trim()) return setMessage({ kind: 'err', text: '헤더 값을 입력해 주세요.' });
     const ok = await work(() => api.saveHeader({ ...target, name: header, value, replace }).catch((e: Error) => { throw new Error(`${e.message} 입력한 값은 지웠으니 다시 붙여 넣어 주세요.`); }));
-    if (!ok) return input?.focus();
+    if (!ok) return move(input);
     if (replace) setReplacing(null); else setName('');
-    nameInput.current?.focus();
+    move(nameInput.current);
   };
   const paste = (e: ClipboardEvent<HTMLInputElement>) => {
     if (!/[\r\n]/.test(e.clipboardData.getData('text').trim())) return;
@@ -57,20 +62,21 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
   const secret = { type: 'password', autoComplete: 'new-password', spellCheck: false, onPaste: paste, disabled: locked } as const;
   const remove = (header: string) => {
     if (deleting !== header) return setDeleting(header);
-    void work(async () => { await api.deleteHeader({ ...target, name: header }); return `${header} 헤더를 삭제했습니다.`; }).then(() => { setDeleting(null); nameInput.current?.focus(); });
+    const move = moveFrom(document.activeElement);
+    void work(async () => { await api.deleteHeader({ ...target, name: header }); return `${header} 헤더를 삭제했습니다.`; }).then(() => { setDeleting(null); move(nameInput.current); });
   };
 
   return (
     <Modal title="인증 헤더" onClose={onClose}>
       <p className="mb-2 text-xs break-words"><b>{env.name}</b> 환경 · <b>{profile.name}</b> 세션</p>
       <ul className="mb-3 list-disc pl-4 text-[11px] leading-relaxed">
-        <li>1st-party 도메인 요청에만 전송합니다: <span className="font-mono break-all">{new URL(env.url).origin}</span></li>
+        <li>1st-party 도메인 요청에만 전송합니다: <span className="font-mono break-all">{new URL(env.url).origin}</span> (<span className="font-mono">www.</span> 유무는 같은 주소로 봅니다)</li>
         <li>사이트가 같은 이름의 헤더를 보내면 등록한 값으로 덮어씁니다.</li>
         <li>로그인 창과 WebSocket 연결에는 붙지 않습니다. 화면에 나타난 값은 스크린샷에서 가리지 못합니다.</li>
       </ul>
       {s.headersNote && <p role="status" className="mb-3 rounded-[7px] border border-warn p-2.5 text-xs break-words">{s.headersNote}</p>}
       {status === 'damaged' && (
-        <button type="button" className="btn btn-sm btn-danger mb-3" disabled={locked || busy} onClick={() => void work(async () => { await api.clearHeaders(target); return '인증 헤더를 모두 삭제했습니다.'; })}>인증 헤더 모두 삭제</button>
+        <button type="button" className="btn btn-sm btn-danger mb-3" disabled={locked || busy} onClick={() => { const move = moveFrom(document.activeElement); void work(async () => { await api.clearHeaders(target); return '인증 헤더를 모두 삭제했습니다.'; }).then(() => move(nameInput.current)); }}>인증 헤더 모두 삭제</button>
       )}
       {usable && (
         <>
@@ -98,7 +104,7 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
           )}
           {names.length < MAX_AUTH_HEADERS && (
             <form aria-label="인증 헤더 추가" onSubmit={(e) => submit(e, () => save(added.current, name, false))}>
-              <Field label="헤더 이름" hint="이름은 리포트에 그대로 보입니다. 토큰은 값 칸에만 넣어 주세요."><input ref={nameInput} className="input w-full font-mono" autoFocus autoComplete="off" spellCheck={false} disabled={locked} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: Authorization" /></Field>
+              <Field label="헤더 이름" hint="이름은 리포트에 그대로 보입니다. 토큰은 값 칸에만 넣어 주세요."><input ref={nameInput} className="input w-full font-mono" autoComplete="off" spellCheck={false} disabled={locked} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: Authorization" /></Field>
               <Field label="헤더 값" hint="OS 암호화로 이 PC에만 저장하고, 저장한 뒤에는 다시 보여 주지 않습니다."><input ref={added} {...secret} className="input w-full font-mono" placeholder="예: Bearer …" /></Field>
               <button className="btn btn-primary btn-sm mb-3" disabled={locked || busy}>저장</button>
             </form>
@@ -109,7 +115,7 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
         {locked && <p className="mb-3 text-xs">실행, 스캔, 로그인이 끝난 뒤 바꿀 수 있습니다.</p>}
         {message && <p role={message.kind === 'err' ? 'alert' : 'status'} className={`mb-3 text-xs break-words ${{ ok: 'text-ok', warn: 'text-warn', err: 'text-err' }[message.kind]}`}>{message.text}</p>}
       </div>
-      <div className="flex justify-end"><button type="button" className="btn btn-sm" autoFocus={!usable || names.length >= MAX_AUTH_HEADERS} onClick={onClose}>닫기</button></div>
+      <div className="flex justify-end"><button ref={closeButton} type="button" className="btn btn-sm" onClick={onClose}>닫기</button></div>
     </Modal>
   );
 }

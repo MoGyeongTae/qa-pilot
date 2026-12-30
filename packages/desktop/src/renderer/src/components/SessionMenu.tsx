@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { currentSession, GUEST, MAX_PROFILES, MEMO_MAX, NAME_MAX, type EnvView, type ProfileView, type SessionState, type SessionStatus, type SiteDetail } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { Field, formatDateTime, Modal } from '../util';
+import { Field, focusLost, formatDateTime, Modal, useLayer } from '../util';
 import { headerLabel, PlainTag, SESSION_LABEL } from './Badges';
 import { HeaderManager } from './HeaderManager';
 
@@ -68,6 +68,13 @@ export function SessionMenu({ site, env }: { site: SiteDetail; env: EnvView }) {
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const { name } = currentSession(site, env);
+  useLayer(open, () => {
+    // 메뉴 밖으로 옮긴 포커스는 그대로 둔다.
+    if (focusLost() || box.current?.contains(document.activeElement)) button.current?.focus();
+    setOpen(false);
+  }, panel);
+  // 닫거나 환경을 바꾸면 삭제 확인을 처음부터 다시 받는다.
+  useEffect(() => () => setClearing(null), [open, env.id]);
   useEffect(() => {
     if (!open) return;
     // 막대가 길거나 창이 작으면 목록이 화면 아래로 열린다.
@@ -82,10 +89,10 @@ export function SessionMenu({ site, env }: { site: SiteDetail; env: EnvView }) {
   );
 
   return (
-    <div ref={box} className="min-w-0" onKeyDown={(e) => { if (e.key === 'Escape' && open && !form && !managed) { setOpen(false); button.current?.focus(); } }}>
+    <div ref={box} className="min-w-0">
       <button ref={button} type="button" className="btn btn-sm max-w-[240px]" aria-haspopup="dialog" aria-expanded={open} aria-label={`세션 선택: ${name}`} onClick={() => setOpen(!open)}><span className="truncate">세션: {name}</span><span aria-hidden>{open ? '▴' : '▾'}</span></button>
       {open && (
-        <div ref={panel} role="dialog" aria-label="세션 선택" className="absolute top-full left-0 z-10 mt-1 flex max-h-[min(400px,55vh)] w-[460px] max-w-full flex-col rounded-lg border border-line bg-surface text-xs shadow-xl">
+        <div ref={panel} tabIndex={-1} role="dialog" aria-label="세션 선택" className="outline-none absolute top-full left-0 z-10 mt-1 flex max-h-[min(400px,55vh)] w-[460px] max-w-full flex-col rounded-lg border border-line bg-surface text-xs shadow-xl">
           <p className="border-b border-line px-3 py-2 break-words"><b>{env.name}</b> 환경에서 쓸 세션</p>
           <ul className="min-h-0 flex-1 overflow-y-auto">
             <li className="border-b border-line px-3 py-2"><label className="flex cursor-pointer items-start gap-2">{radio(GUEST, '비로그인')}<span><b>🔓 비로그인</b><span className="block text-[11px]">로그인하지 않은 상태로 실행합니다.</span></span></label></li>
