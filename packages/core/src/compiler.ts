@@ -138,10 +138,8 @@ export class StepCompiler {
   /** firstScreenOnly는 케이스가 첫 화면 확인만 요구한다는 AI의 선언이다. 실제로 조작이 없었을 때만 받아들인다. */
   build(firstScreenOnly: boolean): { cache: CaseCache } | { reason: string } {
     if (this.reason === null) {
-      const strings = this.steps.flatMap((s) => [s.intent, s.value, s.promptText, s.relativePath, s.locator?.value, s.locator?.name, s.locator?.hasText, s.locator?.within?.hasText].filter((x) => x !== undefined));
-      if (strings.some((s) => redactText(s) !== s || [...this.secrets].some((x) => s.includes(x) || s.includes(encodeURIComponent(x))))) this.refuse('비밀번호나 키처럼 저장하면 안 되는 값이 스텝에 들어 있습니다.');
-      else if (this.steps.some((s) => s.relativePath && hasSecretQuery(s.relativePath))) this.refuse('주소에 토큰처럼 보이는 값이 있습니다.');
-      else if (strings.some((s) => s.length > MAX_VALUE)) this.refuse('입력값이 너무 깁니다.');
+      const problem = storeProblem(this.steps, this.secrets);
+      if (problem) this.refuse(problem);
       else if (!this.steps.some((s) => isAssertion(s.action))) this.refuse('코드로 확인한 검증이 없습니다.');
       else if (!this.meaningful) {
         const always = '첫 화면부터 이미 참인 검증뿐입니다.';
@@ -152,6 +150,14 @@ export class StepCompiler {
     }
     return this.reason === null ? { cache: { version: CACHE_VERSION, specHash: specHash(this.testCase), steps: this.steps } } : { reason: this.reason };
   }
+}
+
+/** 스텝에 저장하면 안 되는 값이 있으면 그 이유. */
+export function storeProblem(steps: readonly CachedStep[], secrets: ReadonlySet<string>): string | null {
+  const strings = steps.flatMap((s) => [s.intent, s.value, s.promptText, s.relativePath, s.locator?.value, s.locator?.name, s.locator?.hasText, s.locator?.within?.hasText].filter((x) => x !== undefined));
+  if (strings.some((s) => redactText(s) !== s || [...secrets].some((x) => s.includes(x) || s.includes(encodeURIComponent(x))))) return '비밀번호나 키처럼 저장하면 안 되는 값이 스텝에 들어 있습니다.';
+  if (steps.some((s) => s.relativePath && hasSecretQuery(s.relativePath))) return '주소에 토큰처럼 보이는 값이 있습니다.';
+  return strings.some((s) => s.length > MAX_VALUE) ? '입력값이 너무 깁니다.' : null;
 }
 
 function hasSecretQuery(path: string): boolean {

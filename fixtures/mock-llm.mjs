@@ -1,5 +1,6 @@
 // OpenAI Chat Completions 형식을 흉내 내는 로컬 모의 LLM. 실제 AI가 아니라 정해진 규칙으로 답한다.
 import { createServer } from 'node:http';
+import { listen } from './listen.mjs';
 
 export const DRAFT = { suites: [
   { name: '지출 · 수입 관리 (핵심 흐름)', cases: [
@@ -30,15 +31,26 @@ export function decide(caseText, snap, turn) {
   return finish('blocked', '모의 LLM이 모르는 케이스입니다.');
 }
 
+/** 자가복구 질문에 답한다. 기존 요소와 역할이 같은 요소가 화면에 하나뿐이면 그것을 고른다. */
+export function heal(prompt) {
+  const role = /기존 요소: (?:.* > )?(\w+)/.exec(prompt)?.[1];
+  const rows = prompt.slice(prompt.indexOf('현재 화면')).split('\n').filter((l) => new RegExp(`- '?${role} "[^"]*".*\\[ref=`).test(l) && !l.includes('상품 2'));
+  const id = rows.length === 1 ? /\[ref=((?:f\d+)?e\d+)\]/.exec(rows[0])[1] : '';
+  return id ? { status: 'found', ref: id, reason: `이름만 바뀐 같은 ${role}입니다.` } : { status: 'not_found', ref: '', reason: '맞는 요소가 없습니다.' };
+}
+
 export async function startMockLlm({ delayMs = 150 } = {}) {
   const requests = [];
+  /** hold에 Promise를 넣으면 그것이 끝날 때까지 응답하지 않는다. */
+  const control = { hold: null };
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
     const body = JSON.parse(raw);
     requests.push({ url: req.url, auth: req.headers.authorization, body });
     let message;
-    if (body.response_format) message = { role: 'assistant', content: JSON.stringify(DRAFT) };
+    if (body.response_format?.json_schema.name === 'heal_element') message = { role: 'assistant', content: JSON.stringify(heal(body.messages.at(-1).content)) };
+    else if (body.response_format) message = { role: 'assistant', content: JSON.stringify(DRAFT) };
     else if (!body.tools) message = { role: 'assistant', content: '확인' };
     else {
       const user = body.messages.find((m) => m.role === 'user').content;
@@ -47,10 +59,10 @@ export async function startMockLlm({ delayMs = 150 } = {}) {
       const turn = body.messages.filter((m) => m.role === 'assistant').length + 1;
       message = { role: 'assistant', content: null, tool_calls: decide(caseText, last, turn).map((c, i) => ({ id: `call_${turn}_${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })) };
     }
-    await new Promise((r) => setTimeout(r, delayMs));
+    await (control.hold ?? new Promise((r) => setTimeout(r, delayMs)));
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: Math.round(raw.length / 3), completion_tokens: 80 } }));
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}/v1`, requests, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+  await listen(server);
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, requests, control, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }

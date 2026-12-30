@@ -1,6 +1,7 @@
 // 검증용 로컬 웹사이트. 실행: npm run fixture → http://127.0.0.1:4173
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { listen } from './listen.mjs';
 
 const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#2563eb"/><text x="8" y="12" font-size="10" text-anchor="middle" fill="#fff">W</text></svg>`;
 
@@ -71,7 +72,9 @@ export async function startFixture(port = 0) {
     if (page[path]) return html(page[path]);
     return path.startsWith('/api/') ? json({ error: 'not found' }, 404) : html(layout('404', '<h1>없음</h1>'), 404);
   });
-  await new Promise((r) => server.listen(port, r));
+  // 모든 주소에서 받는다. /away가 localhost로 보내는 요청도 이 서버가 받아야 한다.
+  if (port) await new Promise((r) => server.listen(port, r));
+  else await listen(server, null);
   const actual = server.address().port;
   return { url: `http://127.0.0.1:${actual}`, port: actual, requests, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }

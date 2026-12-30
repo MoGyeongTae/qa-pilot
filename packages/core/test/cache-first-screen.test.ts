@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { listen } from '../../../fixtures/listen.mjs';
 import { createProvider, disposeLocalCli, LocalCliProvider, type LlmProvider } from '../src/index.js';
 import { at, banned, listPage, replay, store, text, web } from './cache-helpers.js';
 import { FakeLlm, refOf, run, type Move } from './helpers.js';
@@ -114,7 +115,7 @@ describe('연결 방식', () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(reply({ verdict: 'pass', summary: '보임', assertions: [{ type: 'element_visible', value: ref }], first_screen_only: true })));
     });
-    await new Promise<void>((r) => api.listen(0, '127.0.0.1', r));
+    await listen(api);
     try {
       await check(createProvider({ provider, model: 'm', apiKey: 'test-key-123456789', openaiApi: 'chat', baseUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}` }));
       expect(sent).toContain('"first_screen_only":{"type":"boolean"');

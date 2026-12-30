@@ -53,9 +53,13 @@ export const useStore = create<UiState>((set, get) => ({
     const current = get().site;
     const alive = current && app.sites.some((s) => s.id === current.id);
     const site = alive ? await api.getSite({ siteId: current.id }) : null;
+    // 보고 있는 리포트의 복구 제안이 다른 곳에서 처리되었을 수 있다. 지워진 결과면 그대로 둔다.
+    const shown = get().result;
+    const result = shown?.healPending ? await api.getResult({ resultId: shown.id }).catch(() => null) : null;
     // 읽는 동안 사용자가 다른 사이트로 옮겼다면 덮어쓰지 않는다.
     set((s) => ({
       app, run: app.run,
+      ...(result && s.result?.id === result.id ? { result } : {}),
       ...(s.site?.id === current?.id ? { site, ...(site && !site.envs.some((e) => e.id === s.envId) ? { envId: site.lastEnvId } : {}) } : {}),
       ...(s.screen === 'workspace' && !site && s.site?.id === current?.id ? { screen: app.sites.length ? 'dashboard' as const : 'zero' as const } : {}),
     }));
@@ -112,7 +116,7 @@ export async function init() {
     set({ run: null });
     if (p.error) get().notify('err', `실행이 중단되었습니다: ${p.error}`);
     else if (p.firstFailure) void get().openResult(p.firstFailure);
-    else get().notify('ok', '실행이 끝났습니다.');
+    else get().notify('ok', `실행이 끝났습니다.${p.proposals ? ` 검토할 복구 제안이 ${p.proposals}건 있습니다.` : ''}`);
   });
   api.on('changed', ({ login }) => {
     void get().refresh();

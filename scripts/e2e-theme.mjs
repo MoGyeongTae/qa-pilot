@@ -9,8 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron } from 'playwright';
+import { listen } from '../fixtures/listen.mjs';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { startFixture } from '../fixtures/server.mjs';
+import { dumpRun } from './dump-run.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 // 구현(themes.ts)을 불러오지 않고 확정 값을 따로 적어, 잘못 옮긴 색도 잡는다.
@@ -78,7 +80,7 @@ const site = await startFixture();
 const llm = await startMockLlm();
 // 브라우저가 알려 주는 색 구성을 제목으로 드러내는 사이트. 스캔하면 사이트 이름이 된다.
 const scheme = createServer((_q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(`<!doctype html><title>x</title><h1>색 구성</h1><script>document.title = 'scheme-' + (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>`); });
-await new Promise((r) => scheme.listen(0, '127.0.0.1', r));
+await listen(scheme);
 
 try {
   // 1. 저장값이 없을 때의 기본값
@@ -244,6 +246,9 @@ try {
   ok('DB의 알 수 없는 테마는 OS 기본값으로 처리');
   assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
   console.log('테마 E2E 통과');
+} catch (e) {
+  await dumpRun(app);
+  throw e;
 } finally {
   await app?.close().catch(() => {});
   await Promise.all([site.close(), llm.close(), new Promise((r) => { scheme.closeAllConnections(); scheme.close(r); })]);

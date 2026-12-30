@@ -1,9 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { AbortedError, abortReason, sleep, withAbort } from './abort.js';
 import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
 import { ErrorCollector, isHardError } from './errorCollector.js';
+import type { LlmProvider, LlmRequest, LlmResponse } from './llm/index.js';
 import { textVisible } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
 import type { CachedAction, CaseRunResult, Diagnostic, ExecutionMode, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
@@ -37,6 +39,7 @@ export interface Operation { action: CachedAction; value?: string; url?: string;
 
 export const ACTION_TIMEOUT = 8_000;
 export const START_TIMEOUT = 30_000;
+const MAX_SNAPSHOT = 16_000;
 
 /** 브라우저 준비, 도메인 제한, 스텝 기록, 오류 수집, 최종 판정. AI 실행과 캐시 실행이 함께 쓴다. */
 export abstract class CaseSession<O extends SessionOptions> {
@@ -53,6 +56,7 @@ export abstract class CaseSession<O extends SessionOptions> {
   protected context!: BrowserContext;
   protected page!: Page;
   private readonly startedAt = Date.now();
+  private readonly nonce = randomBytes(6).toString('hex');
   private readonly controller = new AbortController();
   private readonly collector: ErrorCollector;
   private popups: Page[] = [];
@@ -191,6 +195,50 @@ export abstract class CaseSession<O extends SessionOptions> {
       default:
         throw new Error(`실행할 수 없는 동작입니다: ${op.action}`);
     }
+  }
+
+  /** 통과를 실패로 뒤집을 오류가 이미 났는지. */
+  protected get hasHardError(): boolean {
+    return (this.o.failOnHardErrors ?? true) && this.collector.entries.some(isHardError);
+  }
+  /** 이 스텝부터 시작한 등록 사이트 API 요청이 실패했는지. */
+  protected apiFailedSince(stepIndex: number): boolean {
+    return this.collector.failedApiSteps.some((s) => s >= stepIndex);
+  }
+
+  // ── AI에 보내는 것 ──
+  protected async ask(provider: LlmProvider, request: Omit<LlmRequest, 'signal'>): Promise<LlmResponse> {
+    this.usage.llmCalls++;
+    const res = await withAbort(provider.complete({ ...request, signal: this.signal }), this.signal);
+    this.usage.inputTokens += res.usage.inputTokens;
+    this.usage.outputTokens += res.usage.outputTokens;
+    return res;
+  }
+
+  /** 페이지에서 온 내용은 실행마다 바뀌는 태그로 감싸 지시와 구분한다. */
+  protected asPageData(text: string): string {
+    const tag = `page_data_${this.nonce}`;
+    return `<${tag}>\n${this.scrub(text).split(tag).join('page_data')}\n</${tag}>`;
+  }
+
+  /** 비밀번호 칸에 들어 있는 값을 가림 목록에 넣는다. iframe 안까지 본다. */
+  protected async collectPasswords(): Promise<void> {
+    const read = Promise.all(this.page.frames().map((f) => f.locator('input[type=password]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])));
+    // 열리지 않는 iframe 때문에 실행이 멈추지 않게 한다.
+    const values = await withAbort(Promise.race([read, sleep(3000, this.signal).then(() => [] as string[][])]), this.signal);
+    for (const v of values.flat()) if (v) this.secrets.add(v);
+  }
+
+  protected async observe(cutNote = ''): Promise<string> {
+    let snapshot = await withAbort(
+      this.page.ariaSnapshot({ mode: 'ai', timeout: ACTION_TIMEOUT }).catch((e: unknown) => `(스냅샷을 만들지 못했습니다: ${firstLine(e)})`),
+      this.signal,
+    );
+    await this.collectPasswords();
+    snapshot = this.scrub(snapshot);
+    if (snapshot.length > MAX_SNAPSHOT) snapshot = `${snapshot.slice(0, MAX_SNAPSHOT)}\n… (이하 생략${cutNote})`;
+    const dialogs = this.dialogs.splice(0);
+    return this.asPageData([`URL: ${redactUrl(this.page.url())}`, `제목: ${await this.page.title().catch(() => '')}`, ...dialogs.map((d) => `대화상자: ${d}`), '', snapshot].join('\n'));
   }
 
   /** 응답을 기다리는 API가 있을 때만 끝나기를 기다린다. 기다렸으면 true. */

@@ -117,6 +117,9 @@ export function Workspace({ site }: { site: SiteDetail }) {
                 </label>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <button className="px-1 text-[11px] text-dim hover:text-fg" aria-label={`${c.code} 편집`} onClick={() => setEditing(c)}>편집</button>
+                  {c.caches.some((x) => x.heal) && (
+                    <button className="badge b-warn" aria-label={`${c.code} 복구 검토 필요`} title="AI가 다시 찾은 요소를 확인하고 수락하거나 거절해 주세요." onClick={() => setOpenCache(c.id)}>복구 검토 필요</button>
+                  )}
                   <button className={`badge ${isCached(c, viewports) ? 'b-info' : 'b-plain'}`} aria-expanded={openCache === c.id} aria-label={`${c.code} ${isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'}`}
                     title={isCached(c, viewports) ? '저장된 스텝으로 실행합니다. 눌러서 확인' : c.caches.find((x) => viewports.includes(x.viewport) && !x.ready)?.note ?? ''}
                     onClick={() => setOpenCache(openCache === c.id ? null : c.id)}>{isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'} {openCache === c.id ? '▴' : '▾'}</button>

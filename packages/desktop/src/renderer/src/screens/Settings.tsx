@@ -96,6 +96,8 @@ export function SettingsScreen() {
           </Field>
           <label className="mb-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={s.headed} onChange={(e) => patch({ headed: e.target.checked })} />기본으로 브라우저를 보며 실행 (Headed)</label>
           <label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={s.failOnHardErrors} onChange={(e) => patch({ failOnHardErrors: e.target.checked })} />사이트의 5xx·미처리 예외가 있으면 실패로 처리</label>
+          <label className="mb-1 flex items-center gap-2 text-xs"><input type="checkbox" role="switch" aria-describedby="heal-help" checked={s.selfHealingEnabled} onChange={(e) => patch({ selfHealingEnabled: e.target.checked })} />자가복구 (Self-Healing)</label>
+          <p id="heal-help" className="mb-3 pl-5 text-[11px]">캐시로 실행하다 요소를 못 찾으면 AI가 대신할 요소를 찾아 이어서 실행합니다(케이스당 최대 2스텝, AI 사용량 발생). 찾은 요소는 내가 수락한 뒤에만 캐시에 반영됩니다.</p>
           <Field label="로컬 데이터 폴더 (SQLite · 스크린샷 · 세션)">
             <span className="flex gap-2"><input className="input min-w-0 flex-1 font-mono" readOnly value={app!.dataDir} /><button type="button" className="btn btn-sm" onClick={() => void attempt(() => api.openDataFolder())}>열기</button></span>
           </Field>

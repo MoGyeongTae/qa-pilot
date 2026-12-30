@@ -43,7 +43,7 @@ export class Service {
     const p: ProviderKind[] = ['anthropic', 'gemini', 'openai'];
     const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(p.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
     return {
-      version: this.version, sites: this.store.listSites(), failures: this.store.failures(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
+      version: this.version, sites: this.store.listSites(), failures: this.store.failures(), pendingHeals: this.store.pendingHeals(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
       hasKey: map((k) => this.secrets.has(k)), llm: this.llmStatus(), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
       scanning: !!this.scanAbort, run: this.progress, login: this.login ? { envId: this.login.envId } : null,
     };
@@ -263,6 +263,7 @@ export class Service {
     let index = 0;
     let runId = firstId;
     let firstFailure: number | null = null;
+    let proposals = 0;
     let error: string | null = null;
     try {
       for (const [i, job] of jobs.entries()) {
@@ -274,23 +275,26 @@ export class Service {
           for (const testCase of job.cases) {
             for (const viewport of job.viewports) {
               if (signal.aborted) break;
-              // 캐시가 있으면 AI 연결을 만들지도 않는다.
               const cache = this.cache(job, testCase, viewport);
               const executionMode = cache ? 'cached' : 'ai';
               const resultId = this.store.startResult(runId, testCase, viewport, executionMode);
               const base: RunProgress = {
-                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode,
+                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode, healing: false,
               };
               const report = (stepTitle: string) => this.emit('run', (this.progress = { ...base, stepTitle }));
               report(base.stepTitle);
-              const link: { provider?: LlmProvider; problem?: string } = cache ? {} : await ai();
-              const result = link.problem !== undefined ? unavailable(link.problem) : await runCase({
+              // 자가복구를 껐으면 AI 연결을 만들지도 않는다. 켰어도 여기서는 준비만 하고 부르지 않으며, 연결할 수 없으면 복구 없이 실행한다.
+              const link: { provider?: LlmProvider; problem?: string } = cache && !s.selfHealingEnabled ? {} : await ai();
+              const result = link.problem !== undefined && !cache ? unavailable(link.problem) : await runCase({
                 ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, browser, viewport, signal, baseUrl: job.env.base_url, env: job.env.kind, artifactsDir: this.resultDir(runId, resultId),
                 storageStatePath: this.sessionFile(site.id, job.env.kind), maxSteps: s.maxSteps, timeoutMs: s.timeoutSec * 1000, slowApiMs: s.slowApiMs,
-                failOnHardErrors: s.failOnHardErrors, onStep: (step) => report(`${step.index}. ${step.title}`),
+                failOnHardErrors: s.failOnHardErrors, selfHealingEnabled: s.selfHealingEnabled,
+                onHeal: (i) => { base.healing = true; report(`${i}번 스텝의 요소를 AI가 다시 찾는 중`); }, onStep: (step) => report(`${step.index}. ${step.title}`),
               });
-              const saved = !!result.cache && this.store.saveCache(testCase.id, viewport, result.cache);
-              this.store.finishResult(resultId, result, result.cache && !saved ? '실행하는 동안 케이스가 수정되어 저장하지 않았습니다.' : (result.cacheSkipReason ?? null));
+              const { proposed } = this.store.recordResult({
+                runId, resultId, caseId: testCase.id, viewport, base: cache, result, model: cache && link.provider && result.usage.llmCalls ? link.provider.model : null,
+              });
+              if (proposed) proposals++;
               if (!['passed', 'cancelled'].includes(result.status)) firstFailure ??= resultId;
               this.emit('changed', {});
             }
@@ -306,7 +310,7 @@ export class Service {
     } finally {
       this.runAbort = null;
       this.progress = null;
-      this.emit('run', { finished: true, runId, firstFailure, error });
+      this.emit('run', { finished: true, runId, firstFailure, proposals, error });
       this.emit('changed', {});
     }
   }

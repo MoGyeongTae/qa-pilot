@@ -73,6 +73,20 @@ export function Dashboard() {
         })}
       </div>
 
+      {app.pendingHeals.length > 0 && (
+        <section aria-label="복구 검토 필요" className="mb-2 rounded-lg border border-l-[3px] border-line border-l-warn bg-surface px-3.5 py-3 text-xs">
+          <h2 className="font-bold text-warn">복구 검토 필요 · {app.pendingHeals.length}건</h2>
+          <p className="mt-0.5">AI가 다시 찾은 요소로 통과했습니다. 수락하기 전에는 기존 캐시로 실행합니다.</p>
+          <ul className="max-h-[240px] overflow-y-auto">
+            {app.pendingHeals.map((h) => (
+              <li key={h.resultId} className="mt-2 flex items-center justify-between gap-2.5">
+                <span className="min-w-0 truncate"><b>{h.siteName} ({h.caseCode})</b> {h.caseTitle} · {h.viewport === 'pc' ? 'PC' : '모바일'} · {ENV_LABEL[h.envKind]} · {h.count}스텝 변경</span>
+                <button className="btn btn-sm" aria-label={`${h.caseCode} 복구 제안 검토`} onClick={() => void openResult(h.resultId)}>검토하기</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {app.failures.map((f) => (
         <div key={f.resultId} className="mb-2 flex items-center justify-between gap-2.5 rounded-lg border border-l-[3px] border-line border-l-err bg-surface px-3.5 py-3">
           <div className="min-w-0">
@@ -89,7 +103,7 @@ export function Dashboard() {
           <ul className="card mb-3 p-3 text-xs">
             {app.sites.filter((s) => s.caseCount > 0).map((s) => <li key={s.id} className="py-0.5">{s.name} <span className="text-dim">· 케이스 {s.caseCount}개 · {s.envs.map((e) => ENV_LABEL[e.kind]).join('/')}</span></li>)}
           </ul>
-          <p className="mb-3 text-[11px] text-warn">운영(Prod) 환경에서는 실제 데이터가 바뀔 수 있고, 캐시가 없는 케이스마다 AI 사용료가 발생합니다.</p>
+          <p className="mb-3 text-[11px] text-warn">운영(Prod) 환경에서는 실제 데이터가 바뀔 수 있고, 캐시가 없거나 자가복구를 하는 케이스마다 AI 사용료가 발생합니다.</p>
           <div className="flex justify-end gap-2">
             <button className="btn btn-sm" onClick={() => setConfirming(false)}>취소</button>
             <button className="btn btn-primary btn-sm" autoFocus onClick={() => { setConfirming(false); void attempt(() => api.startBatch()); }}>실행</button>
