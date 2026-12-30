@@ -53,6 +53,8 @@
   .badge { @apply inline-flex items-center gap-1 whitespace-nowrap rounded-full px-[7px] py-0.5 text-[11px] font-semibold; }
   .b-ok { @apply bg-ok-soft text-ok; }
   .b-err { @apply bg-err-soft text-err; }
+  /* 신규 실패와 새 오류. 다른 상태 배지보다 눈에 띄도록 색을 채운다. */
+  .b-alert { @apply bg-err text-canvas; }
   .b-warn { @apply bg-warn-soft text-warn; }
   .b-info { @apply bg-info-soft text-info; }
   .b-muted { @apply inset-ring inset-ring-line text-dim; }

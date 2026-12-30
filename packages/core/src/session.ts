@@ -59,6 +59,8 @@ export abstract class CaseSession<O extends SessionOptions> {
   private readonly nonce = randomBytes(6).toString('hex');
   private readonly controller = new AbortController();
   private readonly collector: ErrorCollector;
+  /** 요청을 세기 시작했는지. 그 전에 끝난 실행은 0회가 아니라 기록 없음이다. */
+  private watching = false;
   private popups: Page[] = [];
   private blockedUrls: string[] = [];
   private dialogPolicy: { accept: boolean; text?: string } = { accept: false };
@@ -104,13 +106,14 @@ export abstract class CaseSession<O extends SessionOptions> {
       clearTimeout(timer);
       o.signal?.removeEventListener('abort', onCancel);
     }
+    const apiCount = this.watching ? this.collector.apiCount : undefined;
     const diagnostics = (await this.collector.drain()).map((d) => this.scrubAll(d));
     await this.context?.close().catch(() => {});
     if (!o.browser) await browser?.close().catch(() => {});
 
     const hard = diagnostics.filter(isHardError);
     if (outcome.status === 'passed' && hard.length && (o.failOnHardErrors ?? true)) outcome = this.overturn(outcome, hard);
-    const result = this.finish({ ...outcome, steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, executionMode: this.mode });
+    const result = this.finish({ ...outcome, steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, ...(apiCount !== undefined ? { apiCount } : {}), executionMode: this.mode });
     return { ...result, summary: this.scrub(result.summary) };
   }
 
@@ -128,6 +131,7 @@ export abstract class CaseSession<O extends SessionOptions> {
     this.context.setDefaultTimeout(ACTION_TIMEOUT);
     await guardNavigation(this.context, this.allowed, (url) => this.blockedUrls.push(url));
     this.collector.attach(this.context);
+    this.watching = true;
     this.context.on('page', (p) => {
       this.preparePage(p);
       if (this.page) this.popups.push(p);
