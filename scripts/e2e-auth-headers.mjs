@@ -319,6 +319,8 @@ flows.push(e2e({ name: 'auth-headers', label: '화면', calm: true, missingShots
   ok('64자 이름 10개: 워크스페이스, 세션 메뉴, 헤더 관리, 리포트, 대시보드, 설정이 최소 창에서 넘치지 않음');
 }));
 
+// 다른 흐름이 띄우는 창이 포커스를 가져가지 않게, 앞의 흐름이 끝난 뒤에 한다.
+await Promise.all(flows);
 flows.push(e2e({ name: 'auth-headers', label: '키보드', calm: true, missingShots: true }, async (t) => {
   const { qa, nav, ok, dataDir } = t;
   const url = await t.serve((_req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'sid=fake-cookie; Path=/; Max-Age=864000' }).end('<!doctype html><title>가게</title><link rel="icon" href="data:,"><h1>주문 목록</h1>'); });
@@ -381,6 +383,11 @@ flows.push(e2e({ name: 'auth-headers', label: '키보드', calm: true, missingSh
     await button('X-Key-J 삭제').press('Enter');
     await button('X-Key-J 정말 삭제').press('Enter');
     await manager.getByText('X-Key-J 헤더를 삭제했습니다.').waitFor();
+    await poll(() => focused(manager.getByLabel('헤더 이름')), '삭제하면 이름 칸으로 가야 한다');
+    await button('X-Key-I 삭제').press('Enter');
+    await button('X-Key-I 정말 삭제').press('Enter');
+    await manager.getByText('X-Key-I 헤더를 삭제했습니다.').waitFor();
+    await poll(() => focused(manager.getByLabel('헤더 이름')), '삭제하면 이름 칸으로 가야 한다');
     await closesOneByOne();
   });
   await check('겹친 창과 누르고 있는 Esc', async () => {
@@ -414,10 +421,13 @@ flows.push(e2e({ name: 'auth-headers', label: '키보드', calm: true, missingSh
   await check('펼친 select', async () => {
     await page.getByRole('button', { name: 'TC-01 편집' }).click();
     const editor = page.getByRole('dialog', { name: 'TC-01 편집' });
-    await editor.locator('select').first().click();
-    await page.waitForTimeout(300);
+    const select = editor.locator('select').first();
+    const unfolded = () => select.evaluate((e) => e.matches(':open'));
+    // 다른 창이 앞에 오면 목록이 저절로 닫히므로, 펼쳐진 것을 확인하고 누른다.
+    await t.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+    await poll(async () => { if (!(await unfolded())) await select.click(); await page.waitForTimeout(100); return unfolded(); }, '선택 목록이 펼쳐지지 않았다', 5000);
     await esc();
-    await page.waitForTimeout(150);
+    await poll(async () => !(await unfolded()), '선택 목록이 닫히지 않았다', 5000);
     assert.ok(await editor.isVisible(), '선택 목록만 닫혀야 한다');
     await esc();
     await editor.waitFor({ state: 'detached' });
