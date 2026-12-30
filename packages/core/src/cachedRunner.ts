@@ -97,12 +97,14 @@ export class CachedRunner extends CaseSession<HealOptions> {
         default: {
           const first = index === this.firstMutIdx && this.postAssertions.length > 0;
           let found = await this.find(step);
-          if (first) await this.stopIfAlreadyTrue();
+          // 요소가 없으면 목록이 아직 비어 있어 근거가 참으로 보일 수 있다. 아래에서 API를 기다려 다시 찾은 뒤에 확인한다.
+          const missed = found instanceof LocatorMissError;
+          if (first && !missed) await this.stopIfAlreadyTrue();
           // 목록 API가 늦으면 이전 데이터나 조작할 요소가 아직 안 보일 수 있다. 기다리는 동안 화면이 바뀌므로 요소도 다시 찾는다.
-          if ((first || found instanceof LocatorMissError) && (await this.waitForApi(API_WAIT))) {
+          if ((first || missed) && (await this.waitForApi(API_WAIT))) {
             found = await this.find(step);
             if (first) await this.stopIfAlreadyTrue();
-          }
+          } else if (first && missed) await this.stopIfAlreadyTrue();
           let target: Locator | null;
           if (found instanceof LocatorMissError) {
             target = await this.heal(step, index, found, action);

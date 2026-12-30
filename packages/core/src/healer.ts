@@ -139,8 +139,8 @@ export async function elementProblem(element: Locator, step: CachedStep, screen:
       icon: /^(svg|img|i)$/i.test(control.tagName) || !!control.querySelector('svg,img,i,canvas'),
     };
   });
-  // "비밀번호 찾기" 같은 버튼은 입력란이 아니다.
-  if (!e.button && (await isSensitiveField(element))) return '비밀번호나 토큰 같은 민감한 입력란이라 쓰지 않았습니다.';
+  // "비밀번호 찾기" 같은 버튼은 입력란이 아니다. 버튼이나 링크 안에 있어도 입력란이면 확인한다.
+  if ((e.field || !e.button) && (await isSensitiveField(element))) return '비밀번호나 토큰 같은 민감한 입력란이라 쓰지 않았습니다.';
   const old = step.locator!;
   const wasField = old.by === 'placeholder' || (old.by === 'role' && ['textbox', 'searchbox', 'spinbutton'].includes(old.value));
   const fits = step.action === 'fill' ? e.field : step.action === 'select' ? e.select : step.action === 'press' && wasField ? e.field : e.clickable;

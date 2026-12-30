@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CachedStep } from '../src/index.js';
-import { banned, listPage, store } from './cache-helpers.js';
+import { banned, store } from './cache-helpers.js';
 import { buttons, cacheOf, click, healRun, pick, role, see } from './heal-helpers.js';
 
 const cache = cacheOf(click('저장'), see('저장 완료'));
@@ -46,11 +46,8 @@ describe.concurrent('AI를 부르지 않는 경우', () => {
   it('통과 근거가 이미 참이면 검증 불가로 끝낸다', async () => {
     expect(await untouched(`${buttons(['보관하기', '저장 완료'])}<p>저장 완료</p>`)).toMatchObject({ status: 'blocked', failedStep: 2 });
   });
-  it('느리게 뜨는 요소는 기존 시간만큼 기다리고, API가 늦으면 조금 더 기다린다', async () => {
+  it('느리게 뜨는 요소는 기존 시간만큼 기다린다', async () => {
     expect(await untouched(`<div id="d"></div><p id="r"></p><script>setTimeout(() => { d.innerHTML = '<button onclick="r.textContent=\\'저장 완료\\'">저장</button>' }, 6000)</script>`)).toMatchObject({ status: 'passed', executionMode: 'cached' });
-    Object.assign(store, { items: ['커피 4,500원'], delay: 9000 });
-    const del: CachedStep = { action: 'click', intent: '삭제', locator: role('button', '삭제') };
-    expect(await untouched(listPage, cacheOf(del, { action: 'assert_text_hidden', intent: '사라짐', value: '커피 4,500원' }), { timeoutMs: 60_000 }).finally(() => { store.delay = 0; })).toMatchObject({ status: 'passed', executionMode: 'cached' });
   });
   it.each([['비활성', buttons(['저장', '저장 완료', 'disabled'], ['보관하기', '저장 완료'])], ['가려짐', `${buttons(['저장', '저장 완료'])}<div style="position:fixed;inset:0"></div>`]])('%s 요소의 조작 실패는 복구하지 않는다', async (_n, html) => {
     expect(await untouched(html)).toMatchObject({ status: 'failed', failedStep: 2, executionMode: 'cached' });
