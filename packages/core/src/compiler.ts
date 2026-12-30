@@ -1,7 +1,7 @@
 import type { Locator, Page } from 'playwright';
 import { CACHE_VERSION, isAssertion, isMutation, matchesUrl, specHash, toRelativePath } from './cache.js';
 import { captureLocator } from './locator.js';
-import { redactText } from './redact.js';
+import { hasSecretQuery, redactText } from './redact.js';
 import type { CachedAction, CachedLocator, CachedStep, CaseCache, QaCase } from './types.js';
 
 const MAX_VALUE = 5000;
@@ -158,8 +158,4 @@ export function storeProblem(steps: readonly CachedStep[], secrets: ReadonlySet<
   if (strings.some((s) => redactText(s) !== s || [...secrets].some((x) => s.includes(x) || s.includes(encodeURIComponent(x))))) return '비밀번호나 키처럼 저장하면 안 되는 값이 스텝에 들어 있습니다.';
   if (steps.some((s) => s.relativePath && hasSecretQuery(s.relativePath))) return '주소에 토큰처럼 보이는 값이 있습니다.';
   return strings.some((s) => s.length > MAX_VALUE) ? '입력값이 너무 깁니다.' : null;
-}
-
-function hasSecretQuery(path: string): boolean {
-  return /[?#&]([^=&#]*(passw|pwd|secret|token|authorization|api[-_]?key|credential|session|otp)[^=&#]*|code|sig|signature|state)=[^&#]/i.test(path);
 }

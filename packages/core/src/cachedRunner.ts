@@ -1,18 +1,17 @@
 import { join } from 'node:path';
 import type { Locator } from 'playwright';
 import { AbortedError, abortReason } from './abort.js';
+import { toolNameOf } from './actions.js';
 import { fromRelativePath, isAssertion, isMutation, matchesUrl } from './cache.js';
 import { storeProblem } from './compiler.js';
 import { buildHealRequest, elementProblem, FORCE_AI, parseHealAnswer } from './healer.js';
 import type { LlmProvider } from './llm/index.js';
-import { captureLocator, describeLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
+import { captureLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
+import { describeLocator } from './locatorText.js';
 import { redactText, redactUrl, truncate } from './redact.js';
 import { ACTION_TIMEOUT, CaseSession, firstLine, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
-import type { CachedAction, CachedStep, CaseCache, CaseRunResult, HealRecord, StepAction, StepActionType } from './types.js';
+import type { CachedStep, CaseCache, CaseRunResult, HealRecord, StepAction } from './types.js';
 import { isAllowedUrl } from './url.js';
-
-/** 리포트의 동작 이름은 AI 실행과 같게 쓴다. */
-const REPORT_TYPE: Partial<Record<CachedAction, StepActionType>> = { goto: 'navigate', select: 'select_option', press: 'press_key', set_dialog: 'set_dialog_policy' };
 
 const ALREADY_TRUE = '첫 조작 전부터 통과 근거가 이미 모두 충족되어 있어 기능 동작 여부를 판별할 수 없습니다. 이전 실행 데이터가 남아 있는지 확인해 주세요.';
 /** 첫 조작 전에 느린 API를 더 기다리는 한도. 화면 안정화(2초)로 끝나지 않은 요청이 있을 때만 쓴다. */
@@ -78,7 +77,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
   private async play(step: CachedStep, index: number): Promise<string | undefined> {
     const url = step.relativePath === undefined ? undefined : fromRelativePath(step, this.o.baseUrl);
     const action: StepAction = {
-      type: REPORT_TYPE[step.action] ?? (step.action as StepActionType),
+      type: toolNameOf(step.action),
       ...(step.locator ? { locator: describeLocator(step.locator) } : {}),
       ...(url ? { value: redactUrl(url) } : step.value !== undefined ? { value: truncate(step.value, 500) } : {}),
     };

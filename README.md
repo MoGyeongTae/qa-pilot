@@ -44,17 +44,20 @@ npm run dev        # 개발 모드 (HMR)
 packages/core      순수 Node.js 엔진 (Electron 의존성 없음)
   crawler.ts         읽기 전용 크롤러 → 압축 인터랙션 JSON
   draft.ts spec.ts   체크리스트 초안(LLM 1회), qa-spec.md 변환
-  llm/               Claude / Gemini / OpenAI·호환 서버, 로컬 CLI(localCli·cliPresets·cliProcess·cliParse)
+  llm/               Claude / Gemini / OpenAI·호환 서버, 로컬 CLI(localCli·cliPresets·cliProcess·cliParse), JSON 추출·스키마 검사(structured)
   runner.ts tools.ts ARIA 스냅샷 + Tool Calling 실행 루프
   session.ts         AI 실행과 캐시 실행이 함께 쓰는 브라우저·기록·최종 판정
   compiler.ts        통과한 AI 실행 → CachedStep[]
   locator.ts cache.ts 시맨틱 로케이터, 상대 경로, spec_hash, 형식 검증
+  locatorText.ts     로케이터 설명, ARIA 스냅샷 줄 해석 (브라우저 불필요)
   cachedRunner.ts    LLM 없이 재실행, 자가복구
+  actions.ts         캐시 동작 이름 ↔ 도구 이름
   healer.ts          자가복구 프롬프트, 응답·대체 요소 검사
   errorCollector.ts  콘솔·예외·4xx/5xx·지연 API 수집, API 요청 수
   compare.ts         이전 실행과의 비교(상태 변화, 오류 정규화, API 급증, 스텝 맞추기)
 packages/desktop   electron-vite + React + Tailwind + Zustand
-  src/main           IPC 검증, SQLite, 암호화된 키, 실행 관리
+  src/main           IPC 검증, 암호화된 키, 실행 관리
+  src/main/db        SQLite. index.ts의 Store만 밖에서 쓴다 (schema, client, cache, dashboard, sites, runs)
   src/preload        허용된 메서드만 노출
   src/renderer       5개 화면
   src/shared         IPC 타입, 테마 팔레트(themes.ts)

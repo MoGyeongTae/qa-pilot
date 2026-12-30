@@ -2,6 +2,10 @@ import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind,
 import type { ThemeId } from './themes';
 
 export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
+/** 가능한 값 전부. VIEWPORT_KINDS의 순서는 화면에 보이는 순서이기도 하다. */
+export const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
+export const VIEWPORT_KINDS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
+export const ENV_KINDS = ['local', 'staging', 'prod'] as const satisfies readonly EnvKind[];
 export type ResultStatus = CaseStatus | 'running';
 
 export interface EnvView {

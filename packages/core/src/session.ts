@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { AbortedError, abortReason, sleep, withAbort } from './abort.js';
+import { AbortedError, abortReason, raceTimeout, sleep, withAbort } from './abort.js';
 import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
-import { ErrorCollector, isHardError } from './errorCollector.js';
+import { ErrorCollector, hardErrorsOf } from './errorCollector.js';
 import type { LlmProvider, LlmRequest, LlmResponse } from './llm/index.js';
 import { textVisible } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
@@ -111,8 +111,8 @@ export abstract class CaseSession<O extends SessionOptions> {
     await this.context?.close().catch(() => {});
     if (!o.browser) await browser?.close().catch(() => {});
 
-    const hard = diagnostics.filter(isHardError);
-    if (outcome.status === 'passed' && hard.length && (o.failOnHardErrors ?? true)) outcome = this.overturn(outcome, hard);
+    const hard = hardErrorsOf(diagnostics, o.failOnHardErrors);
+    if (outcome.status === 'passed' && hard.length) outcome = this.overturn(outcome, hard);
     const result = this.finish({ ...outcome, steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, ...(apiCount !== undefined ? { apiCount } : {}), executionMode: this.mode });
     return { ...result, summary: this.scrub(result.summary) };
   }
@@ -203,7 +203,7 @@ export abstract class CaseSession<O extends SessionOptions> {
 
   /** 통과를 실패로 뒤집을 오류가 이미 났는지. */
   protected get hasHardError(): boolean {
-    return (this.o.failOnHardErrors ?? true) && this.collector.entries.some(isHardError);
+    return hardErrorsOf(this.collector.entries, this.o.failOnHardErrors).length > 0;
   }
   /** 이 스텝부터 시작한 등록 사이트 API 요청이 실패했는지. */
   protected apiFailedSince(stepIndex: number): boolean {
@@ -229,7 +229,7 @@ export abstract class CaseSession<O extends SessionOptions> {
   protected async collectPasswords(): Promise<void> {
     const read = Promise.all(this.page.frames().map((f) => f.locator('input[type=password]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])));
     // 열리지 않는 iframe 때문에 실행이 멈추지 않게 한다.
-    const values = await withAbort(Promise.race([read, sleep(3000, this.signal).then(() => [] as string[][])]), this.signal);
+    const values = await raceTimeout(read, 3000, [] as string[][], this.signal);
     for (const v of values.flat()) if (v) this.secrets.add(v);
   }
 

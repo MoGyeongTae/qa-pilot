@@ -1,0 +1,55 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import Database from 'better-sqlite3';
+import type { Diagnostic, HealRecord, StepRecord } from '@qa-pilot/core';
+
+/** 모든 저장소 모듈이 같은 연결을 함께 쓴다. 그래야 여러 모듈에 걸친 저장도 하나의 트랜잭션이 된다. */
+export class DbClient {
+  readonly raw: Database.Database;
+  constructor(file: string) {
+    if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+    this.raw = new Database(file);
+    this.raw.pragma('journal_mode = WAL');
+    this.raw.pragma('foreign_keys = ON');
+  }
+  close() { this.raw.close(); }
+
+  all<T>(sql: string, ...args: unknown[]) { return this.raw.prepare(sql).all(...args) as T[]; }
+  one<T>(sql: string, ...args: unknown[]) { return this.raw.prepare(sql).get(...args) as T | undefined; }
+  exec(sql: string, ...args: unknown[]) { return Number(this.raw.prepare(sql).run(...args).lastInsertRowid); }
+  /** 도중에 던지면 모두 되돌린다. 안에서 다시 불러도 된다. */
+  transaction<T>(f: () => T): () => T { return this.raw.transaction(f); }
+}
+
+/** 아직 확인하지 않아 어떤 값이 들어 있는지 모르는 객체 */
+type Loose = Record<string, unknown>;
+export const isRecord = (v: unknown): v is Loose => !!v && typeof v === 'object' && !Array.isArray(v);
+/** 저장된 JSON을 읽는다. 없거나 깨졌으면 fallback이다. 형식까지 맞는지는 호출자가 확인한다. */
+export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */
+function readList<T>(json: string, valid: (v: Loose) => boolean): { items: T[]; damaged: boolean } {
+  try {
+    const all: unknown = JSON.parse(json);
+    if (!Array.isArray(all)) return { items: [], damaged: true };
+    const items = all.filter((v) => !!v && valid(v as Loose)) as T[];
+    return { items, damaged: items.length !== all.length };
+  } catch {
+    return { items: [], damaged: true };
+  }
+}
+const isStep = (v: Loose) => Number.isInteger(v.index) && typeof v.title === 'string' && typeof (v.action as Loose | null | undefined)?.type === 'string'
+  && Number.isFinite(v.durationMs) && typeof v.url === 'string' && (v.status === 'ok' || v.status === 'error');
+const isHeal = (v: Loose) => Number.isInteger(v.stepIndex) && typeof v.intent === 'string' && typeof v.beforeText === 'string';
+const isDiagnostic = (v: Loose) => typeof v.kind === 'string' && typeof v.message === 'string' && Number.isInteger(v.stepIndex);
+export const readSteps = (json: string) => readList<StepRecord>(json, isStep);
+export const readDiagnostics = (json: string) => readList<Diagnostic>(json, isDiagnostic);
+/** NULL은 복구를 시도하지 않은 것이라 손상이 아니다. */
+export const readHeals = (json: string | null) => readList<HealRecord>(json ?? '[]', isHeal);

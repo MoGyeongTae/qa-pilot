@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { safeDetail } from './cliProcess.js';
+import { EXTENSIONS, safeDetail } from './cliProcess.js';
 import { LlmError } from './types.js';
 
 export type CliPreset = 'gemini' | 'agy' | 'claude' | 'codex' | 'custom';
@@ -246,6 +246,9 @@ export function checkCliModel(model: string): string {
   return model;
 }
 
+/** 같은 폴더에 여럿 있으면 앞의 것을 쓴다. .bat은 나중에 더해, 전부터 찾던 파일이 바뀌지 않게 맨 뒤에 둔다. */
+const SEARCH_ORDER = [...EXTENSIONS.filter((e) => e !== '.bat'), '.bat'];
+
 /** PATH와 알려진 설치 위치에서 CLI를 찾는다. 상대 경로 PATH 항목은 무시한다. */
 export function findCli(preset: CliPreset, env: NodeJS.ProcessEnv = process.env): string | null {
   if (preset === 'custom') return null;
@@ -257,7 +260,7 @@ export function findCli(preset: CliPreset, env: NodeJS.ProcessEnv = process.env)
   const path = Object.entries(env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '';
   const dirs = [...path.split(delimiter).map((d) => d.replace(/^"|"$/g, '')), ...known].filter((d): d is string => !!d && isAbsolute(d) && !/^[\\/]{2}/.test(d));
   for (const dir of dirs) {
-    for (const ext of win ? ['.exe', '.cmd', '.ps1'] : ['']) {
+    for (const ext of win ? SEARCH_ORDER : ['']) {
       const file = join(dir, preset + ext);
       if (existsSync(file)) return file;
     }
