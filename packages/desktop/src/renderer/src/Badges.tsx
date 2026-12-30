@@ -7,7 +7,7 @@ import type { ExecutionMode, ResultStatus, StatusChange } from '../../shared/api
  */
 type Props = Omit<HTMLAttributes<HTMLElement> & ButtonHTMLAttributes<HTMLElement>, 'className'> & { children?: ReactNode };
 /** onClick을 주면 버튼이 된다. */
-const make = (cls: string, { onClick, ...rest }: Props) => (onClick ? <button className={`${cls} hover:underline`} onClick={onClick} {...rest} /> : <span className={cls} {...rest} />);
+const make = (cls: string, { onClick, ...rest }: Props) => (onClick ? <button type="button" className={`${cls} hover:underline`} onClick={onClick} {...rest} /> : <span className={cls} {...rest} />);
 
 export type Tone = 'ok' | 'err' | 'warn' | 'info' | 'muted';
 export const STATUS: Record<ResultStatus, { label: string; tone: Tone }> = {
