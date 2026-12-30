@@ -4,7 +4,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkCliModel, checkCustomArgs, checkExecutable, CHECKLIST_SCHEMA, detectCli, disposeLocalCli, findCli, LocalCliProvider, QA_TOOLS, type LlmRequest, type LocalCliConfig } from '../src/index.js';
 import { parseStructured } from '../src/llm/cliParse.js';
-import { buildCommand } from '../src/llm/cliProcess.js';
+import { buildCommand, runCli } from '../src/llm/cliProcess.js';
 import { buildCliPrompt } from '../src/llm/localCli.js';
 import { extractJsonObjects, toolCallSchema } from '../src/llm/structured.js';
 
@@ -21,6 +21,8 @@ beforeAll(() => {
   shims.exe = process.execPath;
   shims.cmd = join(dir, '모의 cli.cmd');
   shims.ps1 = join(dir, '모의 cli.ps1');
+  shims.bat = join(dir, '모의 cli.bat');
+  writeFileSync(shims.bat, `@echo off\r\n"${process.execPath}" %*\r\n`);
   writeFileSync(shims.cmd, `@echo off\r\n"${process.execPath}" %*\r\n`);
   writeFileSync(shims.ps1, `& '${process.execPath}' $args\nexit $LASTEXITCODE\n`);
 });
@@ -43,7 +45,7 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 const until = async (f: () => boolean, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if (f()) return true; return false; };
 
 describe('호출', () => {
-  const kinds = win ? ['exe', 'cmd', 'ps1'] : ['exe'];
+  const kinds = win ? ['exe', 'cmd', 'bat', 'ps1'] : ['exe'];
   it.each(kinds)('%s: 공백·한글 경로, 긴 한글 프롬프트, UTF-8 왕복', async (shim) => {
     const long = '가나다라마바사 “따옴표” 🙂 '.repeat(12_000); // Windows 명령줄 한도(32,767자)를 훨씬 넘는다
     const { provider, log } = replying(json({ tool_calls: [{ name: 'fill', args: { intent: '한글 입력 🙂', ref: 'e1', value: '택시 12,000원' } }] }), { shim });
@@ -152,7 +154,7 @@ describe('실패와 정리', () => {
     if (win) expect(() => checkExecutable(MOCK)).toThrow(/\.exe/);
   });
 
-  const kinds = win ? ['exe', 'cmd', 'ps1'] : ['exe'];
+  const kinds = win ? ['exe', 'cmd', 'bat', 'ps1'] : ['exe'];
   it.each(kinds)('%s: 취소하면 자식·손자 프로세스까지 끝낸다', async (shim) => {
     const pids = join(dir, `pids-${shim}`);
     const abort = new AbortController();
@@ -177,6 +179,19 @@ describe('실패와 정리', () => {
   });
 });
 
+describe('출력', () => {
+  const node = (code: string, onLine?: (l: string) => void) => runCli({ exe: process.execPath, args: ['-e', code], cwd: dir, timeoutMs: 20_000, ...(onLine ? { onLine } : {}) });
+  it('줄마다 받으면 쌓지 않고, 받지 않으면 그대로 돌려준다', async () => {
+    const lines: string[] = [];
+    expect(await node("console.log('가');process.stdout.write('나')", (l) => lines.push(l))).toMatchObject({ code: 0, stdout: '' });
+    expect(lines).toEqual(['가', '나']);
+    expect(await node("console.log('가');process.stdout.write('나')")).toMatchObject({ code: 0, stdout: '가\n나' });
+  });
+  it.each([['줄마다 받을 때', () => {}], ['받지 않을 때', undefined]])('출력을 멈추지 않는 CLI를 끝낸다: %s', async (_n, onLine) => {
+    await expect(node("const w=()=>{while(process.stdout.write('x'.repeat(999)+'\\n'));process.stdout.once('drain',w)};w()", onLine)).rejects.toThrow('CLI 출력이 너무 많아 중단했습니다.');
+  });
+});
+
 describe('안전 조건', () => {
   it('자동 승인 옵션과 알 수 없는 자리표시자를 거부한다', () => {
     for (const a of ['--yolo', '-y', '--dangerously-skip-permissions', '--full-auto', '--approval-mode=auto_edit', '--mode=accept-edits', 'danger-full-access', '--allow-all-tools', '{prompt}']) expect(() => checkCustomArgs([a])).toThrow();
@@ -187,6 +202,22 @@ describe('안전 조건', () => {
   it.runIf(win)('.cmd에서 안전하게 인용할 수 없는 문자는 거부한다', () => {
     for (const a of ['"', '%PATH%', 'a!b', 'a\nb']) expect(() => buildCommand('C:\\a.cmd', [a])).toThrow();
     expect(buildCommand('C:\\a b.cmd', ['x\\', '']).args.at(-1)).toBe('""C:\\a b.cmd" "x\\\\" """');
+  });
+  it.runIf(win)('.bat은 .cmd와 똑같이 인용하고 거부한다', () => {
+    for (const a of ['"', '%PATH%', 'a!b', 'a\nb']) expect(() => buildCommand('C:\\a.bat', [a])).toThrow();
+    const args = ['a & b', '^|<>', '끝\\', ''];
+    const [bat, cmd] = ['bat', 'cmd'].map((ext) => buildCommand(`C:\\a b.${ext}`, args));
+    expect({ ...bat, args: bat!.args.map((a) => a.replace('.bat', '.cmd')) }).toEqual(cmd);
+    expect(bat).toMatchObject({ verbatim: true, args: ['/d', '/v:off', '/s', '/c', expect.any(String)] });
+  });
+  it.runIf(win)('.bat CLI도 찾지만 전부터 찾던 확장자가 먼저다', () => {
+    const at = join(dir, 'order');
+    mkdirSync(at);
+    const found = () => findCli('codex', { PATH: at });
+    for (const ext of ['.bat', '.ps1', '.cmd', '.exe']) {
+      writeFileSync(join(at, `codex${ext}`), '');
+      expect(found()).toBe(join(at, `codex${ext}`));
+    }
   });
 
   /** 프리셋 인자를 그대로 받는 모의 CLI */
