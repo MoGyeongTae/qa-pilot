@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { matchesFilter, type ComparisonView, type Diagnostic, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
-import { ChangeTag, Delta, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../Badges';
-import { BaselinePicker, ResultLanes, StepShots } from '../Compare';
-import { HealReview } from '../HealReview';
-import { StepList } from '../StepList';
-import { api, useStore } from '../store';
-import { ago, ENV_LABEL, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } from '../util';
+import { isFreeCacheResult, matchesFilter, type ComparisonView, type Diagnostic, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
+import { ChangeTag, Delta, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
+import { BaselinePicker, ResultLanes, StepShots } from '../components/Compare';
+import { HealReview } from '../components/HealReview';
+import { StepList } from '../components/StepList';
+import { api, runListKey, useStore } from '../store';
+import { ago, ENV_LABEL, formatDateTime, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } from '../util';
 
 const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
 const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty;
@@ -45,7 +45,7 @@ function CaseList({ rows, currentId, mixed, comparison }: { rows: ResultRow[]; c
         const on = r.id === currentId;
         return (
           <li key={r.id} className="border-b border-line last:border-b-0">
-            <button aria-current={on} title={r.caseTitle} className={`block w-full border-l-[3px] px-2.5 py-2 text-left text-xs -outline-offset-2 ${on ? 'border-l-info bg-canvas inset-ring inset-ring-info' : 'border-l-transparent hover:border-l-line'}`} onClick={() => void openResult(r.id, true)}>
+            <button aria-current={on} title={r.caseTitle} className={`block w-full border-l-[3px] px-2.5 py-2 text-left text-xs -outline-offset-2 ${on ? 'border-l-info bg-canvas inset-ring inset-ring-info' : 'border-l-transparent hover:border-l-line'}`} onClick={() => void openResult(r.id, 'case')}>
               <span className="flex items-center justify-between gap-1.5"><strong className="font-mono">{r.caseCode}{mixed && ` ${VIEWPORT_SHORT[r.viewport]}`}</strong><ResultBadge status={r.status} /></span>
               <span className="mt-0.5 line-clamp-2 break-words">{r.caseTitle}</span>
               <span className="mt-1 flex flex-wrap gap-1"><ModeTag mode={r.executionMode} usedAi={r.llmCalls > 0} />{change && <ChangeTag change={change} />}{r.healPending && <ReviewTag>검토 필요</ReviewTag>}</span>
@@ -129,19 +129,22 @@ function Detail({ result, run, comparison, wide }: { result: ResultDetail; run: 
 
 /** 실행 하나의 리포트: 필터와 비교 기준, 케이스 목록, 고른 케이스의 상세. */
 function RunReport({ result, run, comparison }: { result: ResultDetail; run: RunView; comparison: ComparisonView | null }) {
-  const { filter, openResult, openSite } = useStore();
+  const filter = useStore((s) => s.filter);
+  const openResult = useStore((s) => s.openResult);
+  const openSite = useStore((s) => s.openSite);
   const matching = (f: ResultFilter) => run.results.filter((r) => matchesFilter(f, r, comparison?.changes[r.id]));
   const rows = matching(filter);
   // 필터나 비교 기준이 바뀌거나 실행이 진행되어 보고 있던 케이스가 빠지면 첫 번째로 맞는 케이스를 연다.
   const next = rows.some((r) => r.id === result.id) ? undefined : rows[0]?.id;
-  useEffect(() => { if (next !== undefined) void openResult(next, true); }, [next, openResult]);
+  // 여는 도중에 기준을 바꾸면 그 요청은 버려지므로 비교가 바뀌어도 다시 연다.
+  useEffect(() => { if (next !== undefined) void openResult(next, 'filter'); }, [next, comparison, openResult]);
   const passed = run.results.filter((r) => r.status === 'passed').length;
-  const free = run.results.filter((r) => r.executionMode === 'cached' && r.llmCalls === 0 && r.status !== 'running' && r.status !== 'cancelled').length;
+  const free = run.results.filter((r) => isFreeCacheResult(r) && r.status !== 'running' && r.status !== 'cancelled').length;
   const single = run.results.length === 1;
   return (
     <>
       <Header title={`실행 리포트 · ${run.siteName} (${ENV_LABEL[run.envKind]})`}
-        sub={`${new Date(run.startedAt).toLocaleString('ko-KR')} · ${passed}/${run.results.length} 통과 · 캐시 0토큰 ${free}건${run.status === 'running' ? ' · 실행 중' : run.status === 'cancelled' ? ' · 중단됨' : ''}`}>
+        sub={`${formatDateTime(run.startedAt)} · ${passed}/${run.results.length} 통과 · 캐시 0토큰 ${free}건${run.status === 'running' ? ' · 실행 중' : run.status === 'cancelled' ? ' · 중단됨' : ''}`}>
         <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
       </Header>
       <section aria-label="필터와 비교 기준" className="card mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 text-xs">
@@ -168,9 +171,17 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
 }
 
 export function Report() {
-  const { result, resultRun, comparison, app, openResult } = useStore();
+  const result = useStore((s) => s.result);
+  const resultRun = useStore((s) => s.resultRun);
+  const comparison = useStore((s) => s.comparison);
+  const openResult = useStore((s) => s.openResult);
+  const listKey = useStore(runListKey);
   const [runs, setRuns] = useState<RunView[]>([]);
-  useEffect(() => { void api.listRuns().then(setRuns).catch(() => {}); }, [app?.latestResultId, result?.id]);
+  useEffect(() => {
+    let current = true;
+    api.listRuns().then((list) => { if (current) setRuns(list); }, () => {});
+    return () => { current = false; };
+  }, [listKey]);
   return (
     <>
       {result && resultRun ? <RunReport result={result} run={resultRun} comparison={comparison} /> : <Header title="실행 리포트" sub="실행 기록을 선택해 주세요." />}
@@ -183,7 +194,7 @@ export function Report() {
           return (
             <li key={r.id}>
               <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-hover ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
-                <span>{r.siteName} <span className="text-dim">· {ENV_LABEL[r.envKind]} · {new Date(r.startedAt).toLocaleString('ko-KR')}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
+                <span>{r.siteName} <span className="text-dim">· {ENV_LABEL[r.envKind]} · {formatDateTime(r.startedAt)}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
                 <Pill tone={r.results.length && passed === r.results.length ? 'ok' : 'err'}>{passed}/{r.results.length} 통과</Pill>
               </button>
             </li>

@@ -6,6 +6,9 @@ export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind,
 export const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
 export const VIEWPORT_KINDS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
 export const ENV_KINDS = ['local', 'staging', 'prod'] as const satisfies readonly EnvKind[];
+export const CONNECTIONS = ['api', 'cli'] as const satisfies readonly Settings['connection'][];
+export const DRAFT_MODES = ['auto', 'single'] as const satisfies readonly Settings['draftMode'][];
+export const OPENAI_APIS = ['auto', 'responses', 'chat'] as const satisfies readonly Settings['openaiApi'][];
 export type ResultStatus = CaseStatus | 'running';
 
 export interface EnvView {
@@ -263,6 +266,8 @@ export interface Settings {
   crawlDepth: number;
   crawlPages: number;
 }
+/** 설정을 저장하면서 OpenAI 키를 지운 이유. host_changed: API 서버가 바뀜, damaged: 저장된 설정이 손상되었거나 주소를 읽을 수 없어 이전 서버를 모름 */
+export type KeyClearReason = 'host_changed' | 'damaged';
 export interface AppState extends DashboardView {
   version: string;
   latestResultId: number | null;
@@ -341,7 +346,8 @@ export interface Api {
   startLogin(a: { envId: number }): Promise<void>;
   finishLogin(a: { save: boolean }): Promise<void>;
   clearSession(a: { envId: number }): Promise<void>;
-  saveSettings(a: Settings): Promise<{ keyCleared: boolean }>;
+  /** keyClearReason은 저장되어 있던 OpenAI 키를 실제로 지웠을 때만 값이 있다. */
+  saveSettings(a: Settings): Promise<{ keyClearReason: KeyClearReason | null }>;
   /** 다른 설정과 따로 바로 저장한다. */
   setTheme(a: { theme: ThemeId }): Promise<void>;
   setApiKey(a: { provider: ProviderKind; key: string }): Promise<void>;
@@ -369,6 +375,9 @@ export type Bridge = Api & { on<K extends keyof Events>(name: K, cb: (payload: E
 export type Envelope = { ok: true; value: unknown } | { ok: false; error: string };
 
 export const shotUrl = (runId: number, resultId: number, file: string) => `qa-shot://shot/${runId}/${resultId}/${file}`;
+
+/** AI를 한 번도 부르지 않은 캐시 실행인지. 캐시로 실행했어도 자가복구로 AI를 불렀으면 아니다. */
+export const isFreeCacheResult = (r: Pick<ResultRow, 'executionMode' | 'llmCalls'>): boolean => r.executionMode === 'cached' && r.llmCalls === 0;
 
 export type ResultFilter = 'all' | 'failed' | 'healed' | 'now_passing';
 /** 리포트의 필터에 맞는 결과인지. 취소되었거나 실행 중인 결과는 실패로 세지 않는다. */

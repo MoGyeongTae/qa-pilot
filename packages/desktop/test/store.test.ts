@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_MODELS, specHash, type CachedStep, type CaseRunResult, type CrawlResult, type ViewportKind } from '@qa-pilot/core';
+import { CLI_PRESETS, DEFAULT_MODELS, specHash, type CachedStep, type CaseRunResult, type CrawlResult, type ViewportKind } from '@qa-pilot/core';
+import { CONNECTIONS, DRAFT_MODES, OPENAI_APIS, PROVIDERS, VIEWPORT_KINDS } from '../src/shared/api';
 import { Store } from '../src/main/db';
 import { DbClient } from '../src/main/db/client';
 import { migrate } from '../src/main/db/schema';
@@ -61,6 +62,32 @@ describe('깨진 JSON', () => {
       ...defaults, headed: false, crawlPages: 9, models: { ...defaults.models, gemini: { run: 'g', draft: DEFAULT_MODELS.gemini.draft } },
       cli: { ...defaults.cli, preset: 'codex', models: { ...defaults.cli.models, codex: 'm' } },
     });
+  });
+  it.each([
+    ['connection', 'mcp'], ['provider', 'mistral'], ['draftMode', 'AUTO'], ['openaiApi', ''], ['defaultViewport', 'tablet'],
+  ])('%s가 고를 수 없는 값 %j이면 기본값으로 읽고 손상으로 알린다', (key, value) => {
+    const { settings: defaults, damaged } = store.readSettings();
+    expect(damaged).toBe(false);
+    put(JSON.stringify({ ...defaults, maxSteps: 7, [key]: value }));
+    expect(store.readSettings()).toEqual({ settings: { ...defaults, maxSteps: 7 }, damaged: true });
+  });
+  it('CLI 종류만 틀리면 나머지 CLI 설정은 그대로 읽는다', () => {
+    const { cli, ...rest } = store.getSettings();
+    const saved = { ...cli, paths: { ...cli.paths, codex: 'x' } };
+    put(JSON.stringify({ ...rest, cli: { ...saved, preset: 'codex2' } }));
+    expect(store.readSettings()).toEqual({ settings: { ...rest, cli: saved }, damaged: true });
+  });
+  it('고를 수 있는 값은 모두 손상이 아니다', () => {
+    const defaults = store.getSettings();
+    const all = [
+      ...CONNECTIONS.map((connection) => ({ connection })), ...PROVIDERS.map((provider) => ({ provider })), ...DRAFT_MODES.map((draftMode) => ({ draftMode })),
+      ...OPENAI_APIS.map((openaiApi) => ({ openaiApi })), ...VIEWPORT_KINDS.map((defaultViewport) => ({ defaultViewport })), ...CLI_PRESETS.map((preset) => ({ cli: { ...defaults.cli, preset } })),
+    ];
+    expect(all).toHaveLength(17);
+    for (const patch of all) {
+      put(JSON.stringify({ ...defaults, ...patch }));
+      expect(store.readSettings()).toEqual({ settings: { ...defaults, ...patch }, damaged: false });
+    }
   });
   it('저장한 설정은 그대로 돌아오고, 기본값을 고쳐도 다음 읽기에 섞이지 않는다', () => {
     const changed = { ...store.getSettings(), provider: 'openai' as const, openaiBaseUrl: 'http://127.0.0.1:1/v1', maxSteps: 3, failOnHardErrors: false };
@@ -180,5 +207,43 @@ describe('트랜잭션', () => {
       migrate(db);
       expect(db.raw.pragma('user_version', { simple: true })).toBe(4);
     } finally { db.close(); }
+  });
+});
+
+describe('저장소를 여는 도중의 실패', () => {
+  /** 연결이 남아 있으면 Windows에서는 이름을 바꿀 수 없고, 어디서나 WAL 파일이 남는다. */
+  const expectClosed = (path: string) => {
+    expect([existsSync(`${path}-wal`), existsSync(`${path}-shm`)]).toEqual([false, false]);
+    renameSync(path, `${path}.moved`);
+    renameSync(`${path}.moved`, path);
+  };
+  const failing = (sql: string) => {
+    const path = join(dir, 'failing.sqlite');
+    const db = new Database(path);
+    try { db.exec(sql); } finally { db.close(); }
+    return path;
+  };
+  const running = () => {
+    store.createRun(site().env, false, 'm');
+    store.close();
+    raw((d) => d.exec("CREATE TRIGGER fail BEFORE UPDATE ON test_runs BEGIN SELECT RAISE(ABORT, '정리 실패'); END"));
+    return file;
+  };
+  it.each([
+    ['마이그레이션', () => failing('CREATE TABLE test_cases (id INTEGER)'), /test_cases/],
+    ['더 새로운 버전', () => failing('PRAGMA user_version = 99'), /더 새로운 버전/],
+    ['남은 실행 정리', running, /정리 실패/],
+    ['DB가 아닌 파일', () => { const path = join(dir, 'text.sqlite'); writeFileSync(path, '데이터베이스가 아닌 파일 '.repeat(200)); return path; }, /not a database/],
+  ])('%s에서 실패하면 원래 오류를 던지고 파일을 놓아준다', (_name, make, error) => {
+    const path = make();
+    expect(() => new Store(path, () => null)).toThrow(error);
+    expectClosed(path);
+  });
+  it('닫는 것까지 실패해도 원래 오류를 던진다', () => {
+    const path = failing('PRAGMA user_version = 99');
+    const { close } = DbClient.prototype;
+    const spy = vi.spyOn(DbClient.prototype, 'close').mockImplementation(function (this: DbClient) { close.call(this); throw new Error('닫기 실패'); });
+    try { expect(() => new Store(path, () => null)).toThrow(/더 새로운 버전/); expect(spy).toHaveBeenCalledOnce(); } finally { spy.mockRestore(); }
+    expectClosed(path);
   });
 });

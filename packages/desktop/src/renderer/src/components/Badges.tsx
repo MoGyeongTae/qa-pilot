@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
-import type { ExecutionMode, ResultStatus, StatusChange } from '../../shared/api';
+import type { ExecutionMode, ResultStatus, StatusChange } from '../../../shared/api';
 
 /**
  * 배지는 세 계층이고 모양이 서로 다르다. 화면에서 클래스를 직접 조합하지 말고 여기 있는 것을 쓴다.
@@ -18,7 +18,7 @@ export const STATUS: Record<ResultStatus, { label: string; tone: Tone }> = {
 export const Pill = ({ tone, ...p }: Props & { tone: Tone }) => make(`badge b-${tone}`, p);
 export const ResultBadge = ({ status, children = STATUS[status].label, ...p }: Props & { status: ResultStatus }) => <Pill tone={STATUS[status].tone} {...p}>{children}</Pill>;
 /** 판정이 아닌 상태(세션, 환경 등). 판정과 헷갈리지 않도록 채우지 않는다. */
-export const InfoBadge = (p: Props) => make('badge b-plain', p);
+export const InfoBadge = (p: Props) => <Pill tone="muted" {...p} />;
 
 /** 실행 방식 표시. AI가 쓴 비용이 있었는지를 뜻한다. 캐시로 실행했어도 자가복구로 AI를 불렀으면 0토큰이 아니다. */
 const MODE = {

@@ -2,17 +2,11 @@
 // QA_PILOT_SHOT_DIR을 지정하면 6종 × 5개 화면과 모달·토스트를 그 폴더에 모두 캡처한다. .artifacts/screenshots/themes에는 4종의 주요 화면만 남긴다.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { _electron } from 'playwright';
-import { listen } from '../fixtures/listen.mjs';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { startFixture } from '../fixtures/server.mjs';
-import { dumpRun } from './dump-run.mjs';
+import { e2e, poll, shots } from './e2e-helpers.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 // 구현(themes.ts)을 불러오지 않고 확정 값을 따로 적어, 잘못 옮긴 색도 잡는다.
@@ -28,61 +22,46 @@ const PALETTE = {
 const IDS = Object.keys(PALETTE);
 const colorsOf = (id) => { const v = PALETTE[id][1].split(' '); assert.equal(v.length, KEYS.length); return Object.fromEntries(KEYS.map((k, i) => [k, v[i]])); };
 
-const root = join(import.meta.dirname, '..');
-const desktop = join(root, 'packages/desktop');
-const shots = join(root, '.artifacts/screenshots/themes');
-const tmp = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-theme-'));
-const allShots = process.env.QA_PILOT_SHOT_DIR || join(tmp, 'shots');
-const executablePath = createRequire(join(desktop, 'package.json'))('electron');
-const hook = join(import.meta.dirname, 'os-theme-hook.cjs');
-
-let app;
-const ok = (msg) => console.log(`  ✓ ${msg}`);
-const problems = [];
-async function open(name, env = {}) {
-  await app?.close();
-  app = await _electron.launch({ executablePath, args: ['-r', hook, desktop], env: { ...process.env, QA_PILOT_DATA_DIR: join(tmp, name), ...env } });
-  const page = await app.firstWindow();
-  page.setDefaultTimeout(20_000);
-  if (!env.QA_E2E_BLOCK_JS) {
-    page.on('pageerror', (e) => problems.push(e.message));
-    page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
-    await page.getByRole('navigation').waitFor();
+await e2e({ name: 'theme', done: '테마 E2E 통과' }, async (t) => {
+  const { tmp, ok, nav } = t;
+  const kept = join(shots, 'themes');
+  const allShots = process.env.QA_PILOT_SHOT_DIR || join(tmp, 'shots');
+  const dirOf = (name) => join(tmp, name);
+  const open = async (name, env = {}) => {
+    const blocked = !!env.QA_E2E_BLOCK_JS;
+    const page = await t.open({ dataDir: dirOf(name), env: { QA_E2E_OS: undefined, ...env }, watch: !blocked });
+    if (!blocked) await page.getByRole('navigation').waitFor();
+    return page;
+  };
+  const savedTheme = (name) => t.db((d) => d.prepare("SELECT value FROM app_settings WHERE key = 'theme'").get()?.value, dirOf(name));
+  const main = () => t.app.evaluate(({ nativeTheme, BrowserWindow }) => ({ source: nativeTheme.themeSource, bg: BrowserWindow.getAllWindows()[0].getBackgroundColor().toUpperCase() }));
+  const current = (page) => page.evaluate(() => document.documentElement.dataset.theme);
+  async function expectTheme(page, id, what) {
+    assert.equal(await current(page), id, what);
+    assert.deepEqual(await main(), { source: PALETTE[id][0], bg: colorsOf(id).bg }, what);
   }
-  return page;
-}
-const db = (name, f) => { const d = new DatabaseSync(join(tmp, name, 'qa-pilot.sqlite')); try { return f(d); } finally { d.close(); } };
-const savedTheme = (name) => db(name, (d) => d.prepare("SELECT value FROM app_settings WHERE key = 'theme'").get()?.value);
-const main = () => app.evaluate(({ nativeTheme, BrowserWindow }) => ({ source: nativeTheme.themeSource, bg: BrowserWindow.getAllWindows()[0].getBackgroundColor().toUpperCase() }));
-const current = (page) => page.evaluate(() => document.documentElement.dataset.theme);
-async function expectTheme(page, id, what) {
-  assert.equal(await current(page), id, what);
-  assert.deepEqual(await main(), { source: PALETTE[id][0], bg: colorsOf(id).bg }, what);
-}
-/** 화면 요소의 실제 계산된 색을 확정 값과 비교한다. pick: [이름, CSS 선택자, 속성, 토큰] */
-async function expectColors(page, id, pick) {
-  const wrong = await page.evaluate(([list, colors]) => {
-    const probe = document.body.appendChild(document.createElement('i'));
-    probe.style.transition = 'none';
-    const norm = (c) => { probe.style.color = c; return getComputedStyle(probe).color; };
-    const out = list.flatMap(([name, selector, prop, token]) => {
-      const el = document.querySelector(selector);
-      const got = el ? getComputedStyle(el)[prop] : '요소 없음';
-      return got === norm(colors[token]) ? [] : [`${name}: ${got} ≠ ${token} ${colors[token]}`];
-    });
-    probe.remove();
-    return out;
-  }, [pick, colorsOf(id)]);
-  assert.deepEqual(wrong, [], id);
-}
+  /** 화면 요소의 실제 계산된 색을 확정 값과 비교한다. pick: [이름, CSS 선택자, 속성, 토큰] */
+  async function expectColors(page, id, pick) {
+    const wrong = await page.evaluate(([list, colors]) => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.transition = 'none';
+      const norm = (c) => { probe.style.color = c; return getComputedStyle(probe).color; };
+      const out = list.flatMap(([name, selector, prop, token]) => {
+        const el = document.querySelector(selector);
+        const got = el ? getComputedStyle(el)[prop] : '요소 없음';
+        return got === norm(colors[token]) ? [] : [`${name}: ${got} ≠ ${token} ${colors[token]}`];
+      });
+      probe.remove();
+      return out;
+    }, [pick, colorsOf(id)]);
+    assert.deepEqual(wrong, [], id);
+  }
 
-const site = await startFixture();
-const llm = await startMockLlm();
-// 브라우저가 알려 주는 색 구성을 제목으로 드러내는 사이트. 스캔하면 사이트 이름이 된다.
-const scheme = createServer((_q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(`<!doctype html><title>x</title><h1>색 구성</h1><script>document.title = 'scheme-' + (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>`); });
-await listen(scheme);
+  const site = t.use(await startFixture());
+  const llm = t.use(await startMockLlm());
+  // 브라우저가 알려 주는 색 구성을 제목으로 드러내는 사이트. 스캔하면 사이트 이름이 된다.
+  const scheme = await t.serve((_q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(`<!doctype html><title>x</title><h1>색 구성</h1><script>document.title = 'scheme-' + (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>`); });
 
-try {
   // 1. 저장값이 없을 때의 기본값
   for (const os of ['light', 'dark']) {
     const page = await open(`default-${os}`, { QA_E2E_OS: os });
@@ -107,11 +86,10 @@ try {
   ok('허용되지 않은 테마 ID 9종 거부, DB·화면 그대로');
 
   // 3. 데이터 준비: 라이트에서 한 번 실행하고, 뒤에서 다크로 다시 실행해 비교한다
-  const nav = (name) => page.getByRole('navigation').getByRole('button', { name });
   const pickTheme = async (id) => {
     await page.locator(`label:has(input[name=theme][value=${id}])`).click();
     await page.waitForFunction((t) => document.documentElement.dataset.theme === t, id);
-    for (let i = 0; savedTheme('data') !== id; i++) { assert.ok(i < 50, `${id} 저장`); await page.waitForTimeout(50); }
+    await poll(() => savedTheme('data') === id, `${id} 저장`, 2500, 50);
   };
   await page.evaluate(async (url) => {
     const { settings } = await window.qa.getState();
@@ -124,13 +102,15 @@ try {
       return window.qa.startRun({ siteId: id, envId: s.lastEnvId, caseIds: s.suites.flatMap((x) => x.cases).map((c) => c.id), viewports: ['pc'], headed: false, forceAi: true }); // 두 번의 스크린샷을 비교하므로 같은 방식으로 실행한다
     }, siteId);
     await page.getByRole('heading', { name: /^TC-02 ·/ }).waitFor({ timeout: 90_000 });
-    await page.waitForFunction((id) => window.qa.getRun({ runId: id }).then((r) => r.status === 'done'), runId);
-    return page.evaluate((id) => window.qa.getRun({ runId: id }), runId);
+    await t.ended(runId);
+    const finished = await page.evaluate((id) => window.qa.getRun({ runId: id }), runId);
+    assert.equal(finished.status, 'done');
+    return finished;
   };
   const lightRun = await run();
 
   // 4. 6종 전환: 저장하지 않은 입력 유지 + 계산된 색
-  await nav(/설정/).click();
+  await nav(/설정/);
   const before = await page.evaluate(async () => (await window.qa.getState()).settings);
   await page.getByLabel('케이스당 최대 AI 스텝 (무한 루프 방지)').fill('33');
   await page.getByLabel('API Key (로컬 암호화 보관)').fill('unsaved-key');
@@ -181,7 +161,7 @@ try {
   assert.ok(stable(lightRun).length >= 1);
   assert.deepEqual(stable(darkRun).map(([n, d]) => [n, d.length]), stable(lightRun).map(([n, d]) => [n, d.length]));
   assert.ok(JSON.stringify(stable(darkRun)) === JSON.stringify(stable(lightRun)), '같은 화면의 스크린샷은 테마와 무관하게 같아야 한다');
-  const probe = await page.evaluate((url) => window.qa.scan({ url, include: [], exclude: [] }), `http://127.0.0.1:${scheme.address().port}/`);
+  const probe = await page.evaluate((url) => window.qa.scan({ url, include: [], exclude: [] }), scheme);
   assert.equal((await page.evaluate((id) => window.qa.getSite({ siteId: id }), probe.siteId)).name, 'scheme-light');
   await page.evaluate((id) => window.qa.deleteSite({ siteId: id }), probe.siteId);
   ok(`다크 테마에서도 대상 사이트는 prefers-color-scheme: light, 스크린샷 ${stable(lightRun).length}장이 라이트 때와 바이트까지 동일`);
@@ -198,18 +178,18 @@ try {
   for (const id of IDS) {
     // 앞 테마의 오류 토스트(8초)를 기다리지 않고 새로고침으로 지운다.
     await page.reload();
-    await nav(/설정/).click();
+    await nav(/설정/);
     await pickTheme(id);
     const dir = join(allShots, id);
     mkdirSync(dir, { recursive: true });
     const shot = async (name) => {
       await hiddenUserShot(page, join(dir, `${name}.png`));
-      if (keep[id]?.includes(name)) { mkdirSync(join(shots, id), { recursive: true }); copyFileSync(join(dir, `${name}.png`), join(shots, id, `${name}.png`)); }
+      if (keep[id]?.includes(name)) { mkdirSync(join(kept, id), { recursive: true }); copyFileSync(join(dir, `${name}.png`), join(kept, id, `${name}.png`)); }
     };
     const screens = {
-      settings: async () => {}, dashboard: () => nav(/통합 대시보드/).click(), workspace: () => nav(/월간 가계부/).click(),
-      report: async () => { await nav(/최근 실행 리포트/).click(); await page.getByRole('button', { name: /^TC-02/ }).click(); await page.locator('img[alt^="Step"]').evaluate((i) => i.decode()); },
-      zero: () => nav(/새 URL 추가/).click(),
+      settings: async () => {}, dashboard: () => nav(/통합 대시보드/), workspace: () => nav(/월간 가계부/),
+      report: async () => { await nav(/최근 실행 리포트/); await page.getByRole('button', { name: /^TC-02/ }).click(); await page.locator('img[alt^="Step"]').evaluate((i) => i.decode()); },
+      zero: () => nav(/새 URL 추가/),
     };
     for (const [name, go] of Object.entries(screens)) {
       await go();
@@ -239,18 +219,8 @@ try {
   ok('재실행 후 복원, renderer 스크립트가 돌기 전에도 테마 적용');
 
   // 9. DB의 알 수 없는 값
-  await app.close();
-  app = undefined;
-  db('data', (d) => d.prepare("UPDATE app_settings SET value = 'solarized' WHERE key = 'theme'").run());
+  await t.close();
+  t.db((d) => d.prepare("UPDATE app_settings SET value = 'solarized' WHERE key = 'theme'").run(), dirOf('data'));
   await expectTheme(await open('data', { QA_E2E_OS: 'dark' }), 'github-dark', '알 수 없는 값');
   ok('DB의 알 수 없는 테마는 OS 기본값으로 처리');
-  assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
-  console.log('테마 E2E 통과');
-} catch (e) {
-  await dumpRun(app);
-  throw e;
-} finally {
-  await app?.close().catch(() => {});
-  await Promise.all([site.close(), llm.close(), new Promise((r) => { scheme.closeAllConnections(); scheme.close(r); })]);
-  rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
-}
+});

@@ -29,11 +29,15 @@ interface UiState {
   scan: ScanProgress | null;
   run: RunProgress | null;
   toast: Toast | null;
+  /** 저장된 데이터를 다시 읽는다. 진행 중에 또 부르면 끝난 뒤 한 번 더 읽는다. 실패는 알림으로 보이고 던지지 않는다. */
   refresh(): Promise<void>;
   go(screen: Screen): void;
   openSite(siteId: number): Promise<void>;
-  /** 리포트를 연다. keepFilter는 리포트 안에서 옮길 때 쓰고, 그 밖에는 이 결과가 지금 필터에 가려지면 필터를 푼다. */
-  openResult(resultId: number, keepFilter?: boolean): Promise<void>;
+  /**
+   * 리포트를 연다. by가 open이면 이 결과가 지금 필터에 가려질 때 필터를 푼다.
+   * case: 리포트 안에서 사용자가 고른 케이스. filter: 보던 케이스가 목록에서 빠져 앱이 대신 여는 케이스.
+   */
+  openResult(resultId: number, by?: 'open' | 'case' | 'filter'): Promise<void>;
   /** 비교 기준 실행을 바꾼다. null이면 자동 */
   setBaseline(runId: number | null): Promise<void>;
   setEnv(envId: number): void;
@@ -43,8 +47,16 @@ interface UiState {
   attempt<T>(fn: () => Promise<T>): Promise<T | undefined>;
 }
 
-/** 리포트를 읽는 요청의 순번. 늦게 도착한 이전 요청이 나중에 고른 것을 덮어쓰지 않게 한다. */
-let reportSeq = 0;
+/** 사용자가 고른 이동(화면, 사이트, 결과, 비교 기준)의 순번. 응답이 어떤 순서로 와도 마지막 것만 반영한다. */
+let moveSeq = 0;
+/** 앱이 대신 여는 케이스의 순번. 사용자의 이동을 취소하지 않으며, 이동이 먼저 반영되면 버린다. */
+let autoSeq = 0;
+/** refresh를 부른 횟수. 이동하려고 읽는 동안 늘었으면 읽은 값이 이미 낡았을 수 있다. */
+let refreshCalls = 0;
+let refreshing: Promise<void> | null = null;
+let refreshAgain = false;
+/** 진행률 이벤트를 받은 횟수. 그보다 먼저 읽기 시작한 상태가 진행률을 되돌리지 않게 한다. */
+let runEvents = 0;
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -58,61 +70,146 @@ function paint(theme: ThemeId) {
   requestAnimationFrame(() => root.classList.remove('theme-switching'));
 }
 
+/** 아직 필요한 응답만 돌려준다. 늦게 온 것은 성공이든 실패든 버린다. */
+async function latest<T>(needed: () => boolean, read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    const value = await read();
+    return needed() ? value : undefined;
+  } catch (e) {
+    if (needed()) useStore.getState().notify('err', (e as Error).message);
+    return undefined;
+  }
+}
+
+/** 새로 고치지 못한 것을 알린다. 사용자가 직접 한 동작의 오류가 떠 있으면 덮어쓰지 않는다. */
+function reportRefresh(e: unknown) {
+  const { toast, notify } = useStore.getState();
+  console.error('refresh', e);
+  if (toast?.kind !== 'err') notify('err', `화면을 새로 고치지 못했습니다: ${(e as Error).message}`);
+}
+
+/** 앱 상태와, 보고 있는 사이트와 리포트를 다시 읽는다. 읽지 못한 부분은 마지막 화면을 그대로 둔다. */
+async function reload() {
+  const { getState: get, setState: set } = useStore;
+  // 읽는 동안 이 객체가 다른 것으로 바뀌었으면 사용자가 옮기며 더 늦게 읽은 것이므로 덮어쓰지 않는다.
+  const { site, result, resultRun, comparison } = get();
+  const events = runEvents;
+  let app = await api.getState();
+  const exists = (siteId: number) => app.sites.some((s) => s.id === siteId);
+  /** 읽지 못했으면 undefined. 사이트가 삭제되어 읽지 못한 것과 이미 떠난 화면의 실패는 알리지 않는다. */
+  const read = async <T>(siteId: number, showing: () => boolean, f: () => Promise<T>): Promise<T | undefined> => {
+    if (!exists(siteId)) return undefined;
+    try {
+      return await f();
+    } catch (e) {
+      app = await api.getState().catch(() => app);
+      if (exists(siteId) && showing()) reportRefresh(e);
+      return undefined;
+    }
+  };
+
+  const nextSite = site ? await read(site.id, () => get().screen === 'workspace' && get().site === site, () => api.getSite({ siteId: site.id })) : undefined;
+  // 실행 중에 연 리포트는 나머지 결과와 건수가 계속 바뀐다. 복구 제안은 워크스페이스에서도 처리할 수 있으므로 같은 실행의 다른 케이스에 남아 있어도 다시 읽는다.
+  const live = resultRun?.status === 'running';
+  const watching = live || result?.healPending || resultRun?.results.some((r) => r.healPending);
+  const onReport = () => get().screen === 'report' && get().result === result;
+  const readReport = <T>(f: () => Promise<T>) => read(resultRun!.siteId, onReport, f);
+  const nextResult = result && resultRun && watching ? await readReport(() => api.getResult({ resultId: result.id })) : undefined;
+  const [nextRun, nextComparison] = nextResult
+    ? await Promise.all([
+      readReport(() => api.getRun({ runId: nextResult.runId })),
+      live ? readReport(() => api.getComparison({ resultId: nextResult.id, baselineRunId: comparison?.selectedRunId ?? null })) : undefined,
+    ])
+    : [];
+
+  if (!get().app) paint(app.theme);
+  set((s) => {
+    const home: Screen = app.sites.length ? 'dashboard' : 'zero';
+    const next: Partial<UiState> = { app };
+    if (!s.app) Object.assign(next, { theme: app.theme, screen: home });
+    if (events === runEvents) next.run = app.run;
+    if (site && s.site === site) {
+      if (!exists(site.id)) {
+        next.site = null;
+        if (s.screen === 'workspace') next.screen = home;
+      } else if (nextSite) {
+        next.site = nextSite;
+        if (!nextSite.envs.some((e) => e.id === s.envId)) next.envId = nextSite.lastEnvId;
+      }
+    }
+    if (nextResult && s.result === result) {
+      next.result = nextResult;
+      if (nextRun && s.resultRun === resultRun) next.resultRun = nextRun;
+      if (nextComparison && s.comparison === comparison) next.comparison = nextComparison;
+    }
+    return next;
+  });
+}
+
 export const useStore = create<UiState>((set, get) => ({
   app: null, theme: null, screen: 'zero', site: null, envId: null, result: null, resultRun: null, comparison: null, filter: 'all', shotMode: 'side', shotSide: 'now', scan: null, run: null, toast: null,
 
-  async refresh() {
-    const app = await api.getState();
-    const current = get().site;
-    const alive = current && app.sites.some((s) => s.id === current.id);
-    const site = alive ? await api.getSite({ siteId: current.id }) : null;
-    // 보고 있는 리포트의 복구 제안이 다른 곳에서 처리되었을 수 있다. 지워진 결과면 그대로 둔다.
-    const shown = get().result;
-    const live = get().resultRun?.status === 'running';
-    // 복구 제안은 워크스페이스에서도 처리할 수 있으므로 같은 실행의 다른 케이스에 남아 있어도 다시 읽는다.
-    const reviewing = shown?.healPending || get().resultRun?.results.some((r) => r.healPending);
-    const seq = reportSeq;
-    const result = shown && (reviewing || live) ? await api.getResult({ resultId: shown.id }).catch(() => null) : null;
-    // 실행 중에 연 리포트는 나머지 결과와 건수가 계속 바뀐다.
-    const [resultRun, comparison] = result
-      ? await Promise.all([api.getRun({ runId: result.runId }).catch(() => null), live ? api.getComparison({ resultId: result.id, baselineRunId: get().comparison?.selectedRunId ?? null }).catch(() => null) : null])
-      : [null, null];
-    // 읽는 동안 사용자가 다른 사이트로 옮겼다면 덮어쓰지 않는다.
-    set((s) => ({
-      app, run: app.run,
-      ...(result && s.result?.id === result.id ? { result, ...(seq === reportSeq ? { ...(resultRun ? { resultRun } : {}), ...(comparison ? { comparison } : {}) } : {}) } : {}),
-      ...(s.site?.id === current?.id ? { site, ...(site && !site.envs.some((e) => e.id === s.envId) ? { envId: site.lastEnvId } : {}) } : {}),
-      ...(s.screen === 'workspace' && !site && s.site?.id === current?.id ? { screen: app.sites.length ? 'dashboard' as const : 'zero' as const } : {}),
-    }));
+  refresh() {
+    refreshCalls++;
+    if (refreshing) { refreshAgain = true; return refreshing; }
+    refreshing = (async () => {
+      try {
+        do { refreshAgain = false; await reload().catch(reportRefresh); } while (refreshAgain);
+      } finally {
+        refreshing = null;
+      }
+    })();
+    return refreshing;
   },
-  go: (screen) => set({ screen }),
+  go(screen) {
+    moveSeq++;
+    autoSeq++;
+    set({ screen });
+  },
   async openSite(siteId) {
-    await get().attempt(async () => {
-      const site = await api.getSite({ siteId });
-      set((s) => ({ site, screen: 'workspace', envId: s.site?.id === siteId && site.envs.some((e) => e.id === s.envId) ? s.envId : site.lastEnvId }));
-    });
+    const seq = ++moveSeq;
+    const calls = refreshCalls;
+    const site = await latest(() => seq === moveSeq, () => api.getSite({ siteId }));
+    if (!site) return;
+    autoSeq++;
+    set((s) => ({ site, screen: 'workspace', envId: s.site?.id === siteId && site.envs.some((e) => e.id === s.envId) ? s.envId : site.lastEnvId }));
+    if (calls !== refreshCalls) void get().refresh();
   },
-  async openResult(resultId, keepFilter = false) {
-    await get().attempt(async () => {
-      const seq = ++reportSeq;
+  async openResult(resultId, by = 'open') {
+    const auto = by === 'filter';
+    const seq = auto ? ++autoSeq : ++moveSeq;
+    const needed = () => seq === (auto ? autoSeq : moveSeq);
+    const calls = refreshCalls;
+    const read = await latest(needed, async () => {
       const result = await api.getResult({ resultId });
-      const resultRun = await api.getRun({ runId: result.runId });
+      if (!needed()) return undefined;
       // 고른 기준은 같은 실행의 다른 케이스를 볼 때만 유지한다.
-      const sameRun = get().resultRun?.id === resultRun.id;
+      const sameRun = get().resultRun?.id === result.runId;
       const baselineRunId = sameRun ? (get().comparison?.selectedRunId ?? null) : null;
-      const comparison = await get().attempt(() => api.getComparison({ resultId, baselineRunId })) ?? null;
-      if (seq !== reportSeq) return;
-      const row = resultRun.results.find((r) => r.id === resultId);
-      const hidden = !keepFilter && !(sameRun && row && matchesFilter(get().filter, row, comparison?.changes[resultId]));
-      set({ result, resultRun, comparison, screen: 'report', ...(hidden ? { filter: 'all' } : {}) });
+      const [resultRun, compared] = await Promise.all([api.getRun({ runId: result.runId }), api.getComparison({ resultId, baselineRunId }).catch((e: Error) => e)]);
+      return { result, resultRun, compared, sameRun };
     });
+    if (!read) return;
+    if (!auto) autoSeq++;
+    const { result, resultRun, compared, sameRun } = read;
+    // 비교를 읽지 못해도 리포트는 보여 준다.
+    const comparison = compared instanceof Error ? null : compared;
+    if (compared instanceof Error) get().notify('err', compared.message);
+    const row = resultRun.results.find((r) => r.id === resultId);
+    const hidden = by === 'open' && !(sameRun && row && matchesFilter(get().filter, row, comparison?.changes[resultId]));
+    set({ result, resultRun, comparison, screen: 'report', ...(hidden ? { filter: 'all' } : {}) });
+    if (calls !== refreshCalls) void get().refresh();
   },
   async setBaseline(baselineRunId) {
     const resultId = get().result?.id;
     if (resultId === undefined) return;
-    const seq = ++reportSeq;
-    const comparison = await get().attempt(() => api.getComparison({ resultId, baselineRunId }));
-    if (comparison && seq === reportSeq) set({ comparison });
+    const seq = ++moveSeq;
+    const calls = refreshCalls;
+    const comparison = await latest(() => seq === moveSeq && get().result?.id === resultId, () => api.getComparison({ resultId, baselineRunId }));
+    if (!comparison) return;
+    autoSeq++;
+    set({ comparison });
+    if (calls !== refreshCalls) void get().refresh();
   },
   setEnv: (envId) => set({ envId }),
   async setTheme(theme) {
@@ -148,6 +245,7 @@ export async function init() {
   const { getState: get, setState: set } = useStore;
   api.on('scan', (scan) => set({ scan }));
   api.on('run', (p) => {
+    runEvents++;
     if (!('finished' in p)) return set({ run: p });
     set({ run: null });
     if (p.error) get().notify('err', `실행이 중단되었습니다: ${p.error}`);
@@ -159,7 +257,8 @@ export async function init() {
     if (login) get().notify(login.saved ? 'ok' : 'err', login.saved ? '로그인 세션을 저장했습니다.' : '로그인 세션을 저장하지 않았습니다.');
   });
   await get().refresh();
-  const theme = get().app?.theme;
-  if (theme) { paint(theme); set({ theme }); }
-  set({ screen: get().app?.sites.length ? 'dashboard' : 'zero' });
 }
+
+/** 실행 기록 목록을 다시 읽어야 하는 때를 나타내는 값. 실행이 시작되거나 끝나고 복구 제안이 처리되면 바뀌고, 같은 실행의 케이스를 옮겨 다니면 그대로다. */
+export const runListKey = (s: Pick<UiState, 'app' | 'run'>): string =>
+  [s.app?.latestResultId, s.run?.runId, s.app?.pendingHeals.map((h) => h.resultId)].join('|');

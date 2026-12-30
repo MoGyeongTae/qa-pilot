@@ -1,11 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { shotUrl, type ComparisonView, type ResultDetail, type RunView } from '../../shared/api';
+import { isFreeCacheResult, shotUrl, type ComparisonView, type ResultDetail, type RunView } from '../../../shared/api';
 import { ChangeSummary, ChangeTag, Delta, InfoBadge, ModeTag, modeLabel, ResultBadge, STATUS } from './Badges';
-import { useStore } from './store';
-import { seconds, VIEWPORT_LABEL } from './util';
+import { useStore } from '../store';
+import { formatDateTime, seconds, VIEWPORT_LABEL } from '../util';
 
 type Baseline = NonNullable<ComparisonView['baseline']>;
-const at = (ms: number) => new Date(ms).toLocaleString('ko-KR');
 const signed = (n: number, text: string) => (n > 0 ? `+${text}` : n < 0 ? `-${text}` : '변화 없음');
 
 function apiText({ baseline: b, current: c }: Baseline['api']): string {
@@ -44,7 +43,7 @@ export function BaselinePicker({ comparison: { runs, selectedRunId, changes } }:
       <label className="flex min-w-0 items-center gap-2"><strong className="shrink-0">비교 기준</strong>
         <select className="input min-w-0 max-w-[330px]" value={selectedRunId ?? ''} onChange={(e) => void setBaseline(e.target.value ? Number(e.target.value) : null)}>
           <option value="">자동 (케이스별 직전 완료 결과)</option>
-          {runs.map((r) => <option key={r.runId} value={r.runId}>{r.passed === r.total ? '✅ ' : ''}{at(r.startedAt)} · {r.passed}/{r.total} {r.passed === r.total ? '전부 통과' : '통과'}{r.hasCase ? '' : ' · 이 케이스 없음'}</option>)}
+          {runs.map((r) => <option key={r.runId} value={r.runId}>{r.passed === r.total ? '✅ ' : ''}{formatDateTime(r.startedAt)} · {r.passed}/{r.total} {r.passed === r.total ? '전부 통과' : '통과'}{r.hasCase ? '' : ' · 이 케이스 없음'}</option>)}
         </select>
       </label>
       <ChangeSummary kinds={['new_failure', 'still_failing']} changes={Object.values(changes)} />
@@ -75,14 +74,13 @@ const LINE = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5';
 export function ResultLanes({ result, run, comparison }: { result: ResultDetail; run: RunView; comparison: ComparisonView | null }) {
   const b = comparison?.baseline;
   const change = comparison?.changes[result.id];
-  const free = result.executionMode !== 'ai' && result.llmCalls === 0;
   const cautions = b ? notes(b, result) : [];
   return (
     <section aria-label="실행과 비교 요약" className="card flex flex-col gap-2 p-3 text-xs select-text">
       <Lane label="실행 정보">
         <div className={LINE}>
           <ResultBadge status={result.status} />
-          <ModeTag mode={result.executionMode} usedAi={result.llmCalls > 0} title={free ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`} />
+          <ModeTag mode={result.executionMode} usedAi={result.llmCalls > 0} title={isFreeCacheResult(result) ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`} />
           <span>{result.steps.length}스텝 · LLM {result.llmCalls}회 · {VIEWPORT_LABEL[result.viewport]}</span>
           {!b && <span>{result.apiCount !== null && `API ${result.apiCount}회 · `}소요 {seconds(result.durationMs)}</span>}
         </div>
@@ -97,7 +95,7 @@ export function ResultLanes({ result, run, comparison }: { result: ResultDetail;
               <span className="flex flex-wrap items-center gap-1.5">{apiText(b.api)}{b.api.surge && <Delta tone="warn" title="기준보다 2배 이상, 3회 이상 늘었습니다.">⚠ API 급증</Delta>}</span>
               <span>{durationText(b.duration)}</span>
             </div>
-            <p className="mt-1.5 text-[11px]">기준: {at(b.startedAt)} 결과{b.runCancelled && <> <InfoBadge title="도중에 취소된 실행에서 이 케이스만 먼저 완료한 결과입니다. 비교 기준 목록에는 완료된 실행만 나옵니다.">중단된 실행</InfoBadge></>}{b.errors && <> · 기존 오류 {b.errors.keptKinds}종 · 사라진 오류 {b.errors.goneKinds}종</>}</p>
+            <p className="mt-1.5 text-[11px]">기준: {formatDateTime(b.startedAt)} 결과{b.runCancelled && <> <InfoBadge title="도중에 취소된 실행에서 이 케이스만 먼저 완료한 결과입니다. 비교 기준 목록에는 완료된 실행만 나옵니다.">중단된 실행</InfoBadge></>}{b.errors && <> · 기존 오류 {b.errors.keptKinds}종 · 사라진 오류 {b.errors.goneKinds}종</>}</p>
             {cautions.length > 0 && <ul className="mt-1 list-disc pl-4 text-[11px]" aria-label="비교할 때 주의할 점">{cautions.map((n) => <li key={n}>{n}</li>)}</ul>}
           </>
         )}
@@ -127,7 +125,8 @@ function Frame({ label, url, state, children }: { label?: string; url: string; s
 
 /** 스텝의 화면. 비교 기준이 있으면 이전 화면과 나란히 보거나 번갈아 본다. */
 export function StepShots({ result, index, baseline, state }: { result: ResultDetail; index: number; baseline: ComparisonView['baseline']; state: ReactNode }) {
-  const { shotMode, shotSide } = useStore();
+  const shotMode = useStore((s) => s.shotMode);
+  const shotSide = useStore((s) => s.shotSide);
   const step = result.steps[index]!;
   const mobile = result.viewport === 'mobile';
   const before = baseline?.steps[index];

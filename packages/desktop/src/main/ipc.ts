@@ -1,6 +1,6 @@
 import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, redactText } from '@qa-pilot/core';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { API_METHODS, ENV_KINDS, PROVIDERS, VIEWPORT_KINDS, type Api, type Envelope, type ProviderKind, type Settings } from '../shared/api';
+import { API_METHODS, CONNECTIONS, DRAFT_MODES, ENV_KINDS, OPENAI_APIS, PROVIDERS, VIEWPORT_KINDS, type Api, type Envelope, type ProviderKind, type Settings } from '../shared/api';
 import { THEME_IDS } from '../shared/themes';
 import type { Service } from './service';
 import { applyTheme } from './theme';
@@ -32,7 +32,7 @@ function settings(v: unknown): Settings {
   const m = obj(o.models);
   const model = (p: ProviderKind) => { const x = obj(m[p]); return { run: text(x.run, 200, '모델 이름', true), draft: text(x.draft, 200, '초안 모델 이름', true) }; };
   const openaiBaseUrl = text(o.openaiBaseUrl, 500, 'API 주소');
-  const connection = oneOf(o.connection, ['api', 'cli']);
+  const connection = oneOf(o.connection, CONNECTIONS);
   const c = obj(o.cli);
   const preset = oneOf(c.preset, CLI_PRESETS);
   const each = (v: unknown, f: (x: unknown, active: boolean) => string) => { const x = obj(v); return Object.fromEntries(CLI_PRESETS.map((p) => [p, f(x[p], connection === 'cli' && p === preset)])) as Settings['cli']['paths']; };
@@ -47,9 +47,9 @@ function settings(v: unknown): Settings {
     connection, cli,
     provider: oneOf(o.provider, PROVIDERS),
     models: { anthropic: model('anthropic'), gemini: model('gemini'), openai: model('openai') },
-    draftMode: oneOf(o.draftMode, ['auto', 'single']),
+    draftMode: oneOf(o.draftMode, DRAFT_MODES),
     openaiBaseUrl: openaiBaseUrl ? checkBaseUrl(openaiBaseUrl) : '',
-    openaiApi: oneOf(o.openaiApi, ['auto', 'responses', 'chat']),
+    openaiApi: oneOf(o.openaiApi, OPENAI_APIS),
     maxSteps: int(o.maxSteps, 1, 50, '최대 스텝'),
     timeoutSec: int(o.timeoutSec, 10, 1800, '타임아웃'),
     slowApiMs: int(o.slowApiMs, 100, 60_000, '지연 API 기준'),
