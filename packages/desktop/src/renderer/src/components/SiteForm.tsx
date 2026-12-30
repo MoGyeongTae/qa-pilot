@@ -7,7 +7,9 @@ const HINT: Record<EnvKind, string> = { local: 'http://localhost:3000', staging:
 
 /** 사이트 직접 등록과 편집에 함께 쓴다. */
 export function SiteForm({ site, onClose }: { site?: SiteSummary; onClose: () => void }) {
-  const { attempt, openSite, go } = useStore();
+  const attempt = useStore((s) => s.attempt);
+  const openSite = useStore((s) => s.openSite);
+  const go = useStore((s) => s.go);
   const [name, setName] = useState(site?.name ?? '');
   const [urls, setUrls] = useState<Record<EnvKind, string>>(() => {
     const init = { local: '', staging: '', prod: '' };

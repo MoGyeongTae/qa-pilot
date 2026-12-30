@@ -370,6 +370,9 @@ export type Envelope = { ok: true; value: unknown } | { ok: false; error: string
 
 export const shotUrl = (runId: number, resultId: number, file: string) => `qa-shot://shot/${runId}/${resultId}/${file}`;
 
+/** AI를 한 번도 부르지 않은 캐시 실행인지. 캐시로 실행했어도 자가복구로 AI를 불렀으면 아니다. */
+export const isFreeCacheResult = (r: Pick<ResultRow, 'executionMode' | 'llmCalls'>): boolean => r.executionMode === 'cached' && r.llmCalls === 0;
+
 export type ResultFilter = 'all' | 'failed' | 'healed' | 'now_passing';
 /** 리포트의 필터에 맞는 결과인지. 취소되었거나 실행 중인 결과는 실패로 세지 않는다. */
 export function matchesFilter(filter: ResultFilter, r: Pick<ResultRow, 'status' | 'executionMode' | 'llmCalls' | 'healPending'>, change: StatusChange | undefined): boolean {

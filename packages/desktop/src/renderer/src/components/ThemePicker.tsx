@@ -3,7 +3,8 @@ import { useStore } from '../store';
 
 /** 설정 폼 밖에 둔다. 고르면 바로 저장되며, 폼에서 저장하지 않은 값과 섞이지 않아야 한다. */
 export function ThemePicker() {
-  const { theme, setTheme } = useStore();
+  const theme = useStore((s) => s.theme);
+  const setTheme = useStore((s) => s.setTheme);
   return (
     <section className="card mb-3 p-3.5" aria-labelledby="theme-title">
       <h2 id="theme-title" className="mb-2.5 text-[13px] font-bold">테마 <span className="text-[11px] font-normal text-dim">고르면 바로 적용되고 저장됩니다.</span></h2>

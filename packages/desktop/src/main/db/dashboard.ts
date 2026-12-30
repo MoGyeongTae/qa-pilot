@@ -1,5 +1,5 @@
 import { mostNotable, statusChange, type EnvKind, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import { VIEWPORT_KINDS, type DashboardView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SiteSummary } from '../../shared/api';
+import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SiteSummary } from '../../shared/api';
 import type { CacheStore } from './cache';
 import type { DbClient } from './client';
 import { AUTO_BASELINE, COMPLETED, ENV_ORDER, type EnvRow } from './schema';
@@ -119,7 +119,7 @@ function failuresOf(latest: Map<number, LatestRow[]>): FailureView[] {
 /** 최근 결과가 모두 통과한 케이스인지. 통과하지 못한 행이 앞에 온다. */
 const isPassed = (rows: LatestRow[]) => rows[0]!.status === 'passed';
 /** 최근 결과가 모두 AI를 부르지 않은 캐시 실행인 케이스인지 */
-const isFree = (rows: LatestRow[]) => rows.every((r) => r.execution_mode === 'cached' && r.llm_calls === 0);
+const isFree = (rows: LatestRow[]) => rows.every((r) => isFreeCacheResult({ executionMode: r.execution_mode, llmCalls: r.llm_calls }));
 /** 사이트 카드와 같은 케이스별 최근 결과를 모두 합한다. 증감은 최근 결과마다 직전 결과가 있는 케이스만 양쪽에서 똑같이 센다. */
 function overviewOf(latest: Map<number, LatestRow[]>): Overview {
   const cases = [...latest.values()];
