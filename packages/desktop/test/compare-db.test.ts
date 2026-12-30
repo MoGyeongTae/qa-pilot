@@ -58,8 +58,23 @@ describe('자동 기준', () => {
     const s = site();
     const stopped = play(s, [[0, 'failed'], [1, 'cancelled']], { status: 'cancelled' });
     const now = play(s, [[0, 'passed'], [1, 'passed']]);
-    expect(auto(now.ids[0]!).baseline?.resultId).toBe(stopped.ids[0]);
+    expect(auto(now.ids[0]!)).toMatchObject({ baseline: { resultId: stopped.ids[0], runId: stopped.runId, runCancelled: true }, runs: [] });
     expect(auto(now.ids[0]!).changes).toEqual({ [now.ids[0]!]: 'now_passing', [now.ids[1]!]: 'first' });
+  });
+  it('완료된 실행의 결과가 기준이면 중단된 실행이라고 하지 않는다', () => {
+    const s = site();
+    const done = play(s, [[0, 'passed']]);
+    const now = play(s, [[0, 'failed']]);
+    expect(auto(now.ids[0]!).baseline?.runCancelled).toBe(false);
+    expect(store.getComparison(now.ids[0]!, done.runId).baseline?.runCancelled).toBe(false);
+  });
+  it('실행 중인 실행에서 끝난 결과는 기준으로 쓰지 않는다', () => {
+    const s = site();
+    const done = play(s, [[0, 'passed']]);
+    play(s, [[0, 'failed'], [1, 'running']], { status: null });
+    const now = play(s, [[0, 'failed']]);
+    expect(auto(now.ids[0]!)).toMatchObject({ baseline: { runId: done.runId }, changes: { [now.ids[0]!]: 'new_failure' } });
+    expect(store.getSite(s.id).suites[0]!.cases[0]!.latest?.change).toMatchObject({ kind: 'new_failure', resultId: now.ids[0] });
   });
   it('사이트·환경·뷰포트가 다르면 비교하지 않는다', () => {
     const s = site();
@@ -158,6 +173,39 @@ describe('비교 내용', () => {
   });
 });
 
+describe('부분 손상', () => {
+  const keep = steps(3);
+  const write = (id: number, column: 'steps_json' | 'heals_json', value: unknown) => raw((d) => d.prepare(`UPDATE run_results SET ${column} = ? WHERE id = ?`).run(value === null ? null : JSON.stringify(value), id));
+  it.each<[string, object]>([
+    ['소요 시간 없음', { durationMs: undefined }], ['소요 시간이 null', { durationMs: null }], ['소요 시간이 글자', { durationMs: '10' }],
+    ['주소 없음', { url: undefined }], ['주소가 숫자', { url: 1 }], ['상태 없음', { status: undefined }], ['모르는 상태', { status: 'passed' }],
+  ])('%s인 스텝만 빼고 알린다', (_name, broken) => {
+    const s = site();
+    const { ids } = play(s, [[0, 'failed']]);
+    write(ids[0]!, 'steps_json', [keep[0], { ...keep[1], ...broken }, keep[2]]);
+    expect(store.getResult(ids[0]!)).toMatchObject({ damaged: true, steps: [{ index: 1 }, { index: 3 }], initialStep: 1 });
+  });
+  it('v0.1부터 저장해 온 형식은 손상이 아니다', () => {
+    const s = site();
+    const { ids } = play(s, [[0, 'failed']]);
+    const { screenshot: _, ...noShot } = keep[0]!;
+    write(ids[0]!, 'steps_json', [{ ...noShot, durationMs: 0, url: '', source: 'system' }, { ...keep[1], status: 'error', error: '이유', source: 'ai' }]);
+    expect(store.getResult(ids[0]!)).toMatchObject({ damaged: false, steps: [{ index: 1 }, { index: 2 }] });
+  });
+  it('복구 기록만 깨져도 알리고, 기록이 없는 것은 손상이 아니다', () => {
+    const s = site();
+    const { ids } = play(s, [[0, 'failed']]);
+    const heal = { stepIndex: 2, intent: 'a', beforeLocator: { by: 'text', value: 'x' }, beforeText: 'x', reason: '' };
+    const read = (value: unknown) => { write(ids[0]!, 'heals_json', value); const r = store.getResult(ids[0]!); return [r.damaged, r.heals.length, r.steps.length]; };
+    expect(read(null)).toEqual([false, 0, 3]);
+    expect(read([heal])).toEqual([false, 1, 3]);
+    expect(read([heal, { stepIndex: 3 }])).toEqual([true, 1, 3]);
+    expect(read({})).toEqual([true, 0, 3]);
+    raw((d) => d.prepare("UPDATE run_results SET heals_json = '{깨짐' WHERE id = ?").run(ids[0]));
+    expect(store.getResult(ids[0]!)).toMatchObject({ damaged: true, heals: [], steps: [{}, {}, {}] });
+  });
+});
+
 describe('워크스페이스', () => {
   const latest = (s: ReturnType<typeof site>) => store.getSite(s.id).suites.flatMap((x) => x.cases).map((c) => c.latest);
   it('최근 실행의 여러 뷰포트 중 신규 실패를 먼저 보인다', () => {
@@ -168,6 +216,16 @@ describe('워크스페이스', () => {
     expect(a).toMatchObject({ id: now.ids[1], status: 'failed', change: { kind: 'new_failure', resultId: now.ids[0], viewport: 'pc', envKind: 'local' } });
     expect(a!.change!.baselineAt).toBe(raw((d) => d.prepare('SELECT started_at FROM run_results WHERE id = ?').pluck().get(before.ids[0])));
     expect(b).toMatchObject({ status: 'passed', change: { kind: 'now_passing' } });
+  });
+  it('실행 중에 먼저 끝난 케이스도 최근 결과로 보이고, 기준 시각이 리포트와 같다', () => {
+    const s = site();
+    const stopped = play(s, [[0, 'passed'], [1, 'cancelled']], { status: 'cancelled' });
+    raw((d) => d.prepare('UPDATE run_results SET started_at = 5000 WHERE id = ?').run(stopped.ids[0]));
+    const live = play(s, [[0, 'failed'], [1, 'running']], { status: null });
+    const [a, b] = latest(s);
+    expect(a).toMatchObject({ id: live.ids[0], status: 'failed', change: { kind: 'new_failure', baselineAt: 5000 } });
+    expect(auto(live.ids[0]!).baseline).toMatchObject({ startedAt: 5000, runCancelled: true });
+    expect(b).toBeNull();
   });
   it('다른 환경의 결과나 취소된 기록과 비교하지 않는다', () => {
     const s = site();

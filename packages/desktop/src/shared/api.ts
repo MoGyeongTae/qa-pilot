@@ -174,8 +174,11 @@ export interface ComparisonView {
     runId: number;
     status: ResultStatus;
     startedAt: number;
+    /** 기준 결과는 완료됐지만 그 실행은 도중에 취소됐는지. 자동 기준에서만 나오고, 직접 고르는 목록에는 없는 실행이다. */
+    runCancelled: boolean;
     stepCount: number;
     executionMode: ExecutionMode;
+    llmCalls: number;
     /** 현재 스텝과 같은 순서. 기준에 기록된 스텝이 없으면 null */
     steps: (BaselineStep | null)[];
   }) | null;
