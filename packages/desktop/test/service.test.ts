@@ -265,11 +265,11 @@ describe('예상 오류', () => {
     await vi.waitFor(() => service.addExpectedError(id, 0));
     expect(rules(s.id)).toEqual([[{ kind: 'http', status: 403, pattern: '/api/admin' }]]);
   });
-  it('읽지 못한 예상 오류 줄이 있으면 이유를 알리고 아무것도 가져오지 않는다', async () => {
+  it.each([['예상 오류', '- 예상 오류: HTTP 200 /x'], ['세션', '- 세션: "끝이 없음']])('읽지 못한 %s 줄이 있으면 이유를 알리고 아무것도 가져오지 않는다', async (_name, line) => {
     const s = site(1);
     const file = join(dir, 'qa-spec.md');
-    writeFileSync(file, '## 새 그룹\n- TC-90: 새 케이스\n  - 예상 오류: HTTP 200 /x\n');
-    await expect(service.importSpec(s.id, file)).rejects.toThrow(/예상 오류를 읽지 못해 가져오지 않았습니다/);
+    writeFileSync(file, `## 새 그룹\n- TC-90: 새 케이스\n  ${line}\n`);
+    await expect(service.importSpec(s.id, file)).rejects.toThrow(/^체크리스트 형식을 읽지 못해 가져오지 않았습니다\. 3번째 줄/);
     expect(service.store.getSite(s.id).suites).toHaveLength(1);
   });
 });

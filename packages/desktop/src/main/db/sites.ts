@@ -1,4 +1,4 @@
-import { describeRule, formatCode, hostKey, inferEnvKind, matchesRule, parseExpectedErrors, ruleFromDiagnostic, specHash, type CrawlResult, type ExpectedErrorRule, type QaSpec, type QaSuite, type SessionChoice } from '@qa-pilot/core';
+import { describeRule, formatCode, hostKey, inferEnvKind, matchesRule, originKey, parseExpectedErrors, ruleFromDiagnostic, specHash, type CrawlResult, type ExpectedErrorRule, type QaSpec, type QaSuite, type SessionChoice } from '@qa-pilot/core';
 import { GUEST, MAX_PROFILES, MEMO_MAX, NAME_MAX, type CaseInput, type CaseSession, type CaseView, type EnvInput, type Settings, type SiteDetail, type SuiteView } from '../../shared/api';
 import { isThemeId, type ThemeId } from '../../shared/themes';
 import { MISSING, newEnvKey, newProfileKey } from '../keys';
@@ -8,8 +8,6 @@ import { isRecord, parseJson, readDiagnostics, readRules, type DbClient } from '
 import type { Dashboard } from './dashboard';
 import { DEFAULT_SETTINGS, ENV_ORDER, SETTING_CHOICES, type CaseRow, type Choices, type EnvRow, type ProfileRow, type RunCaseRow } from './schema';
 
-/** 주소가 바뀌어도 로그인 세션을 그대로 쓸 수 있는지. 기본 포트를 적거나 생략한 것과 www 유무는 같은 주소로 본다. */
-const originKey = (url: string) => `${new URL(url).protocol}//${hostKey(url)}`;
 const ENV_NAME = { local: 'Local', staging: 'Staging', prod: 'Prod' } as const;
 
 /** 설정, 사이트, 환경, 세션 프로필, 체크리스트 */

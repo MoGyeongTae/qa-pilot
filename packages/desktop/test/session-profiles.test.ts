@@ -369,6 +369,64 @@ describe('스캔', () => {
     await expect(service.scan('http://qa.a.test/', [], [], s.env().id)).rejects.toThrow("a: QA 환경의 '관리자' 세션에 로그인이 필요합니다.");
     expect(crawlSite).not.toHaveBeenCalled();
   });
+
+  describe('http와 https', () => {
+    /** 스캔하고, 크롤러에 넘긴 쿠키와 화면에 알린 환경·세션을 돌려준다. */
+    const scan = async (url: string, envId: number | null = null) => {
+      await service.setApiKey('anthropic', 'k');
+      vi.mocked(generateChecklist).mockResolvedValue({ suites: [] } as never);
+      vi.mocked(crawlSite).mockImplementationOnce(async (o) => {
+        o.onProgress?.({ path: '/', visited: 0, queued: 0, maxPages: 1 });
+        return { title: 'a', origin: '', finalUrl: url, favicon: null, map: { site: 'a', base: url, pages: [], api: [] }, stats: { pages: 1, duplicatesSkipped: 0, failed: [], mapChars: 1 } };
+      });
+      const { siteId } = await service.scan(url, [], [], envId);
+      const { target } = events.filter(([n]) => n === 'scan').at(-1)![1] as { target: { envName: string | null; session: { name: string } } };
+      return { siteId, cookie: (vi.mocked(crawlSite).mock.lastCall![0].storageState as StorageState | undefined)?.cookies[0]!.value, env: target.envName, session: target.session.name, ai: vi.mocked(generateChecklist).mock.lastCall?.[2]?.env };
+    };
+    /** 환경마다 로그인해 둔 사이트. 쿠키의 값은 환경 이름이다. */
+    const loggedIn = async (list: [name: string, url: string, production: boolean][]) => {
+      const { siteId } = service.createSite('b', list.map(([name, url, production]) => ({ name, url, production })));
+      const { key } = service.saveProfile(siteId, null, '관리자', '', null);
+      const envs = service.store.listEnvs(siteId);
+      for (const e of envs) { service.selectSession(e.id, key); await login(e.id, key, e.name); }
+      return { siteId, last: (name: string) => sql(`UPDATE sites SET last_env_id = ${envs.find((e) => e.name === name)!.id}`), id: (name: string) => envs.find((e) => e.name === name)!.id };
+    };
+
+    it('https에 로그인한 세션을 http 스캔에 쓰지 않고 비로그인으로 알린다. 같은 사이트에 이어지고 운영 환경 보호도 남는다', async () => {
+      const s = await loggedIn([['운영', 'https://www.b.test/', true]]);
+      expect(await scan('http://b.test/')).toEqual({ siteId: s.siteId, cookie: undefined, env: null, session: '비로그인', ai: 'prod' });
+      expect(await scan('https://b.test:443/')).toMatchObject({ cookie: '운영', env: '운영', session: '관리자' });
+    });
+    it('같은 호스트에 둘 다 있으면 마지막에 쓴 환경과 상관없이 스킴이 맞는 환경의 세션을 쓴다', async () => {
+      const s = await loggedIn([['평문', 'http://b.test/', false], ['보안', 'https://b.test/', true]]);
+      s.last('보안');
+      expect(await scan('http://www.b.test:80/')).toMatchObject({ cookie: '평문', env: '평문' });
+      s.last('평문');
+      expect(await scan('https://b.test/')).toMatchObject({ cookie: '보안', env: '보안' });
+    });
+    it('스킴까지 같은 환경이 여럿이면 마지막에 쓴 환경을 고르고, 포트가 다르면 등록하지 않은 주소다', async () => {
+      const s = await loggedIn([['하나', 'https://b.test/a', true], ['둘', 'https://b.test/b', true]]);
+      s.last('둘');
+      expect(await scan('https://b.test/')).toMatchObject({ cookie: '둘', env: '둘' });
+      expect(await scan('https://b.test:8443/')).toMatchObject({ cookie: undefined, env: null });
+    });
+    it('맞는 환경이 없고 같은 호스트에 운영 환경이 하나라도 있으면 AI에 운영 환경으로 알린다', async () => {
+      const s = await loggedIn([['검증', 'https://b.test/qa', false], ['운영', 'https://b.test/', true]]);
+      s.last('검증');
+      expect(await scan('http://b.test/')).toMatchObject({ cookie: undefined, env: null, ai: 'prod' });
+    });
+    it('고른 환경과 스킴이 다르면 거부하고 요청하지 않는다', async () => {
+      const s = await loggedIn([['운영', 'https://b.test/', true]]);
+      await expect(service.scan('http://b.test/', [], [], s.id('운영'))).rejects.toThrow('스캔할 주소가 고른 환경의 주소와 다릅니다.');
+      expect(crawlSite).not.toHaveBeenCalled();
+    });
+  });
+  it('실패해도 스캔이 끝났다고 알린다', async () => {
+    vi.mocked(crawlSite).mockRejectedValueOnce(new Error('끝'));
+    const before = events.length;
+    await expect(service.scan('http://new.test/', [], [])).rejects.toThrow('끝');
+    expect([events.slice(before).at(-1)?.[0], service.getState().scanning]).toEqual(['changed', false]);
+  });
 });
 
 describe('보관 기한', () => {
@@ -447,6 +505,15 @@ describe('모두 삭제', () => {
     await s.login(key, 'again');
     await service.checkSessions();
     expect(s.view().envs[0]!.sessions[0]!.status).toBe('ready');
+  });
+  it('세는 동안 사라진 쓰다 만 임시 파일은 개수에 넣지 않지만, 남은 파일은 모두 지운다', async () => {
+    const s = site();
+    await s.login(s.profile('관리자'), 'v');
+    plain('98/prod/storageState.json.tmp');
+    plain('97/unknown/leftover.txt');
+    expect(await service.countSessions()).toEqual({ total: 1, unavailable: 0 });
+    await service.clearAllSessions();
+    expect(existsSync(join(dir, 'sessions'))).toBe(false);
   });
   it('일부가 남으면 실패로 알리고, 나머지는 지운다', async () => {
     const s = site();

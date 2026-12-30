@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
+  crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, originKey, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
   type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type ExecutionMode, type LlmProvider, type LoginSession, type StorageState,
 } from '@qa-pilot/core';
 import {
@@ -130,8 +130,8 @@ export class Service {
     const abort = (this.scanAbort = new AbortController());
     try {
       const s = this.store.getSettings();
-      const known = envId === null ? this.envForScan(hostKey(url)) : this.store.getEnv(envId);
-      if (envId !== null && known!.host !== hostKey(url)) throw new Error('스캔할 주소가 고른 환경의 주소와 다릅니다.');
+      const known = envId === null ? this.envForScan(url) : this.store.getEnv(envId);
+      if (envId !== null && originKey(known!.base_url) !== originKey(url)) throw new Error('스캔할 주소가 고른 환경의 주소와 다릅니다.');
       const session = known ? (await this.fixSessions([{ env: known, uses: [{ key: known.session_key, code: null }] }]))[0]!.get(known.session_key)! : { tag: GUEST_TAG, state: null };
       const target: ScanProgress['target'] = { envName: known?.name ?? null, session: session.tag };
       const result = await crawlSite({
@@ -146,30 +146,34 @@ export class Service {
       const base = new URL(result.finalUrl);
       base.search = '';
       const siteId = this.store.upsertScan(result, base.toString(), known?.id ?? null);
+      // 스킴만 달라 맞는 환경이 없어도 같은 호스트의 운영 환경은 실제 서비스다. 어느 환경에 이어졌든 보호한다.
+      const guarded = !known && this.store.listEnvs(siteId).some((e) => e.host === hostKey(base) && isProduction(e));
       this.emit('changed', {});
       let draftError: string | null = null;
       if (this.store.nextNumber(siteId) === 1) {
         this.emit('scan', { target, stage: 'draft', percent: 68, message: '인터랙션 요약본으로 LLM 1회 초안 생성 중...', detail: `${result.stats.pages}개 페이지 → ${result.stats.mapChars.toLocaleString()}자로 압축` });
         try {
-          await this.draft(siteId, abort.signal);
+          await this.draft(siteId, abort.signal, guarded);
         } catch (e) {
           if (abort.signal.aborted) throw e;
           draftError = (e as Error).message;
         }
       }
       this.emit('scan', { target, stage: 'done', percent: 100, message: '사이트 카테고리 자동 생성 완료! 워크스페이스로 이동합니다.', detail: '' });
-      this.emit('changed', {});
       return { siteId, draftError };
     } finally {
       this.scanAbort = null;
+      this.emit('changed', {});
     }
   }
   cancelScan() { this.scanAbort?.abort(); }
-  /** 한 사이트에 같은 주소의 환경이 여럿이면 마지막에 쓴 환경을 고른다. */
-  private envForScan(host: string): EnvRow | undefined {
-    const first = this.store.findEnvByHost(host);
-    const last = first && this.store.defaultEnv(first.site_id);
-    return last?.host === host ? last : first;
+  /** 로그인 세션이 다른 스킴으로 새지 않도록 스킴까지 같은 환경만 찾는다. 여럿이면 마지막에 쓴 환경을 고른다. */
+  private envForScan(url: URL): EnvRow | undefined {
+    const siteId = this.store.findEnvByHost(hostKey(url))?.site_id;
+    if (siteId === undefined) return undefined;
+    const same = this.store.listEnvs(siteId).filter((e) => originKey(e.base_url) === originKey(url));
+    const last = this.store.defaultEnv(siteId);
+    return same.find((e) => e.id === last?.id) ?? same[0];
   }
 
   async generateDraft(siteId: number): Promise<{ added: number }> {
@@ -182,11 +186,12 @@ export class Service {
       this.emit('changed', {});
     }
   }
-  private async draft(siteId: number, signal: AbortSignal): Promise<number> {
+  /** guarded면 기본 환경과 상관없이 AI에 운영 환경으로 알린다. */
+  private async draft(siteId: number, signal: AbortSignal, guarded = false): Promise<number> {
     const map = this.store.getScanMap(siteId);
     if (!map) throw new Error('먼저 URL 스캔을 실행해 주세요.');
     const env = this.store.defaultEnv(siteId);
-    const { suites } = await generateChecklist(await this.provider('draft'), map, { signal, ...(env ? { env: aiEnv(env) } : {}) });
+    const { suites } = await generateChecklist(await this.provider('draft'), map, { signal, ...(guarded ? { env: 'prod' as const } : env ? { env: aiEnv(env) } : {}) });
     return this.store.addSuites(siteId, suites);
   }
 
@@ -250,7 +255,7 @@ export class Service {
   async importSpec(siteId: number, file: string) {
     if (statSync(file).size > 1_000_000) throw new Error('파일이 너무 큽니다. (최대 1MB)');
     const spec = parseQaSpec(await readFile(file, 'utf8'));
-    if (spec.problems) throw new Error(`예상 오류를 읽지 못해 가져오지 않았습니다. ${spec.problems.slice(0, 3).join(' ')}${spec.problems.length > 3 ? ` 외 ${spec.problems.length - 3}건` : ''}`);
+    if (spec.problems) throw new Error(`체크리스트 형식을 읽지 못해 가져오지 않았습니다. ${spec.problems.slice(0, 3).join(' ')}${spec.problems.length > 3 ? ` 외 ${spec.problems.length - 3}건` : ''}`);
     if (!spec.suites.length) throw new Error('파일에서 체크리스트를 찾지 못했습니다.');
     const result = this.store.importSpec(siteId, spec);
     this.emit('changed', {});
@@ -335,7 +340,9 @@ export class Service {
   async countSessions(): Promise<{ total: number; unavailable: number }> {
     const keys = this.sessions.stored();
     await this.sessions.check(keys);
-    return { total: keys.length, unavailable: keys.filter((k) => this.sessions.view(k).status === 'unavailable').length };
+    // 쓰다 만 임시 파일은 확인하면서 지워지므로 세지 않는다.
+    const count = (f: (s: SessionStatus) => boolean) => keys.filter((k) => f(this.sessions.view(k).status)).length;
+    return { total: count((s) => s !== 'none'), unavailable: count((s) => s === 'unavailable') };
   }
   /** 등록되지 않은 사이트의 것까지 모두 지운다. 프로필과 케이스의 지정은 그대로 둔다. */
   async clearAllSessions(): Promise<void> {
