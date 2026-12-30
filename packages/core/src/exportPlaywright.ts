@@ -247,7 +247,7 @@ export function exportPlaywright(input: PlaywrightExport, hidden: ExportSecrets)
     w.see(c.suite);
     const known = c.session && sessions.get(c.session.id);
     const session = c.session && (known ?? sessionCode(w, c.session, sessions.size, baseUrl));
-    const group = w.lit([VIEWPORT_NAME[c.viewport], ...(c.session ? [oneLine(c.session.name)] : [])].join(' · '));
+    const group = w.at('세션 이름').lit([VIEWPORT_NAME[c.viewport], ...(c.session ? [oneLine(c.session.name)] : [])].join(' · '));
     w.at('케이스 코드나 제목').see(c.code);
     w.see(c.title);
     const problem = stepProblem(c.steps, baseUrl, secrets, short) ?? secretIn(w, secrets);

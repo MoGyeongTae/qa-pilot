@@ -104,6 +104,11 @@ describe('비밀 값', () => {
     expect(attempt).toThrow(where);
     expect(attempt).not.toThrow(TOKEN);
   });
+  it('세션 이름에 있으면 이유에 세션 이름만 적는다', () => {
+    const session = { ...admin, name: `관리자 ${TOKEN}` };
+    const { excluded } = make([item({ session }), item({ session: { ...session, headerNames: [] } })], {}, [TOKEN]);
+    expect(excluded.map((x) => x.reason.split('에 ')[0])).toEqual(['세션 이름', '세션 이름']);
+  });
   it('API 키와, 등록하지 않았어도 토큰 모양인 값을 찾는다', () => {
     expect(make([item({ title: 'custom-key-000 확인' })], {}, [], ['custom-key-000']).code).toBeNull();
     expect(make([item({ title: 'sk-abcdefgh12345678' })]).excluded[0]!.reason).toContain('제목');

@@ -108,7 +108,7 @@ const urlIs = (path: string${from}): Check => ({
     u.sessions && ts`
 /** 로그인 상태와 인증 헤더를 읽을 환경 변수의 이름입니다. 값은 이 파일에 적지 마세요. */
 interface Session { name: string; storageState?: string; headers?: Record<string, string> }`,
-    u.headers && HEADERS,
+    u.headers && headersCode(u.errors),
     // ── 조작 ──
     ts`
 /** 테스트가 조작하는 화면입니다. 새 탭이 열리면 page가 그 탭으로 바뀝니다. */
@@ -377,11 +377,13 @@ ${when(u.rules, `    const matched = this.rules.filter((rule) => matches(rule, f
   ].filter((x) => x !== false).join('\n\n');
 }
 
-const HEADERS = ts`
+/** maskErrors는 오류를 모아 문구로 남기는지다. 남기지 않으면 값을 가리는 코드도 쓰지 않는다. */
+const headersCode = (maskErrors: boolean) => when(maskErrors, ts`
 /** 붙인 헤더의 값입니다. 사이트가 오류 문구에 되돌려 보내도 결과에 남기지 않습니다. */
 const VALUES = new Set<string>();
-const hideValues = (text: string) => [...VALUES].reduce((out, value) => out.split(value).join("••••••"), text);
-
+/** 긴 값부터 가립니다. 짧은 값이 긴 값의 앞부분이면 나머지가 남기 때문입니다. */
+const hideValues = (text: string) => [...VALUES].sort((a, b) => b.length - a.length).reduce((out, value) => out.split(value).join("••••••"), text);
+`) + ts`
 /**
  * 등록한 사이트로 가는 요청에만 인증 헤더를 붙입니다. 리다이렉트의 단계마다 주소를 확인하므로, 외부로 이어져도 값을 보내지 않습니다.
  * route.continue({ headers })나 extraHTTPHeaders로 바꾸지 마세요. 외부에도 값을 보냅니다. Chromium 계열의 브라우저에서만 동작합니다.
@@ -389,23 +391,28 @@ const hideValues = (text: string) => [...VALUES].reduce((out, value) => out.spli
 async function sendHeaders(browser: Browser, names: Record<string, string>): Promise<() => Promise<void>> {
   const own = Object.entries(names).map(([name, env]) => ({ name, value: process.env[env] ?? "" }));
   if (!own.length) return async () => {};
-  for (const { value } of own) for (const part of [value, value.replace(/^\S+\s+/, "")]) if (part.length >= 6) VALUES.add(part);
-  const isTarget = (url: string) => inSite(url) && new URL(url).protocol === new URL(BASE_URL).protocol;
+${when(maskErrors, '  for (const { value } of own) for (const part of [value, value.replace(/^\\S+\\s+/, "")]) if (part.length >= 6) VALUES.add(part);')}  const isTarget = (url: string) => inSite(url) && new URL(url).protocol === new URL(BASE_URL).protocol;
   const cdp = await browser.newBrowserCDPSession();
-  cdp.on("Fetch.requestPaused", ({ requestId, networkId, request: { url, method, headers } }) => {
-    const sent = Object.entries(headers).map(([name, value]) => ({ name, value }));
-    const valueOf = (name: string) => sent.find((h) => h.name.toLowerCase() === name)?.value;
-    const isOwn = (h: { name: string }) => own.some((o) => o.name.toLowerCase() === h.name.toLowerCase());
-    const origin = valueOf("origin");
-    const from = origin && origin !== "null" ? origin : valueOf("referer");
-    // 외부 화면이 보낸 요청과 CORS 확인 요청에는 붙이지 않습니다.
-    const attach = networkId !== undefined && method !== "OPTIONS" && isTarget(url) && (from === undefined || isTarget(from));
-    const leaked = !attach && sent.some((h) => isOwn(h) && own.some((o) => o.value === h.value));
-    // 쿠키와 Referer는 빼고 넘겨야 브라우저가 리다이렉트의 단계마다 다시 정합니다.
-    const rest = sent.filter((h) => !isOwn(h) && !["cookie", "referer"].includes(h.name.toLowerCase()));
-    cdp.send("Fetch.continueRequest", { requestId, ...(attach || leaked ? { headers: attach ? [...rest, ...own] : rest } : {}) })
-      .catch(() => cdp.send("Fetch.failRequest", { requestId, errorReason: "Failed" }).catch(() => {}));
+  cdp.on("Fetch.requestPaused", async ({ requestId, networkId, request }) => {
+    try {
+      const { url, method, headers } = request;
+      const sent = Object.entries(headers).map(([name, value]) => ({ name, value }));
+      const valueOf = (name: string) => sent.find((h) => h.name.toLowerCase() === name)?.value;
+      const isOwn = (h: { name: string }) => own.some((o) => o.name.toLowerCase() === h.name.toLowerCase());
+      const origin = valueOf("origin");
+      const from = origin && origin !== "null" ? origin : valueOf("referer");
+      // 외부 화면이 보낸 요청과 CORS 확인 요청에는 붙이지 않습니다.
+      const attach = networkId !== undefined && method !== "OPTIONS" && isTarget(url) && (from === undefined || isTarget(from));
+      const leaked = !attach && sent.some((h) => isOwn(h) && own.some((o) => o.value === h.value));
+      // 쿠키와 Referer는 빼고 넘겨야 브라우저가 리다이렉트의 단계마다 다시 정합니다.
+      const rest = sent.filter((h) => !isOwn(h) && !["cookie", "referer"].includes(h.name.toLowerCase()));
+      await cdp.send("Fetch.continueRequest", { requestId, ...(attach || leaked ? { headers: attach ? [...rest, ...own] : rest } : {}) });
+    } catch {
+      // 붙일지 정하지 못한 요청은 헤더 없이 보내지 않고 실패시킵니다.
+      await cdp.send("Fetch.failRequest", { requestId, errorReason: "Failed" }).catch(() => {});
+    }
   });
   await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
-  return () => cdp.detach();
+  // 브라우저가 먼저 닫혔어도 원래 실패 이유만 남깁니다.
+  return () => cdp.detach().catch(() => {});
 }`;

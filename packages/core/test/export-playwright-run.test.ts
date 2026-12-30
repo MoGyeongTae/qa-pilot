@@ -16,6 +16,7 @@ let own: Recorder;
 let ext: Recorder;
 let results: SpecResult[] = [];
 let raw = '';
+let types = '';
 
 const STATUSES = [301, 302, 303, 307, 308];
 const KINDS = ['img', 'frame', 'get', 'post'];
@@ -27,7 +28,8 @@ const HEADERS_ONLY: PlaywrightSession = { id: 'h', name: '토큰', login: false,
 const BOTH: PlaywrightSession = { id: 'b', name: '관리자', login: true, headerNames: ['X-Tenant-Key'] };
 const item = (code: string, session: PlaywrightSession | null, ...steps: CachedStep[]): PlaywrightCase => ({ suite: '세션', code, title: code, viewport: 'pc', steps, expectedErrors: [], session });
 
-const build = (cases: PlaywrightCase[]) => exportPlaywright({ siteName: '사이트', envName: 'Local', baseUrl: own.url, at: 0, fileName: 'a.spec.ts', timeoutMs: 60_000, policy: { failOn4xx: false }, cases }, { headerValues: [BEARER, 'tenant-9f2c7a11'], apiKeys: [] }).code!;
+const OFF = { failOnHardErrors: false, failOn4xx: false, failOnConsoleError: false };
+const build = (cases: PlaywrightCase[], policy: Partial<typeof OFF> = { failOn4xx: false }) => exportPlaywright({ siteName: '사이트', envName: 'Local', baseUrl: own.url, at: 0, fileName: 'a.spec.ts', timeoutMs: 60_000, policy, cases }, { headerValues: [BEARER, 'tenant-9f2c7a11'], apiKeys: [] }).code!;
 const named = (code: string, name: string) => new RegExp(`QA_${name}\\w+`).exec(code)![0];
 const result = (code: string) => results.find((r) => r.title.startsWith(`[${code} `))!;
 
@@ -42,9 +44,11 @@ beforeAll(async () => {
     if (path === '/in') return void res.writeHead(302, { location: '/landed' }).end();
     if (path === '/echo') return void res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' }).end(`<script>throw new Error('거절: ${String(req.headers.authorization).replace('Bearer ', '')}')</script>`);
     if (path === '/who') return html(res, `<p>쿠키 ${req.headers.cookie ?? '없음'} / 헤더 ${req.headers.authorization || req.headers['x-tenant-key'] ? '있음' : '없음'}</p>`);
-    if (path !== '/all') return html(res, '<p>화면</p><a href="/popup" target="_blank">새 탭</a>');
-    html(res, `<p>화면</p><img src="${ext.url}/direct.png"><iframe src="${ext.url}/frame"></iframe><img src="/back-img">` + STATUSES.map((s) => `<img src="/out-${s}-img"><iframe src="/out-${s}-frame"></iframe>
-      <script>fetch('/out-${s}-get').catch(()=>{});fetch('/out-${s}-post',{method:'POST',body:'a'}).catch(()=>{})</script>`).join('') + `<script>fetch('/in');fetch('/preflight',{method:'OPTIONS'})</script>`);
+    if (!path.startsWith('/all')) return html(res, '<p>화면</p><a href="/popup" target="_blank">새 탭</a>');
+    // 오류 판정을 끈 파일의 요청은 주소 끝의 -off로 구분한다.
+    const off = path.slice('/all'.length);
+    html(res, `<p>화면</p><img src="${ext.url}/direct.png"><iframe src="${ext.url}/frame"></iframe><img src="/back-img${off}">` + STATUSES.map((s) => `<img src="/out-${s}-img${off}"><iframe src="/out-${s}-frame${off}"></iframe>
+      <script>fetch('/out-${s}-get${off}').catch(()=>{});fetch('/out-${s}-post${off}',{method:'POST',body:'a'}).catch(()=>{})</script>`).join('') + `<script>fetch('/in${off}');fetch('/preflight${off}',{method:'OPTIONS'})</script>`);
   });
   const state = join(secret, 'state.json');
   writeFileSync(state, JSON.stringify({ cookies: [{ name: 'auth', value: LOGIN, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' }], origins: [] }));
@@ -59,11 +63,15 @@ beforeAll(async () => {
   const missing = build([item('NOENV', { ...BOTH, id: 'x', name: '운영자' }, go('/never'), see('화면')), item('GUEST2', null, go('/who'), see('쿠키 없음 / 헤더 없음'))]);
   const env = { [named(code, 'HEADER_AUTHORIZATION')]: BEARER, [named(code, 'HEADER_X_TENANT')]: 'tenant-9f2c7a11', [named(code, 'STORAGE_STATE')]: state };
   ws.write('session.spec.ts', code);
+  const off = build([item('OFF', HEADERS_ONLY, go('/all-off'), wait, see('화면')), ...STATUSES.map((s) => item(`OFFNAV${s}`, HEADERS_ONLY, go(`/out-${s}-nav-off`), see('화면')))], OFF);
+  ws.write('off.spec.ts', off);
+  // 시간 초과나 비정상 종료처럼, 정리하기 전에 브라우저가 이미 닫힌 경우다.
+  ws.write('closed.spec.ts', build([item('CLOSED', HEADERS_ONLY, go('/'), see('화면'))]).replace('await app.check(sees("화면"));', 'const browser = app.page.context().browser();\n    if (browser) { await browser.close(); throw new Error("원래 실패 이유"); }\n    await app.check(sees("화면"));'));
   ws.write('missing.spec.ts', missing);
   // 다른 주소로 돌리면 그 주소를 등록한 사이트로 본다.
   ws.write('base.spec.ts', build([item('BASE', null, go('/'), see('화면'))]).replaceAll(own.url, 'http://127.0.0.1:9'));
-  const [types, main, moved] = await Promise.all([ws.typecheck(), ws.test(['session', 'missing'], env), ws.test(['base'], { BASE_URL: own.url })]);
-  if (types) throw new Error(types);
+  const [checked, main, moved] = await Promise.all([ws.typecheck(), ws.test(['session', 'missing', 'off', 'closed'], env), ws.test(['base'], { BASE_URL: own.url })]);
+  types = checked;
   results = [...main.results, ...moved.results];
   raw = main.raw;
 }, 180_000);
@@ -72,6 +80,8 @@ afterAll(async () => {
   ws.close();
   rmSync(secret, { recursive: true, force: true });
 });
+
+it('strict tsc를 통과한다', () => expect(types).toBe(''));
 
 describe('인증 헤더를 붙이는 헬퍼', () => {
   const has = (path: string) => own.of(path).map((s) => s.headers.authorization === BEARER);
@@ -84,6 +94,20 @@ describe('인증 헤더를 붙이는 헬퍼', () => {
     }
     expect(ext.seen.length).toBeGreaterThanOrEqual(STATUSES.length * 5 + 3);
     expect(ext.seen.filter((s) => holds(s, TOKEN, 'tenant-9f2c7a11', LOGIN))).toEqual([]);
+  });
+  it('오류 판정을 모두 끈 파일에서도 등록한 사이트에는 붙이고 외부에는 보내지 않는다', () => {
+    expect(result('OFF').status, result('OFF').error).toBe('passed');
+    expect(has('/all-off')).toEqual([true]);
+    for (const s of STATUSES) for (const kind of [...KINDS, 'nav']) {
+      const path = `/out-${s}-${kind}-off`;
+      expect([path, has(path), ext.of(path).map((x) => holds(x, TOKEN))]).toEqual([path, [true], [false]]);
+    }
+  });
+  it('정리하기 전에 브라우저가 닫혔어도 원래 실패 이유만 남는다', () => {
+    const { status, error } = result('CLOSED');
+    expect(status).toBe('failed');
+    expect(error).toContain('원래 실패 이유');
+    expect(error).not.toMatch(/detach|has been closed/);
   });
   it('등록한 사이트에는 리다이렉트 뒤와 새 탭에도 붙이고, 외부 화면이 보낸 요청에는 붙이지 않는다', () => {
     for (const path of ['/all', '/in', '/landed', '/back-img', '/home/back-img', '/popup']) expect([path, has(path)]).toEqual([path, [true]]);
