@@ -139,7 +139,7 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
     /** 실행이 끝나고 화면의 진행 표시까지 사라질 때를 기다린다. */
     ended: (runId, ms) => poll(() => t.qa(async (id) => (await window.qa.getRun({ runId: id })).status !== 'running' && !(await window.qa.getState()).run, runId), '실행이 끝나지 않았다', ms),
     async shot(file) {
-      if (calm) await page.getByRole('alert').waitFor({ state: 'detached' });
+      if (calm) await page.locator('[role="alert"].fixed').waitFor({ state: 'detached' });
       await page.mouse.move(640, 5);
       await hiddenUserShot(page, join(shots, `${file}.png`));
     },
@@ -147,7 +147,7 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
     async themes(file) {
       const dir = process.env.QA_PILOT_SHOT_DIR;
       if (!dir) return;
-      if (calm) await page.getByRole('alert').waitFor({ state: 'detached' });
+      if (calm) await page.locator('[role="alert"].fixed').waitFor({ state: 'detached' });
       for (const theme of THEMES) {
         await t.qa((id) => { document.documentElement.dataset.theme = id; }, theme);
         await page.waitForTimeout(300);
