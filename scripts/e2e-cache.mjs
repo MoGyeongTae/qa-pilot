@@ -1,24 +1,8 @@
 // 스텝 캐시를 실제 Electron 앱으로 확인한다: v0.1 DB 이전 → 캐시 생성 → 0토큰 재실행 → 강제 AI → 문구 수정 무효화 → 요소 변경 실패 → PC·모바일 분리 → 잔존 데이터 검증 불가 → 첫 화면만 보는 케이스.
 // 자가복구는 끄고 확인한다(켠 상태는 e2e-heal.mjs). 모의 LLM과 이 파일의 작은 사이트만 쓰고, 임시 데이터 폴더를 지우고 끝난다.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { _electron } from 'playwright';
-import { listen } from '../fixtures/listen.mjs';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
-import { dumpRun } from './dump-run.mjs';
-import { hiddenUserShot } from './hide-user.mjs';
-
-const root = join(import.meta.dirname, '..');
-const desktop = join(root, 'packages/desktop');
-const shots = join(root, '.artifacts/screenshots');
-const dataDir = mkdtempSync(join(tmpdir(), 'qa-pilot-e2e-cache-'));
-const dbFile = join(dataDir, 'qa-pilot.sqlite');
-const KEY = 'test-only-key-0123456789';
+import { e2e, KEY, loadSchema, poll } from './e2e-helpers.mjs';
 
 // 링크 이름과 상세 제목을 바꿀 수 있는 상품 사이트. Local과 Prod 두 곳에 띄운다.
 const look = { title: '상품', link: '상품 1', heading: '상품 상세' };
@@ -28,66 +12,47 @@ const LEDGER = `<!doctype html><html lang="ko"><title>가계부</title><style>bo
 <label>항목명 <input id="t"></label> <label>금액 <input id="a"></label> <button id="b">지출 추가</button><ul id="list"></ul>
 <script>const load = async () => { list.innerHTML = (await (await fetch('/api/ledger')).json()).map((i) => '<li>' + i + '</li>').join(''); };
 b.onclick = async () => { await fetch('/api/ledger', { method: 'POST', body: t.value + ' · ' + Number(a.value).toLocaleString('ko-KR') + '원' }); load(); }; load();</script></html>`;
-const serve = async () => {
-  const server = createServer(async (req, res) => {
-    if (req.url === '/api/ledger') {
-      let body = '';
-      for await (const c of req) body += c;
-      if (body && !ledger.broken) ledger.items.push(body);
-      return res.end(JSON.stringify(ledger.items));
-    }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    if (req.url === '/ledger') return res.end(LEDGER);
-    const detail = req.url.startsWith('/product/');
-    res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : look.title}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p><a href="/product/1">${look.link}</a></p><p><a href="/product/2">상품 2</a></p>`}</html>`);
-  });
-  return { url: `http://127.0.0.1:${await listen(server)}/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+const shop = async (req, res) => {
+  if (req.url === '/api/ledger') {
+    let body = '';
+    for await (const c of req) body += c;
+    if (body && !ledger.broken) ledger.items.push(body);
+    return res.end(JSON.stringify(ledger.items));
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  if (req.url === '/ledger') return res.end(LEDGER);
+  const detail = req.url.startsWith('/product/');
+  res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : look.title}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p><a href="/product/1">${look.link}</a></p><p><a href="/product/2">상품 2</a></p>`}</html>`);
 };
-const [local, prod] = await Promise.all([serve(), serve()]);
-const llm = await startMockLlm();
-const executablePath = createRequire(join(desktop, 'package.json'))('electron');
-const launch = () => _electron.launch({ executablePath, args: ['-r', join(import.meta.dirname, 'os-theme-hook.cjs'), desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir } });
-const db = (f) => { const d = new DatabaseSync(dbFile); try { return f(d); } finally { d.close(); } };
-const row = (caseId = 1) => db((d) => d.prepare('SELECT * FROM cached_steps WHERE case_id = ?').get(caseId));
 
-// v0.1이 남긴 데이터
-mkdirSync(dataDir, { recursive: true });
-db((d) => {
-  d.exec(readFileSync(join(root, 'fixtures/v0.1-schema.sql'), 'utf8'));
-  d.prepare("INSERT INTO sites (id, name, last_env_id, created_at) VALUES (1, '쇼핑몰', 1, 1)").run();
-  d.prepare("INSERT INTO site_environments (id, site_id, kind, base_url, host) VALUES (1, 1, 'local', ?, ?), (2, 1, 'prod', ?, ?)").run(local.url, new URL(local.url).host, prod.url, new URL(prod.url).host);
-  d.exec(`INSERT INTO test_suites (id, site_id, name, sort) VALUES (1, 1, '탐색', 1);
-    INSERT INTO test_cases (id, suite_id, code, title, path, enabled, sort) VALUES (1, 1, 'TC-01', '상품 목록에서 상세로 이동', '/products', 1, 1), (2, 1, 'TC-02', '로그인하면 내 정보가 보인다', '', 0, 2);
-    INSERT INTO test_runs VALUES (1, 1, 'local', 'http://127.0.0.1/', 0, 'old-model', 'done', 1000, 2000);
-    INSERT INTO run_results (id, run_id, case_id, case_code, case_title, viewport, status, summary, started_at) VALUES (1, 1, 1, 'TC-01', '상품 목록에서 상세로 이동', 'pc', 'passed', '예전 요약', 1000);
-    INSERT INTO app_settings VALUES ('theme', 'github-light')`);
-});
+await e2e({ name: 'cache', done: '스텝 캐시 E2E 통과' }, async (t) => {
+  const { ok, db, qa, nav, shot } = t;
+  const [local, prod] = await Promise.all([t.serve(shop), t.serve(shop)]);
+  const llm = t.use(await startMockLlm());
+  const row = (caseId = 1) => db((d) => d.prepare('SELECT * FROM cached_steps WHERE case_id = ?').get(caseId));
 
-let app;
-const ok = (msg) => console.log(`  ✓ ${msg}`);
-try {
-  app = await launch();
-  const page = await app.firstWindow();
-  page.setDefaultTimeout(20_000);
-  const problems = [];
-  page.on('pageerror', (e) => problems.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
-  const shot = async (name) => { await page.mouse.move(640, 5); await hiddenUserShot(page, join(shots, `${name}.png`)); };
-  const nav = (name) => page.getByRole('navigation').getByRole('button', { name });
+  // v0.1이 남긴 데이터
+  db((d) => {
+    loadSchema(d, 'v0.1');
+    d.prepare("INSERT INTO sites (id, name, last_env_id, created_at) VALUES (1, '쇼핑몰', 1, 1)").run();
+    d.prepare("INSERT INTO site_environments (id, site_id, kind, base_url, host) VALUES (1, 1, 'local', ?, ?), (2, 1, 'prod', ?, ?)").run(local, new URL(local).host, prod, new URL(prod).host);
+    d.exec(`INSERT INTO test_suites (id, site_id, name, sort) VALUES (1, 1, '탐색', 1);
+      INSERT INTO test_cases (id, suite_id, code, title, path, enabled, sort) VALUES (1, 1, 'TC-01', '상품 목록에서 상세로 이동', '/products', 1, 1), (2, 1, 'TC-02', '로그인하면 내 정보가 보인다', '', 0, 2);
+      INSERT INTO test_runs VALUES (1, 1, 'local', 'http://127.0.0.1/', 0, 'old-model', 'done', 1000, 2000);
+      INSERT INTO run_results (id, run_id, case_id, case_code, case_title, viewport, status, summary, started_at) VALUES (1, 1, 1, 'TC-01', '상품 목록에서 상세로 이동', 'pc', 'passed', '예전 요약', 1000);
+      INSERT INTO app_settings VALUES ('theme', 'github-light')`);
+  });
+
+  const page = await t.open();
   const badge = (code, state) => page.getByRole('button', { name: `${code} ${state}` });
   const lane = page.getByRole('group', { name: '실행 정보' });
-  const qa = (f, arg) => page.evaluate(f, arg);
-  const openSite = () => nav(/쇼핑몰/).click();
+  const openSite = () => nav(/쇼핑몰/);
   /** 실행을 시작하고 끝난 결과를 돌려준다. */
   const finished = async (start) => {
     const before = llm.requests.length;
     const last = (await qa(() => window.qa.listRuns()))[0].id;
     await start();
-    // waitForFunction은 비동기 조건의 결과를 기다리지 않으므로 직접 되묻는다.
-    for (const end = Date.now() + 60_000; ; await page.waitForTimeout(100)) {
-      if (await qa(async (n) => { const [r] = await window.qa.listRuns(); return r.id > n && r.status !== 'running' && !(await window.qa.getState()).run; }, last)) break;
-      assert.ok(Date.now() < end, '실행이 끝나지 않았다');
-    }
+    await poll(() => qa(async (n) => { const [r] = await window.qa.listRuns(); return r.id > n && r.status !== 'running' && !(await window.qa.getState()).run; }, last), '실행이 끝나지 않았다');
     const run = (await qa(() => window.qa.listRuns()))[0];
     const results = await Promise.all(run.results.map((r) => qa((id) => window.qa.getResult({ resultId: id }), r.id)));
     assert.ok(results.length, '실행이 결과 없이 끝났다');
@@ -101,7 +66,7 @@ try {
   assert.deepEqual([old.summary, old.executionMode, old.status], ['예전 요약', 'ai', 'passed']);
   assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 4);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
-  await nav(/최근 실행 리포트/).click();
+  await nav(/최근 실행 리포트/);
   await lane.getByText('AI 실행', { exact: true }).waitFor();
   await lane.getByText('0스텝 · LLM 0회').waitFor();
   await openSite();
@@ -122,13 +87,7 @@ try {
   await panel.getByText(/link "상품 1"/).waitFor();
   await page.getByText('실행이 끝났습니다.').waitFor({ state: 'detached' });
   await shot('6-cache-workspace');
-  if (process.env.QA_PILOT_SHOT_DIR) {
-    for (const theme of ['catppuccin-latte', 'warm-sand', 'github-dark', 'monokai', 'crimson-graphite', 'github-light']) {
-      await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
-      await page.waitForTimeout(300);
-      await hiddenUserShot(page, join(process.env.QA_PILOT_SHOT_DIR, `cache-${theme}.png`));
-    }
-  }
+  await t.themes('cache');
   await panel.getByRole('button', { name: 'JSON 보기' }).click();
   await panel.getByText(/"relativePath": "\/products"/).waitFor();
   const created = row();
@@ -144,7 +103,7 @@ try {
   const second = await click(/선택 실행 \(1\)/);
   assert.deepEqual([second.results[0].status, second.results[0].executionMode, second.results[0].llmCalls, second.results[0].inputTokens, second.llmCalls], ['passed', 'cached', 0, 0, 0]);
   assert.equal(second.run.model, '캐시 (AI 호출 없음)');
-  assert.ok(second.results[0].steps.every((s) => s.url.startsWith(prod.url) && s.screenshot));
+  assert.ok(second.results[0].steps.every((s) => s.url.startsWith(prod) && s.screenshot));
   await page.getByRole('button', { name: '통과 · 보기' }).click();
   await lane.getByText('캐시 0토큰', { exact: true }).waitFor();
   await lane.getByText('4스텝 · LLM 0회').waitFor();
@@ -251,7 +210,7 @@ try {
   await page.locator('img[alt^="Step"]').evaluate((i) => i.decode());
   await page.getByText('실행이 끝났습니다.').waitFor({ state: 'detached' });
   await shot('6e-cache-blocked');
-  await nav(/통합 대시보드/).click();
+  await nav(/통합 대시보드/);
   await page.getByRole('region', { name: '실패 · 회귀 확인' }).getByRole('listitem').filter({ hasText: '지출 항목 추가' }).getByText(/^첫 조작 전부터/).waitFor();
   await page.getByText(`${passedBefore - 1}/${executed} 통과`).first().waitFor();
   await openSite();
@@ -262,7 +221,7 @@ try {
   const kept = await ledgerRun(true);
   assert.deepEqual([kept.results[0].status, kept.results[0].executionMode], ['passed', 'ai']);
   assert.deepEqual(row(3), ledgerRow);
-  await nav(/최근 실행 리포트/).click();
+  await nav(/최근 실행 리포트/);
   await page.getByText('캐시 미저장: 첫 화면부터 이미 참인 검증뿐입니다.').waitFor();
   await openSite();
   await page.getByRole('button', { name: /^\S+ 캐시 0토큰$/ }).last().click();
@@ -285,7 +244,7 @@ try {
   assert.deepEqual(JSON.parse(mainRow.steps_json).map((s) => s.action), ['goto', 'assert_visible']);
   const mainCached = await mainRun();
   assert.deepEqual([mainCached.results[0].status, mainCached.results[0].executionMode, mainCached.results[0].inputTokens, mainCached.llmCalls], ['passed', 'cached', 0, 0]);
-  await nav(/최근 실행 리포트/).click();
+  await nav(/최근 실행 리포트/);
   await lane.getByText('캐시 0토큰', { exact: true }).waitFor();
   await lane.getByText('2스텝 · LLM 0회').waitFor();
   await page.getByText(/조작 없이 첫 화면만 확인했습니다\./).waitFor();
@@ -341,13 +300,4 @@ try {
   await qa(() => window.qa.deleteCase({ caseId: 1 }));
   assert.equal(row(), undefined, '케이스를 지우면 캐시도 지워야 한다');
   ok('손상된 JSON·모르는 버전은 캐시 없음, 초기화, 케이스 삭제 시 함께 삭제');
-  assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
-  console.log('스텝 캐시 E2E 통과');
-} catch (e) {
-  await dumpRun(app);
-  throw e;
-} finally {
-  await app?.close().catch(() => {});
-  await Promise.all([local.close(), prod.close(), llm.close()]);
-  rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
-}
+});
