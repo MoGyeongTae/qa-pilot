@@ -1,10 +1,10 @@
 import { formatCode, hostKey, specHash, type CrawlResult, type EnvKind, type QaSpec, type QaSuite } from '@qa-pilot/core';
-import type { CaseInput, Settings, SiteDetail, SuiteView } from '../../shared/api';
+import type { CaseInput, CaseView, Settings, SiteDetail, SuiteView } from '../../shared/api';
 import { isThemeId, type ThemeId } from '../../shared/themes';
 import type { CacheStore } from './cache';
 import { isRecord, parseJson, type DbClient } from './client';
-import { latestOf, type Dashboard } from './dashboard';
-import { DEFAULT_SETTINGS, ENV_ORDER, VIEWPORTS, type CaseRow, type EnvRow, type RunCaseRow } from './schema';
+import type { Dashboard } from './dashboard';
+import { DEFAULT_SETTINGS, ENV_ORDER, type CaseRow, type EnvRow, type RunCaseRow } from './schema';
 
 /** 설정, 사이트, 환경, 체크리스트 */
 export class SiteStore {
@@ -32,6 +32,9 @@ export class SiteStore {
   private envs(siteId: number) {
     return this.db.all<EnvRow>(`SELECT * FROM site_environments WHERE site_id = ? ORDER BY ${ENV_ORDER}`, siteId);
   }
+  /** 대시보드와 같은 순서. */
+  listSiteIds(): number[] { return this.db.all<{ id: number }>('SELECT id FROM sites ORDER BY created_at, id').map((s) => s.id); }
+  getSiteBasic(id: number) { return this.db.one<{ id: number; name: string }>('SELECT id, name FROM sites WHERE id = ?', id); }
   getEnv(envId: number): EnvRow {
     const e = this.db.one<EnvRow>('SELECT * FROM site_environments WHERE id = ?', envId);
     if (!e) throw new Error('환경을 찾을 수 없습니다.');
@@ -45,23 +48,23 @@ export class SiteStore {
   }
 
   getSite(id: number): SiteDetail {
-    const rows = this.dashboard.latestRows(id);
-    const [summary] = this.dashboard.summaries(id, rows, this.dashboard.doneRuns(id), this.cache.pendingHeals({ siteId: id }));
-    if (!summary) throw new Error('사이트를 찾을 수 없습니다.');
+    const found = this.dashboard.site(id);
+    if (!found) throw new Error('사이트를 찾을 수 없습니다.');
     const row = this.db.one<{ last_env_id: number | null; scan_json: string | null; scanned_at: number | null }>('SELECT last_env_id, scan_json, scanned_at FROM sites WHERE id = ?', id)!;
-    const latest = latestOf(rows);
-    const suites: SuiteView[] = this.db.all<{ id: number; name: string }>('SELECT id, name FROM test_suites WHERE site_id = ? ORDER BY sort, id', id).map((s) => ({
-      ...s,
-      cases: this.db.all<CaseRow>('SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort, id', s.id).map((c) => {
-        return {
-          id: c.id, suiteId: s.id, code: c.code, title: c.title, steps: c.steps, expected: c.expected, path: c.path, enabled: !!c.enabled,
-          latest: latest.get(c.id) ?? null,
-          caches: VIEWPORTS.map((v) => this.cache.cacheView(c, v)),
-        };
-      }),
-    }));
+    const cases = this.db.all<CaseRow>('SELECT c.* FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ? ORDER BY c.sort, c.id', id);
+    const caches = this.cache.cacheViews(id, cases);
+    const bySuite = new Map<number, CaseView[]>();
+    for (const c of cases) {
+      const view = {
+        id: c.id, suiteId: c.suite_id, code: c.code, title: c.title, steps: c.steps, expected: c.expected, path: c.path, enabled: !!c.enabled,
+        latest: found.latest.get(c.id) ?? null, caches: caches.get(c.id)!,
+      };
+      const list = bySuite.get(c.suite_id);
+      if (list) list.push(view); else bySuite.set(c.suite_id, [view]);
+    }
+    const suites: SuiteView[] = this.db.all<{ id: number; name: string }>('SELECT id, name FROM test_suites WHERE site_id = ? ORDER BY sort, id', id).map((s) => ({ ...s, cases: bySuite.get(s.id) ?? [] }));
     const { stats } = readScan(row.scan_json);
-    return { ...summary, lastEnvId: this.defaultEnv(id)?.id ?? null, scan: stats ? { at: row.scanned_at!, ...stats } : null, suites };
+    return { ...found.summary, lastEnvId: this.defaultEnv(id)?.id ?? null, scan: stats ? { at: row.scanned_at!, ...stats } : null, suites };
   }
   getScanMap(siteId: number): CrawlResult['map'] | null {
     const row = this.db.one<{ scan_json: string | null }>('SELECT scan_json FROM sites WHERE id = ?', siteId);

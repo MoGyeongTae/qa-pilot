@@ -45,26 +45,26 @@ export class RunStore {
   }
   private setRunModel(runId: number, model: string) { this.db.exec('UPDATE test_runs SET model = ? WHERE id = ?', model, runId); }
 
+  /** 최근 실행부터. 실행이 많아도 쿼리 수는 같다. */
   listRuns(limit = 30): RunView[] {
-    return this.db.all<{ id: number }>('SELECT id FROM test_runs ORDER BY id DESC LIMIT ?', limit).map((r) => this.getRun(r.id));
+    const runs = this.db.all<NamedRun>('SELECT r.*, s.name site_name FROM test_runs r JOIN sites s ON s.id = r.site_id ORDER BY r.id DESC LIMIT ?', limit);
+    const results = new Map<number, ResultColumns[]>(runs.map((r) => [r.id, []]));
+    for (const x of this.db.all<ResultColumns>(`SELECT ${RESULT_COLUMNS} FROM run_results WHERE run_id IN (SELECT id FROM test_runs ORDER BY id DESC LIMIT ?) ORDER BY id`, limit)) results.get(x.run_id)?.push(x);
+    const reviewing = new Set(this.cache.pendingHeals().map((h) => h.resultId));
+    return runs.map((r) => toRun(r, results.get(r.id)!, reviewing));
   }
   getRun(id: number): RunView {
-    const r = this.db.one<RunRow & { site_name: string }>('SELECT r.*, s.name site_name FROM test_runs r JOIN sites s ON s.id = r.site_id WHERE r.id = ?', id);
+    const r = this.db.one<NamedRun>('SELECT r.*, s.name site_name FROM test_runs r JOIN sites s ON s.id = r.site_id WHERE r.id = ?', id);
     if (!r) throw new Error('실행 기록을 찾을 수 없습니다.');
-    const reviewing = new Set(this.cache.pendingHeals({ runId: id }).map((h) => h.resultId));
-    return {
-      id, siteId: r.site_id, siteName: r.site_name, envKind: r.env_kind, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
-      startedAt: r.started_at, finishedAt: r.finished_at,
-      results: this.db.all<ResultColumns>('SELECT id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls FROM run_results WHERE run_id = ? ORDER BY id', id).map((x) => toRow(x, reviewing.has(x.id))),
-    };
+    return toRun(r, this.db.all<ResultColumns>(`SELECT ${RESULT_COLUMNS} FROM run_results WHERE run_id = ? ORDER BY id`, id), new Set(this.cache.pendingHeals({ runId: id }).map((h) => h.resultId)));
   }
   getResult(id: number): ResultDetail {
     const r = this.db.one<ResultRecord>('SELECT * FROM run_results WHERE id = ?', id);
     if (!r) throw new Error('결과를 찾을 수 없습니다.');
     const c = r.case_id === null ? undefined : this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', r.case_id);
-    const { items: heals, damaged: healsDamaged } = healViews(r.heals_json, r.steps_json);
-    const healPending = !!c && this.cache.pendingHeal(c, r.viewport)?.resultId === id;
     const steps = readSteps(r.steps_json);
+    const { items: heals, damaged: healsDamaged } = healViews(r.heals_json, steps.items);
+    const healPending = !!c && this.cache.proposedBy(c, r.viewport) === id && heals.some((h) => h.afterText);
     const diagnostics = readDiagnostics(r.diagnostics_json);
     return {
       ...toRow(r, healPending), caseId: r.case_id, heals, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: steps.items, diagnostics: diagnostics.items, damaged: steps.damaged || diagnostics.damaged || healsDamaged,
@@ -122,8 +122,16 @@ export class RunStore {
   }
 }
 
+type NamedRun = RunRow & { site_name: string };
 /** 목록에 보이는 열. 스텝과 진단은 읽지 않는다. */
-type ResultColumns = Pick<ResultRecord, 'id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls'>;
+const RESULT_COLUMNS = 'id, run_id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls';
+type ResultColumns = Pick<ResultRecord, 'id' | 'run_id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls'>;
+function toRun(r: NamedRun, results: ResultColumns[], reviewing: Set<number>): RunView {
+  return {
+    id: r.id, siteId: r.site_id, siteName: r.site_name, envKind: r.env_kind, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
+    startedAt: r.started_at, finishedAt: r.finished_at, results: results.map((x) => toRow(x, reviewing.has(x.id))),
+  };
+}
 function toRow(r: ResultColumns, healPending: boolean): ResultRow {
   return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending };
 }

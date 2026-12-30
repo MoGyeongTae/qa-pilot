@@ -219,9 +219,9 @@ export class Service {
   }
   async startBatch() {
     const { defaultViewport } = this.store.getSettings();
-    const jobs = this.store.listSites().flatMap((s): Job[] => {
-      const env = this.store.defaultEnv(s.id);
-      const cases = this.store.casesForRun(s.id, null);
+    const jobs = this.store.listSiteIds().flatMap((id): Job[] => {
+      const env = this.store.defaultEnv(id);
+      const cases = this.store.casesForRun(id, null);
       return env && cases.length ? [{ env, cases, viewports: [defaultViewport], headed: false, forceAi: false }] : [];
     });
     if (!jobs.length) throw new Error('실행할 체크리스트가 있는 사이트가 없습니다.');
@@ -269,7 +269,7 @@ export class Service {
       for (const [i, job] of jobs.entries()) {
         if (signal.aborted) break;
         if (i > 0) runId = this.store.createRun(job.env, job.headed, await this.modelLabel(job, ai));
-        const site = this.store.listSites().find((x) => x.id === job.env.site_id)!;
+        const site = this.store.getSiteBasic(job.env.site_id)!;
         const browser = await launchBrowser({ headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) });
         try {
           for (const testCase of job.cases) {
