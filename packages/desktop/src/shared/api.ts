@@ -14,6 +14,8 @@ export type ResultStatus = CaseStatus | 'running';
 
 export const MAX_ENVS = 12;
 export const MAX_PROFILES = 30;
+/** 한 환경의 한 세션에 등록할 수 있는 인증 헤더 수. core의 값과 같다. */
+export const MAX_AUTH_HEADERS = 10;
 /** 환경과 세션의 이름, 세션 메모의 최대 글자 수 */
 export const NAME_MAX = 40;
 export const MEMO_MAX = 80;
@@ -31,17 +33,27 @@ export interface ProfileView {
   /** 이 세션으로 실행하도록 지정한 케이스 수 */
   caseCount: number;
 }
-/** 한 환경에서 한 프로필의 로그인 상태. 쿠키, 토큰, localStorage의 값은 절대 넘기지 않는다. */
+/** 한 환경에서 한 프로필의 상태. status는 로그인과 인증 헤더를 합친 것이고, 이것이 ready일 때만 실행한다. 쿠키, 토큰, localStorage, 헤더의 값은 절대 넘기지 않는다. */
 export interface SessionState {
   profileKey: string;
   status: SessionStatus;
-  /** 로그인한 시각(ms). ready와 expired일 때만 값이 있다. */
+  /** 로그인한 시각(ms). 로그인이 정상이거나 만료됐을 때만 값이 있다. */
   at: number | null;
-  /** 보관 기한이 끝나는 시각. 기한이 없으면 null */
+  /** 보관 기한이 끝나는 시각. 로그인과 헤더 중 먼저 끝나는 것이고, 기한이 없으면 null */
   expiresAt: number | null;
   /** 세션에 문제가 있거나 예전 평문 파일이 남아 있을 때의 안내 */
   note: string | null;
+  /** 로그인만의 상태 */
+  login: PartState;
+  /** 인증 헤더의 이름. 값은 저장한 뒤 다시 넘기지 않는다. */
+  headerNames: string[];
+  headersStatus: SessionStatus;
+  /** 가장 먼저 저장한 헤더의 시각 */
+  headersAt: number | null;
+  headersExpiresAt: number | null;
+  headersNote: string | null;
 }
+export interface PartState { status: SessionStatus; expiresAt: number | null; note: string | null }
 export interface EnvView {
   id: number;
   /** 이름을 바꿔도 그대로인 키 */
@@ -70,13 +82,13 @@ export interface EnvInput {
   url: string;
   production: boolean;
 }
-/** 환경을 바꾸면 지워지는 로그인 세션 */
+/** 환경을 바꾸면 지워지는 로그인 상태와 인증 헤더 */
 export interface SessionDrop {
   envKey: string;
   envName: string;
   /** removed: 환경을 삭제함, moved: 주소의 호스트, 포트, 스킴이 바뀜 */
   reason: 'removed' | 'moved';
-  sessions: { key: string; name: string }[];
+  sessions: { key: string; name: string; login: boolean; headers: boolean }[];
 }
 export interface SiteSummary {
   id: number;
@@ -214,6 +226,7 @@ export interface FailureView {
   startedAt: number;
   envName: string;
   session: SessionTag;
+  headerNames: string[] | null;
   /** 최근 실행에서 통과하지 못한 화면 크기. resultId는 그중 변화가 가장 중요한 것이다. */
   viewports: ViewportKind[];
   change: StatusChange | null;
@@ -245,6 +258,8 @@ export interface ResultRow {
   /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
   healPending: boolean;
   session: SessionTag;
+  /** 실행을 시작할 때 붙인 인증 헤더의 이름. 이 기능 전의 결과는 null */
+  headerNames: string[] | null;
 }
 export interface ResultDetail extends ResultRow {
   /** 처음 보여 줄 스텝의 배열 위치 */
@@ -366,7 +381,7 @@ export interface ScanProgress {
   message: string;
   detail: string;
   /** 스캔에 쓰는 환경과 세션. 등록하지 않은 주소면 envName이 null이고 항상 비로그인이다. */
-  target: { envName: string | null; session: SessionTag };
+  target: { envName: string | null; session: SessionTag; headerNames: string[] };
 }
 export interface RunProgress {
   runId: number;
@@ -382,6 +397,7 @@ export interface RunProgress {
   executionMode: ExecutionMode;
   envName: string;
   session: SessionTag;
+  headerNames: string[];
   /** 이 케이스를 실행하다 자가복구로 AI를 불렀는지 */
   healing: boolean;
 }
@@ -414,7 +430,7 @@ export interface Api {
   scan(a: { url: string; include: string[]; exclude: string[]; envId?: number }): Promise<{ siteId: number; draftError: string | null }>;
   cancelScan(): Promise<void>;
   createSite(a: { name: string; envs: EnvInput[] }): Promise<{ siteId: number }>;
-  /** confirmed에 없는 로그인 세션이 지워진다면 아무것도 바꾸지 않고 그 목록을 돌려준다. confirmed는 dropKeys(drops)다. */
+  /** confirmed에 없는 로그인 상태나 인증 헤더가 지워진다면 아무것도 바꾸지 않고 그 목록을 돌려준다. confirmed는 dropKeys(drops)다. */
   updateSite(a: { siteId: number; name: string; envs: EnvInput[]; confirmed: string[] }): Promise<{ saved: true } | { saved: false; drops: SessionDrop[] }>;
   deleteSite(a: { siteId: number }): Promise<void>;
   generateDraft(a: { siteId: number }): Promise<{ added: number }>;
@@ -445,15 +461,21 @@ export interface Api {
   getComparison(a: { resultId: number; baselineRunId: number | null }): Promise<ComparisonView>;
   /** key가 없으면 새로 만든다. useIn은 저장하면서 이 세션을 고를 환경이다. */
   saveProfile(a: { siteId: number; key?: string; name: string; memo: string; useIn?: number }): Promise<{ key: string }>;
-  /** 모든 환경의 로그인 상태도 지운다. caseCount는 화면에서 알린 케이스 수이고, 그사이 달라졌으면 거부한다. */
+  /** 모든 환경의 로그인 상태와 인증 헤더도 지운다. caseCount는 화면에서 알린 케이스 수이고, 그사이 달라졌으면 거부한다. */
   deleteProfile(a: { siteId: number; key: string; caseCount: number }): Promise<void>;
   /** 이 환경에서 쓸 세션을 고른다. */
   selectSession(a: { envId: number; key: string }): Promise<void>;
   startLogin(a: { envId: number; profileKey: string }): Promise<void>;
   finishLogin(a: { save: boolean }): Promise<void>;
+  /** 로그인 상태만 지운다. 인증 헤더가 있으면 남는다. */
   clearSession(a: { envId: number; profileKey: string }): Promise<void>;
-  /** 저장된 모든 세션의 수. unavailable은 지금 확인할 수 없어 정상일 수도 있는 것이다. */
-  countSessions(): Promise<{ total: number; unavailable: number }>;
+  /** 인증 헤더를 추가하거나 값을 바꾼다. short는 값이 너무 짧아 기록에서 가리지 못한다는 뜻이다. */
+  saveHeader(a: { envId: number; profileKey: string; name: string; value: string; replace: boolean }): Promise<{ short: boolean }>;
+  deleteHeader(a: { envId: number; profileKey: string; name: string }): Promise<void>;
+  /** 읽을 수 없게 된 것까지 이 세션의 인증 헤더를 모두 지운다. */
+  clearHeaders(a: { envId: number; profileKey: string }): Promise<void>;
+  /** 저장된 모든 세션의 수. unavailable은 지금 확인할 수 없어 정상일 수도 있는 것이고, headers는 인증 헤더가 있는 것이다. */
+  countSessions(): Promise<{ total: number; unavailable: number; headers: number }>;
   clearAllSessions(): Promise<void>;
   /** keyClearReason은 저장되어 있던 OpenAI 키를 실제로 지웠을 때만 값이 있다. */
   saveSettings(a: Settings): Promise<{ keyClearReason: KeyClearReason | null }>;
@@ -469,7 +491,7 @@ export interface Api {
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'addExpectedError', 'setCasesEnabled',
   'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'getBatch', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'finishLogin',
-  'clearSession', 'countSessions', 'clearAllSessions', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
+  'clearSession', 'saveHeader', 'deleteHeader', 'clearHeaders', 'countSessions', 'clearAllSessions', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
 export interface Events {
@@ -483,7 +505,7 @@ export type Bridge = Api & { on<K extends keyof Events>(name: K, cb: (payload: E
 /** 핸들러 오류를 "Error invoking remote method…" 접두어 없이 전달하기 위한 봉투. */
 export type Envelope = { ok: true; value: unknown } | { ok: false; error: string };
 
-export const dropKeys = (drops: SessionDrop[]): string[] => drops.flatMap((d) => d.sessions.map((s) => `${d.envKey}/${s.key}`));
+export const dropKeys = (drops: SessionDrop[]): string[] => drops.flatMap((d) => d.sessions.flatMap((s) => [...(s.login ? [`${d.envKey}/${s.key}`] : []), ...(s.headers ? [`${d.envKey}/${s.key}/headers`] : [])]));
 /** 이 환경에서 고른 세션. deleted면 다시 고를 때까지 실행하지 않는다. state는 비로그인이면 null이다. */
 export function currentSession(site: Pick<SiteSummary, 'profiles'>, env: EnvView): { name: string; memo: string; deleted: boolean; state: SessionState | null } {
   if (env.sessionKey === GUEST) return { name: GUEST_NAME, memo: '', deleted: false, state: null };

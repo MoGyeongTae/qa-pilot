@@ -66,13 +66,14 @@ export function hasSecretNote(input: string): boolean {
   return SECRET_NOTE.test(text) || redactText(text) !== text || text.search(OPAQUE) >= 0 || hasSecretQuery(text) || /:\/\/[^\s/@]+:[^\s/@]+@/.test(text);
 }
 
-export function redactUrl(url: string): string {
+/** clean은 길이를 줄이기 전에 부른다. 먼저 자르면 비밀 값의 앞부분만 남아 찾을 수 없다. */
+export function redactUrl(url: string, clean: (s: string) => string = (s) => s): string {
   try {
     const u = new URL(url);
     for (const key of [...u.searchParams.keys()]) if (SENSITIVE.test(key) || SIGNED_KEY.test(key)) u.searchParams.set(key, '***');
-    return truncate(u.toString(), 500);
+    return truncate(clean(u.toString()), 500);
   } catch {
-    return truncate(url, 500);
+    return truncate(clean(url), 500);
   }
 }
 

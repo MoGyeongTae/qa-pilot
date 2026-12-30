@@ -107,7 +107,7 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
           {s.runs.length > 0 && <Trend site={s} />}
         </div>
       )}
-      {env && current && <div className="flex min-w-0 items-center gap-1.5"><span className="shrink-0">바로 실행</span><ContextTags env={env.name} session={{ key: env.sessionKey, name: current.name, memo: null }} deleted={current.deleted} /></div>}
+      {env && current && <div className="flex min-w-0 items-center gap-1.5"><span className="shrink-0">바로 실행</span><ContextTags env={env.name} session={{ key: env.sessionKey, name: current.name, memo: null }} headerNames={current.state?.headerNames} deleted={current.deleted} /></div>}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-line pt-2">
         <span>{ago(s.lastRunAt)}</span>
         <span className="flex items-center gap-2.5">
@@ -143,7 +143,7 @@ function FailureItem({ item: f }: { item: FailureView }) {
     <PanelItem title={`${f.siteName} · ${f.caseCode} ${f.caseTitle}`} action="보기" name={`${f.siteName} ${f.caseCode} 리포트 보기`} onOpen={() => void openResult(f.resultId)}>
       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
         {f.change && <ChangeTag change={f.change} />}<ResultBadge status={f.status} /><ModeTag mode={f.executionMode} usedAi={f.llmCalls > 0} />
-        <ContextTags env={f.envName} session={{ ...f.session, memo: null }} />
+        <ContextTags env={f.envName} session={{ ...f.session, memo: null }} headerNames={f.headerNames} />
         <span>{f.viewports.map((v) => VIEWPORT_SHORT[v]).join('·')} · {ago(f.startedAt)}</span>
       </div>
       <p className="mt-1 line-clamp-1 text-[11px] break-all" title={f.summary}>{f.summary}</p>

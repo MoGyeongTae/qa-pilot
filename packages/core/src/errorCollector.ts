@@ -11,6 +11,8 @@ export interface ErrorCollectorOptions {
   maxEntries?: number;
   policy?: Partial<ErrorPolicy>;
   expectedErrors?: readonly ExpectedErrorRule[];
+  /** 기록에 남기면 안 되는 값을 가린다. 길이를 줄이기 전의 글에 쓴다. 판정은 가리기 전의 글로 한다. */
+  clean?: (text: string) => string;
 }
 
 /** 한 실행에서 남기는 진단의 최대 개수. */
@@ -112,6 +114,7 @@ export class ErrorCollector {
   }
 
   attach(context: BrowserContext): void {
+    const { clean = (s: string) => s } = this.options;
     context.pages().forEach((p) => this.attachPage(p));
     context.on('page', (p) => this.attachPage(p));
     context.on('request', (r) => {
@@ -123,10 +126,11 @@ export class ErrorCollector {
       if (status < 400) return;
       const request = response.request();
       const start = this.started.get(request);
+      const failed = (url: string) => `[${status}${response.statusText() ? ' ' + response.statusText() : ''}] ${request.method()} ${url}`;
       const entry: Diagnostic = {
         kind: 'http',
         stepIndex: start?.step ?? this.stepIndex,
-        message: `[${status}${response.statusText() ? ' ' + response.statusText() : ''}] ${request.method()} ${redactUrl(request.url())}`,
+        message: failed(redactUrl(request.url())),
         url: redactUrl(request.url()),
         method: request.method(),
         status,
@@ -134,12 +138,12 @@ export class ErrorCollector {
         firstParty: this.firstParty(request.url()),
         ...(isAutoRequest(request) ? { exempt: 'auto_request' } : {}),
       };
-      const stored = this.add(entry);
+      const stored = this.add(entry, (c) => ({ message: c(failed(redactUrl(request.url(), c))), url: redactUrl(request.url(), c) }));
       if (!entry.expected && !entry.exempt) this.noteApiFailure(request, start?.step);
       if (!stored || !isApi(request)) return;
       const post = request.postData();
-      if (post) entry.requestBody = redactBody(post);
-      this.track(response.text().then((t) => void (t && (entry.responseBody = redactBody(t)))));
+      if (post) entry.requestBody = redactBody(clean(post));
+      this.track(response.text().then((t) => void (t && (entry.responseBody = redactBody(clean(t))))));
     });
     context.on('requestfinished', (r) => this.finish(r));
     context.on('requestfailed', (r) => {
@@ -156,7 +160,7 @@ export class ErrorCollector {
         url: redactUrl(r.url()),
         method: r.method(),
         firstParty: this.firstParty(r.url()),
-      });
+      }, (c) => ({ message: `[요청 실패] ${r.method()} ${redactUrl(r.url(), c)} ${reason}`, url: redactUrl(r.url(), c) }));
     });
   }
 
@@ -184,7 +188,7 @@ export class ErrorCollector {
         ...(loc.url ? { location: `${redactUrl(loc.url)}:${loc.lineNumber + 1}` } : {}),
         firstParty: !loc.url || this.firstParty(loc.url),
         ...(byBrowser ? { exempt: 'browser_message' } : {}),
-      });
+      }, (c) => ({ message: truncate(redactText(c(text)), 1000), ...(loc.url ? { location: `${redactUrl(loc.url, c)}:${loc.lineNumber + 1}` } : {}) }));
     });
     page.on('pageerror', (error) => {
       const where = /\((https?:[^)]+)\)|at (https?:\S+)/.exec(error.stack ?? '');
@@ -195,7 +199,7 @@ export class ErrorCollector {
         message: truncate(redactText(`Uncaught ${error.name}: ${error.message}`), 1000),
         ...(location ? { location: redactUrl(location) } : {}),
         firstParty: !location || this.firstParty(location),
-      });
+      }, (c) => ({ message: truncate(redactText(c(`Uncaught ${error.name}: ${error.message}`)), 1000), ...(location ? { location: redactUrl(location, c) } : {}) }));
     });
   }
 
@@ -213,19 +217,22 @@ export class ErrorCollector {
   private slow(request: Request, start: { at: number; step: number }, open: boolean): void {
     const durationMs = Date.now() - start.at;
     if (!isApi(request) || durationMs < this.slowMs) return;
+    const late = (url: string) => `[지연 ${(durationMs / 1000).toFixed(1)}초${open ? ' · 아직 응답 없음' : ''}] ${request.method()} ${url}`;
     this.add({
       kind: 'slow',
       stepIndex: start.step,
-      message: `[지연 ${(durationMs / 1000).toFixed(1)}초${open ? ' · 아직 응답 없음' : ''}] ${request.method()} ${redactUrl(request.url())}`,
+      message: late(redactUrl(request.url())),
       url: redactUrl(request.url()),
       method: request.method(),
       durationMs,
       firstParty: this.firstParty(request.url()),
-    });
+    }, (c) => ({ message: late(redactUrl(request.url(), c)), url: redactUrl(request.url(), c) }));
   }
 
-  private add(entry: Diagnostic): boolean {
+  /** masked는 저장할 글을 가린 것으로 바꾼다. 가린 글로 판정하면 예상 오류 규칙과 맞는지가 달라질 수 있어 판정한 뒤에 바꾼다. */
+  private add(entry: Diagnostic, masked: (clean: (text: string) => string) => Partial<Diagnostic>): boolean {
     const needed = this.judge.add(entry);
+    if (this.options.clean) Object.assign(entry, masked(this.options.clean));
     if (this.entries.length >= this.max) {
       // 한도가 찼어도 실패의 원인과 필수 오류가 난 기록은 리포트에서 볼 수 있어야 한다.
       const spare = needed ? this.entries.findLastIndex((e) => !this.evidence.has(e)) : -1;

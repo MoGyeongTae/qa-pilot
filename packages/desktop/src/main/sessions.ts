@@ -1,16 +1,20 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseStorageState, type StorageState } from '@qa-pilot/core';
 import type { SessionStatus } from '../shared/api';
-import { canEncrypt, decrypt, encrypt } from './crypto';
+import { canEncrypt, encrypt } from './crypto';
 import { codeOf, list, remove, removeDir, stat } from './files';
+import { HEADERS, HeadersFile, headersExpired, headersInFuture, type AuthHeader, type HeadersView } from './headers';
 import { DEFAULT_PROFILE, isEnvKey, isLegacyEnv, isProfileKey } from './keys';
+import { parse, readSealed, writeSealed, type SealedNotes } from './sealed';
 
 /** 로그인 상태 하나를 가리키는 이름. 프로필은 사이트가 함께 쓰고, 로그인 상태는 환경마다 따로다. */
 export interface SessionKey { siteId: number; envKey: string; profileKey: string }
 /** 화면에 보일 상태. 쿠키나 토큰은 들어 있지 않다. note는 문제가 있을 때의 안내다. */
 export interface SessionView { status: SessionStatus; at: number | null; note: string | null; /** 보관 기한이 끝나는 시각. 기한이 없으면 없다. */ expiresAt?: number }
+/** 한 환경에서 한 프로필의 전체 상태. 로그인과 인증 헤더의 상태에서 combine으로만 만든다. */
+export interface ProfileState extends SessionView { login: SessionView; headers: HeadersView }
 /** 보관 기한. days가 null이면 기한이 없다. since보다 먼저 로그인한 세션은 since부터 센다. */
 export interface Retention { days: number | null; since: number }
 
@@ -19,10 +23,12 @@ const KEEP = '저장된 세션은 지우지 않았습니다.';
 export const SESSION_LOCKED = `OS의 암호화 저장소(키체인·키링)를 지금 사용할 수 없어 저장된 로그인 세션을 열지 못했습니다. ${KEEP} 잠금을 풀고 앱을 다시 시작해 주세요.`;
 const NEWER = `더 새로운 버전의 앱에서 저장한 로그인 세션이라 열 수 없습니다. ${KEEP} 앱을 업데이트해 주세요.`;
 const UNCHECKED = '로그인 세션을 아직 확인하지 못했습니다.';
+const UNCHECKED_HEADERS = '인증 헤더를 아직 확인하지 못했습니다.';
 const LEFTOVER = '암호화하지 않은 예전 세션 파일을 아직 지우지 못했습니다. 다음에 다시 지웁니다.';
 const BROKEN_LEFTOVER = '읽을 수 없는 예전 세션 파일이 암호화되지 않은 채 남아 있습니다. 다시 로그인하거나 세션을 삭제하면 지워집니다.';
 const CANNOT_ENCRYPT = '이 PC에서 암호화 저장을 사용할 수 없어 로그인 세션을 저장할 수 없습니다. OS의 키체인·키링을 켜고 앱을 다시 시작해 주세요.';
 const unreadable = (e: unknown) => `로그인 세션 파일을 읽지 못했습니다(${codeOf(e)}). ${KEEP} 파일을 사용하는 다른 프로그램을 닫고 다시 시도해 주세요.`;
+const notRemovedHeaders = (code: string) => `인증 헤더 파일을 지우지 못했습니다(${code}). 파일을 사용하는 다른 프로그램을 닫고 다시 시도해 주세요.`;
 const notRemoved = (code: string) => `로그인 세션 파일을 모두 지우지 못했습니다(${code}). 일부는 이미 지웠습니다. 파일을 사용하는 다른 프로그램을 닫고 다시 시도해 주세요.`;
 
 export const SESSION_EXPIRED = `로그인한 지 오래되어 보관 기한이 지났습니다. ${KEEP} 다시 로그인하거나 삭제해 주세요. 설정에서 기한을 늘리면 다시 쓸 수 있습니다.`;
@@ -31,8 +37,26 @@ const notMoved = (e: unknown) => `이전 버전의 로그인 세션을 새 위�
 const DAY = 86_400_000;
 /** 시계를 맞추면서 조금 뒤로 간 것은 미래로 보지 않는다. */
 const CLOCK_SLACK = 3_600_000;
-const VERSION = 1;
-interface Envelope { version: number; cipher: 'safeStorage'; /** 로그인한 시각(ms) */ savedAt: number; data: string }
+const NOTES: SealedNotes = {
+  unreadable, newer: NEWER, locked: SESSION_LOCKED, cannotEncrypt: CANNOT_ENCRYPT, notVerified: '저장한 로그인 세션을 다시 읽어 확인하지 못했습니다.',
+  notSaved: (code) => `로그인 세션을 저장하지 못했습니다(${code}). 기존 세션은 그대로입니다.`,
+};
+
+/** 쓸 수 없는 상태. 앞의 것을 먼저 알린다. */
+const PROBLEMS = ['damaged', 'unavailable', 'expired'] as const;
+/**
+ * 이 세션으로 실행할 수 있는지. 화면, 실행, 스캔, 일괄 실행, 대시보드가 모두 이 결과를 쓴다.
+ * 로그인과 인증 헤더 중 하나만 있어도 쓸 수 있지만, 한쪽이라도 문제가 있으면 다른 쪽만으로 실행하지 않는다.
+ */
+export function combine(login: SessionView, headers: HeadersView): ProfileState {
+  const both = [login, headers];
+  const problem = PROBLEMS.find((p) => both.some((x) => x.status === p));
+  const ends = both.flatMap((x) => x.expiresAt ?? []);
+  return {
+    status: problem ?? (both.some((x) => x.status === 'ready') ? 'ready' : 'none'), at: login.at, note: both.flatMap((x) => x.note ?? []).join(' ') || null,
+    ...(ends.length ? { expiresAt: Math.min(...ends) } : {}), login, headers,
+  };
+}
 
 /** 이전 버전의 평문 파일과, 그것을 쓰다 만 임시 파일 */
 const PLAIN = ['storageState.json', 'storageState.json.tmp'] as const;
@@ -51,6 +75,8 @@ export class SessionStore {
   private barrier: Promise<unknown> = Promise.resolve();
   /** 확인한 상태와 그때의 파일. 파일이 그대로면 다시 복호화하지 않는다. */
   private seen = new Map<string, { files: string; view: SessionView }>();
+  /** 인증 헤더의 이름과 상태. 값은 담지 않는다. */
+  private seenHeaders = new Map<string, { files: string; view: HeadersView }>();
   private retry: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
 
@@ -79,6 +105,11 @@ export class SessionStore {
       return profiles.map((profileKey) => ({ siteId: id, envKey, profileKey }));
     }));
   }
+  /** 남아 있는 파일이 무엇인지. 내용은 보지 않는다. 헤더 파일이 없으면 모르는 파일도 로그인 쪽으로 본다. */
+  kept(key: SessionKey): { login: boolean; headers: boolean } {
+    const headers = this.headersOf(key).exists();
+    return { login: !headers || this.dirs(key).some((dir) => [ENCRYPTED, ...PLAIN].some((name) => stat(join(dir, name)))), headers };
+  }
   /**
    * 이 환경에 세션이 있었는지. DB를 새 구조로 옮길 때 묻는다. 손상됐거나 지금 확인할 수 없는 것도 있는 것으로 본다.
    * 쓰다 만 임시 파일만 있는 것은 저장된 적이 없는 세션이라, 온전할 때만 센다.
@@ -106,50 +137,14 @@ export class SessionStore {
     if (!(await canEncrypt())) throw new Error(CANNOT_ENCRYPT);
   }
   private async read(file: string): Promise<Stored> {
-    let raw: string;
-    try {
-      raw = readFileSync(file, 'utf8');
-    } catch (e) {
-      return codeOf(e) === 'ENOENT' ? { status: 'none' } : { status: 'unavailable', note: unreadable(e) };
-    }
-    const e = parse(raw) as Partial<Envelope> | null | undefined;
-    if (typeof e?.version === 'number' && e.version > VERSION) return { status: 'unavailable', note: NEWER };
-    if (e?.version !== VERSION || e.cipher !== 'safeStorage' || typeof e.savedAt !== 'number' || typeof e.data !== 'string' || !e.data) return { status: 'damaged' };
-    const data = Buffer.from(e.data, 'base64');
-    if (!(await encrypt('확인'))) return { status: 'unavailable', note: SESSION_LOCKED };
-    const opened = await decrypt(data);
-    if ('problem' in opened) return opened.problem === 'locked' ? { status: 'unavailable', note: SESSION_LOCKED } : { status: 'damaged' };
-    const state = parseStorageState(parse(opened.text));
-    return state ? { status: 'ready', at: e.savedAt, state } : { status: 'damaged' };
+    const r = await readSealed(file, NOTES);
+    if (r.status !== 'ready') return r;
+    const state = parseStorageState(parse(r.text));
+    return state ? { status: 'ready', at: r.at, state } : { status: 'damaged' };
   }
-
-  /** 임시 파일을 복호화해 확인한 뒤에만 기존 파일과 바꾸고, 바꾼 파일도 다시 읽어 확인한다. 실패하면 기존 파일은 그대로다. */
-  private async write(dir: string, state: StorageState, at: number): Promise<void> {
+  private write(dir: string, state: StorageState, at: number): Promise<void> {
     const text = JSON.stringify(state);
-    const data = await encrypt(text);
-    if (!data) throw new Error(CANNOT_ENCRYPT);
-    const file = join(dir, ENCRYPTED);
-    const tmp = `${file}.tmp`;
-    const verify = async (path: string) => {
-      const r = await this.read(path);
-      if (r.status !== 'ready' || r.at !== at || !isDeepStrictEqual(r.state, JSON.parse(text))) throw new Error('저장한 로그인 세션을 다시 읽어 확인하지 못했습니다.');
-    };
-    try {
-      mkdirSync(dir, { recursive: true });
-      const fd = openSync(tmp, 'w', 0o600);
-      try {
-        writeFileSync(fd, JSON.stringify({ version: VERSION, cipher: 'safeStorage', savedAt: at, data: data.toString('base64') } satisfies Envelope));
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      await verify(tmp);
-      renameSync(tmp, file);
-    } catch (e) {
-      try { rmSync(tmp, { force: true }); } catch { /* 암호문이라 남아도 되고, 다음에 지운다 */ }
-      throw (e as NodeJS.ErrnoException).code ? new Error(`로그인 세션을 저장하지 못했습니다(${codeOf(e)}). 기존 세션은 그대로입니다.`) : e;
-    }
-    await verify(file);
+    return writeSealed(join(dir, ENCRYPTED), text, at, NOTES, (read) => isDeepStrictEqual(parseStorageState(parse(read)), JSON.parse(text)));
   }
 
   // ── 읽기와 이전 ──
@@ -249,19 +244,37 @@ export class SessionStore {
   private files(key: SessionKey): string {
     return this.dirs(key).flatMap((dir) => [ENCRYPTED, ...PLAIN].map((name) => { const s = stat(join(dir, name)); return !s ? '-' : 'mtimeMs' in s ? [s.mtimeMs, s.ctimeMs, s.size, s.ino].join(':') : codeOf(s); })).join('|');
   }
+  /** 로그인과 인증 헤더를 모두 다시 읽는다. */
   private async refresh(key: SessionKey) {
+    const opened = await this.refreshLogin(key);
+    return { ...opened, headers: (await this.refreshHeaders(key)).headers };
+  }
+  private async refreshLogin(key: SessionKey) {
     const opened = await this.open(key);
     this.seen.set(this.dir(key), { files: this.files(key), view: opened.view });
+    return opened;
+  }
+  private headersOf(key: SessionKey) { return new HeadersFile(this.dir(key)); }
+  private async refreshHeaders(key: SessionKey) {
+    const file = this.headersOf(key);
+    const opened = await file.open();
+    this.seenHeaders.set(this.dir(key), { files: file.signature(), view: opened.view });
     return opened;
   }
   /** 파일이 바뀐 세션만 다시 확인한다. 잠시 쓸 수 없던 것과 평문이 남은 것은 매번 다시 본다. */
   async check(keys: SessionKey[]): Promise<void> {
     await Promise.all(keys.map((key) => this.lock(key.siteId, async () => {
       const old = this.seen.get(this.dir(key));
-      if (!old || old.view.status === 'unavailable' || (old.view.status === 'ready' && old.view.note) || old.files !== this.files(key)) await this.refresh(key);
+      if (!old || old.view.status === 'unavailable' || (old.view.status === 'ready' && old.view.note) || old.files !== this.files(key)) await this.refreshLogin(key);
+      const headers = this.seenHeaders.get(this.dir(key));
+      if (!headers || headers.view.status === 'unavailable' || headers.files !== this.headersOf(key).signature()) await this.refreshHeaders(key);
     })));
   }
-  /** check로 확인한 상태에 지금 시각의 보관 기한을 더한 것. 파일을 읽지 않는다. */
+  /** 로그인과 인증 헤더를 합친 상태. view처럼 check로 확인한 것에 지금 시각의 보관 기한을 더한다. */
+  state(key: SessionKey): ProfileState {
+    return combine(this.view(key), this.retainHeaders(this.seenHeaders.get(this.dir(key))?.view ?? { status: 'unavailable', items: [], note: UNCHECKED_HEADERS }));
+  }
+  /** 로그인만의 상태. check로 확인한 상태에 지금 시각의 보관 기한을 더한 것. 파일을 읽지 않는다. */
   view(key: SessionKey): SessionView { return this.retain(this.seen.get(this.dir(key))?.view ?? { status: 'unavailable', at: null, note: UNCHECKED }); }
   /** 기한이 지난 세션은 지우지 않고 막기만 한다. 시계가 틀렸거나 기한을 잘못 줄였을 때 되돌릴 수 있어야 한다. */
   private retain(view: SessionView): SessionView {
@@ -275,12 +288,34 @@ export class SessionStore {
     return now >= expiresAt ? { ...view, status: 'expired', note: SESSION_EXPIRED, expiresAt } : { ...view, expiresAt };
   }
 
+  /** 기한은 헤더마다 센다. 하나라도 지났으면 전체를 막고 어떤 헤더인지 알린다. */
+  private retainHeaders(view: HeadersView): HeadersView {
+    if (view.status !== 'ready') return view;
+    const items = view.items.map((h) => ({ name: h.name, view: this.retain({ status: 'ready', at: h.at, note: null }) }));
+    const names = (f: (v: SessionView) => boolean) => items.filter((h) => f(h.view)).map((h) => h.name);
+    const expired = names((v) => v.status === 'expired' && v.expiresAt !== undefined);
+    const future = names((v) => v.status === 'expired' && v.expiresAt === undefined);
+    const ends = items.flatMap((h) => h.view.expiresAt ?? []);
+    const note = [...(expired.length ? [headersExpired(expired)] : []), ...(future.length ? [headersInFuture(future)] : [])].join(' ');
+    return { ...view, ...(note ? { status: 'expired', note } : {}), ...(ends.length ? { expiresAt: Math.min(...ends) } : {}) };
+  }
+
   /** 이전 버전이 남긴 평문을 모두 옮긴다. 하나가 실패해도 나머지는 계속하고, 실패는 그 세션의 상태로 남는다. */
   async migrateAll(): Promise<void> {
     await Promise.allSettled(this.stored().map((key) => this.lock(key.siteId, () => this.refresh(key))));
   }
 
   // ── 쓰는 쪽 ──
+  /** 실행에 쓸 로그인 상태와 인증 헤더. 둘 다 없으면 null이고, 한쪽이라도 쓸 수 없으면 다른 쪽만으로 실행하지 않도록 이유를 던진다. */
+  async loadAll(key: SessionKey): Promise<{ state: StorageState | null; headers: AuthHeader[] } | null> {
+    return this.lock(key.siteId, async () => {
+      const { state, headers } = await this.refresh(key);
+      const now = this.state(key);
+      if (now.status === 'none') return null;
+      if (now.status !== 'ready') throw new Error(now.note ?? SESSION_DAMAGED);
+      return { state, headers };
+    });
+  }
   /** 저장된 로그인 상태. 저장한 적이 없으면 null이고, 있는데 쓸 수 없으면 비로그인으로 넘어가지 않도록 이유를 던진다. */
   async load(key: SessionKey): Promise<StorageState | null> {
     const opened = await this.lock(key.siteId, () => this.refresh(key));
@@ -304,28 +339,49 @@ export class SessionStore {
       await this.refresh(key);
     });
   }
+  /** 인증 헤더를 고친다. before는 다른 작업이 끝나기를 기다린 뒤에 다시 확인할 것이다. 실패하면 기존 헤더는 그대로다. */
+  changeHeaders(key: SessionKey, before: () => void, work: (file: HeadersFile) => Promise<string | null | void> | string | null): Promise<void> {
+    return this.lock(key.siteId, async () => {
+      before();
+      try {
+        const left = await work(this.headersOf(key));
+        if (left) throw new Error(notRemovedHeaders(left));
+      } finally {
+        await this.refreshHeaders(key);
+        this.tidy(key);
+      }
+    });
+  }
   /** 한 사이트의 세션을 잡은 채로 work를 부른다. work가 받는 remove는 남은 파일이 하나라도 있으면 던지므로, 그때는 DB도 바꾸지 않게 한다. */
   change<T>(siteId: number, work: (remove: SessionRemover) => T): Promise<T> {
     return this.lock(siteId, () => work({
-      profile: (envKey, profileKey) => this.removeProfile({ siteId, envKey, profileKey }), env: (envKey) => this.purge(this.path(siteId, envKey)), site: () => this.purge(this.path(siteId)),
+      profile: (envKey, profileKey) => this.removeProfile({ siteId, envKey, profileKey }), login: (envKey, profileKey) => this.removeProfile({ siteId, envKey, profileKey }, true), env: (envKey) => this.purge(this.path(siteId, envKey)), site: () => this.purge(this.path(siteId)),
     }));
   }
   /** 등록되지 않은 사이트의 것과 평문, 임시 파일까지 모두 지운다. 못 지운 것이 있어도 나머지는 지우고, 끝에 알린다. */
   removeAll(before: () => void): Promise<void> {
     return this.lock(null, () => { before(); this.purge(this.root); });
   }
-  private removeProfile(key: SessionKey) {
+  /** loginOnly면 인증 헤더는 남긴다. */
+  private removeProfile(key: SessionKey, loginOnly = false) {
     const legacy = this.legacyDir(key);
     // 암호화 파일이 먼저 사라지면 못 지운 평문이 다음 실행에서 세션으로 되살아나므로 마지막에 지운다.
     const old = legacy ? [...PLAIN, `${ENCRYPTED}.tmp`, ENCRYPTED].map((name) => remove(join(legacy, name))) : [];
-    this.purge(this.dir(key), old.find((e) => e !== null) ?? null);
+    this.purge(this.dir(key), old.find((e) => e !== null) ?? null, loginOnly && this.headersOf(key).exists() ? HEADERS : null);
+    this.tidy(key);
+  }
+  /** 비어 있는 폴더를 지운다. */
+  private tidy(key: SessionKey) {
+    removeDir(this.dir(key));
     removeDir(this.path(key.siteId, key.envKey));
     removeDir(this.path(key.siteId));
   }
-  private purge(dir: string, failed: string | null = null) {
-    for (const known of this.seen.keys()) if (known === dir || known.startsWith(dir + sep)) this.seen.delete(known);
-    const errors = walk(dir).sort((a, b) => Number(a.endsWith(ENCRYPTED)) - Number(b.endsWith(ENCRYPTED))).map(remove);
-    const left = errors.find((e) => e !== null) ?? remove(dir) ?? failed;
+  /** keep은 남길 파일의 이름이다. 남기면 폴더도 남는다. */
+  private purge(dir: string, failed: string | null = null, keep: string | null = null) {
+    for (const seen of [this.seen, this.seenHeaders]) for (const known of seen.keys()) if (known === dir || known.startsWith(dir + sep)) seen.delete(known);
+    const files = walk(dir).filter((f) => keep === null || f !== join(dir, keep));
+    const errors = files.sort((a, b) => Number(a.endsWith(ENCRYPTED)) - Number(b.endsWith(ENCRYPTED))).map(remove);
+    const left = errors.find((e) => e !== null) ?? (keep === null ? remove(dir) : null) ?? failed;
     if (left) throw new Error(notRemoved(left));
   }
   /** 진행 중이던 옮기기는 끝까지 하되, 새 타이머를 만들거나 onChange를 부르지 않는다. */
@@ -335,15 +391,11 @@ export class SessionStore {
   }
 }
 
-export interface SessionRemover { profile(envKey: string, profileKey: string): void; env(envKey: string): void; /** 모르는 파일까지 모두 지운다. */ site(): void }
+export interface SessionRemover { /** 로그인 상태와 인증 헤더를 모두 지운다. */ profile(envKey: string, profileKey: string): void; /** 인증 헤더는 남긴다. */ login(envKey: string, profileKey: string): void; env(envKey: string): void; /** 모르는 파일까지 모두 지운다. */ site(): void }
 
 /** 폴더 안의 파일 전부. 링크는 따라가지 않는다. */
 function walk(dir: string): string[] {
   try { return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])); } catch { return []; }
-}
-/** JSON.parse의 오류 문구에는 읽던 내용이 들어 있으므로 밖으로 던지지 않는다. */
-function parse(text: string): unknown {
-  try { return JSON.parse(text); } catch { return undefined; }
 }
 /**
  * 암호화 키가 디스크에 저장됐는지. Windows에서는 키가 Local State에 있고, 새로 만든 키는 약 10초 뒤에 저장된다.

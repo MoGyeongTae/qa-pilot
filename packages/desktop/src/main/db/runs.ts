@@ -1,7 +1,7 @@
 import { compareResults, initialStep, matchesRule, matchStep, specHash, statusChange, type CaseCache, type CaseRunResult, type Comparable, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
 import type { BaselineRun, ComparisonView, ResultDetail, ResultRow, ResultStatus, RunView, SessionTag } from '../../shared/api';
 import { healViews, type CacheStore } from './cache';
-import { readDiagnostics, readRules, readSteps, readVerdict, type DbClient } from './client';
+import { readDiagnostics, readNames, readRules, readSteps, readVerdict, type DbClient } from './client';
 import { AUTO_BASELINE, CHOSEN_BASELINE, COMPLETED, type CaseRow, type EnvRow, type ResultRecord, tagOf, type RunCaseRow, type RunRow } from './schema';
 
 /** recordResult에 넘기는 값 */
@@ -21,9 +21,9 @@ export class RunStore {
       this.db.newId('runs'), env.site_id, env.env_key, env.name, env.base_url, headed ? 1 : 0, model, Date.now());
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.db.exec('UPDATE test_runs SET status = ?, finished_at = ? WHERE id = ?', status, Date.now(), runId); }
-  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag): number {
-    return this.db.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, expected_errors_json, session_key, session_name, session_memo, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
-      runId, c.id, c.code, c.title, viewport, mode, specHash(c), c.expected_errors_json, session.key, session.name, session.memo, Date.now());
+  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag, headerNames: string[]): number {
+    return this.db.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, expected_errors_json, session_key, session_name, session_memo, header_names_json, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+      runId, c.id, c.code, c.title, viewport, mode, specHash(c), c.expected_errors_json, session.key, session.name, session.memo, JSON.stringify(headerNames), Date.now());
   }
   /**
    * 한 케이스의 결과와 거기서 나온 캐시·복구 제안·모델을 함께 저장한다. 도중에 실패하면 아무것도 남지 않는다.
@@ -126,8 +126,8 @@ export class RunStore {
 
 type NamedRun = RunRow & { site_name: string };
 /** 목록에 보이는 열. 스텝과 진단은 읽지 않는다. */
-const RESULT_COLUMNS = 'id, run_id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls, session_key, session_name, session_memo';
-type ResultColumns = Pick<ResultRecord, 'id' | 'run_id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls' | 'session_key' | 'session_name' | 'session_memo'>;
+const RESULT_COLUMNS = 'id, run_id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls, session_key, session_name, session_memo, header_names_json';
+type ResultColumns = Pick<ResultRecord, 'id' | 'run_id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls' | 'session_key' | 'session_name' | 'session_memo' | 'header_names_json'>;
 function toRun(r: NamedRun, results: ResultColumns[], reviewing: Set<number>): RunView {
   return {
     id: r.id, siteId: r.site_id, siteName: r.site_name, envName: r.env_name, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
@@ -135,7 +135,7 @@ function toRun(r: NamedRun, results: ResultColumns[], reviewing: Set<number>): R
   };
 }
 function toRow(r: ResultColumns, healPending: boolean): ResultRow {
-  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending, session: tagOf(r) };
+  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending, session: tagOf(r), headerNames: readNames(r.header_names_json) };
 }
 
 function toComparable(r: ResultRecord & { base_url: string }): Comparable {

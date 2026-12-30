@@ -498,7 +498,7 @@ describe('Service', () => {
     await service.checkSessions();
     expect(service.getState()).toMatchObject({ run: null, scanning: false, sites: [{ envs: [{ sessions: [{ status: 'damaged', at: null, note: SESSION_DAMAGED }] }] }] });
     await s.clear();
-    await expect(s.run()).rejects.toThrow("a: local 환경의 '기본 세션' 세션에 로그인이 필요합니다. 로그인하거나 다른 세션을 골라 주세요. (TC-01)");
+    await expect(s.run()).rejects.toThrow("a: local 환경의 '기본 세션' 세션에 로그인이 필요합니다. 로그인하거나 인증 헤더를 등록하거나 다른 세션을 골라 주세요. (TC-01)");
     s.guest();
     await finished((await s.run()).runId);
     expect(used()).toEqual([undefined]);

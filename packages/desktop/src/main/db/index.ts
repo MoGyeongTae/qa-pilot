@@ -113,7 +113,7 @@ export class Store {
     return this.runs.createRun(env, headed, model);
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.runs.finishRun(runId, status); }
-  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag): number { return this.runs.startResult(runId, c, viewport, mode, session); }
+  startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag, headerNames: string[] = []): number { return this.runs.startResult(runId, c, viewport, mode, session, headerNames); }
   /** 한 케이스의 결과와 거기서 나온 캐시·복구 제안·모델을 함께 저장한다. 도중에 실패하면 아무것도 남지 않는다. */
   recordResult(input: RecordInput): { proposed: boolean } { return this.runs.recordResult(input); }
   listRuns(limit?: number): RunView[] { return this.runs.listRuns(limit); }

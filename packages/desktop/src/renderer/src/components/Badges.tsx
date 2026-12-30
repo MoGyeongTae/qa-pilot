@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
-import { GUEST, type CaseSession, type ExecutionMode, type ResultStatus, type SessionStatus, type SessionTag, type SiteSummary, type StatusChange } from '../../../shared/api';
+import { GUEST, type CaseSession, type ExecutionMode, type ResultStatus, type SessionState, type SessionStatus, type SessionTag, type SiteSummary, type StatusChange } from '../../../shared/api';
 
 /**
  * 배지는 세 계층이고 모양이 서로 다르다. 화면에서 클래스를 직접 조합하지 말고 여기 있는 것을 쓴다.
@@ -22,7 +22,12 @@ export const InfoBadge = (p: Props) => <Pill tone="muted" {...p} />;
 
 /** 로그인 세션의 상태. 문제는 색 말고도 기호와 글자로 구분한다. */
 export const SESSION_LABEL: Record<SessionStatus, string> = { none: '미로그인', ready: '🔐 저장됨', expired: '⌛ 만료', damaged: '⚠ 세션 손상', unavailable: '⚠ 확인 불가' };
-export const SessionBadge = ({ status, ...p }: Props & { status: SessionStatus }) => <Pill tone={status === 'ready' || status === 'none' ? 'muted' : 'warn'} {...p}>{SESSION_LABEL[status]}</Pill>;
+const HEADER_LABEL: Record<Exclude<SessionStatus, 'none' | 'ready'>, string> = { expired: '⌛ 헤더 만료', damaged: '⚠ 헤더 손상', unavailable: '⚠ 헤더 확인 불가' };
+/** 인증 헤더의 상태. 없으면 null */
+export const headerLabel = (s: Pick<SessionState, 'headersStatus' | 'headerNames'>): string | null => (s.headersStatus === 'none' ? null : s.headersStatus === 'ready' ? `헤더 ${s.headerNames.length}` : HEADER_LABEL[s.headersStatus]);
+/** 로그인과 인증 헤더를 합친 상태. 문제가 헤더에만 있으면 헤더라고 알린다. */
+export const stateLabel = (s: Pick<SessionState, 'status' | 'login' | 'headersStatus' | 'headerNames'>): string => (s.status === s.headersStatus && s.status !== s.login.status && s.status !== 'ready' ? headerLabel(s)! : SESSION_LABEL[s.status]);
+export const SessionBadge = ({ state: s, ...p }: Props & { state: SessionState }) => <Pill tone={s.status === 'ready' || s.status === 'none' ? 'muted' : 'warn'} {...p}>{stateLabel(s)}</Pill>;
 /** 사이트의 모든 환경과 프로필을 합친 세션 요약. 저장된 수와, 손봐야 하는 상태마다 그 수를 보인다. */
 export function SessionSummary({ site }: { site: Pick<SiteSummary, 'envs' | 'profiles'> }) {
   const all = site.envs.flatMap((e) => e.sessions.map((s, i) => ({ status: s.status, name: `${e.name} · ${site.profiles[i]?.name ?? ''}` })));
@@ -41,13 +46,14 @@ export function SessionSummary({ site }: { site: Pick<SiteSummary, 'envs' | 'pro
 const CutTag = ({ what, text, warn }: { what: string; text: string; warn?: boolean }) => (
   <span className={`tag relative min-w-0 max-w-full ${warn ? 't-warn' : ''}`} title={`${what}: ${text}`}><span className="sr-only">{what} </span><span className="truncate">{text}</span></span>
 );
-/** 어떤 환경에서 어떤 세션으로 실행하는지. [환경] [세션 이름] [메모] 순서이고 메모는 있을 때만 보인다. */
-export function ContextTags({ env, session, deleted }: { env?: string; session: SessionTag; deleted?: boolean }) {
+/** 어떤 환경에서 어떤 세션으로 실행하는지. [환경] [세션 이름] [메모] 순서이고 메모와 인증 헤더의 수는 있을 때만 보인다. */
+export function ContextTags({ env, session, headerNames, deleted }: { env?: string; session: SessionTag; headerNames?: string[] | null | undefined; deleted?: boolean }) {
   return (
     <span role="group" aria-label="환경과 세션" className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1">
       {env !== undefined && <CutTag what="환경" text={env} />}
       <CutTag what="세션" warn={!!deleted} text={session.name === null ? '세션 기록 없음' : `${deleted ? '⚠' : session.key === GUEST ? '🔓' : '🔐'} ${session.name}`} />
       {session.memo && <CutTag what="메모" text={session.memo} />}
+      {!!headerNames?.length && <span className="tag shrink-0" title={`인증 헤더: ${headerNames.join(', ')}`}>헤더 {headerNames.length}</span>}
     </span>
   );
 }

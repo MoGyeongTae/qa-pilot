@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import type { KeyClearReason, ProviderKind, Settings, SiteSummary, ViewportKind } from '../../shared/api';
 
 export const VIEWPORT_LABEL: Record<ViewportKind, string> = { pc: 'PC (1440×900)', mobile: '모바일 (390×844)' };
@@ -63,10 +63,42 @@ export function Progress({ percent, label, text, tone = 'info' }: { percent: num
   );
 }
 
+interface Layer { close: () => void }
+/** 열려 있는 창과 메뉴. 나중에 연 것이 뒤에 있다. */
+const layers: Layer[] = [];
+const closeTop = (e: KeyboardEvent) => {
+  // 한글 조합을 취소하는 Esc이거나, 누르고 있어 되풀이된 Esc면 닫지 않는다.
+  if (e.key === 'Escape' && !e.isComposing && !e.repeat) layers.at(-1)?.close();
+};
+/** 포커스가 있던 요소가 사라졌는지. 창으로 되돌려 놓은 것도 아직 갈 곳이 정해지지 않은 것으로 본다. */
+export const focusLost = () => !document.activeElement || document.activeElement === document.body || document.activeElement.matches('[role="dialog"]');
+/**
+ * Esc를 누르면 맨 위의 창 하나만 닫는다. 누른 버튼이 사라져 포커스가 문서로 떨어져도 되도록 문서에서 듣는다.
+ * 맨 위의 창에서 포커스가 떨어졌으면 창으로 되돌린다. box에는 tabIndex가 있어야 한다.
+ */
+export function useLayer(open: boolean, close: () => void, box: RefObject<HTMLElement | null>): void {
+  const layer = useRef<Layer>({ close }).current;
+  useEffect(() => {
+    if (!open) return;
+    if (!layers.length) document.addEventListener('keydown', closeTop);
+    layers.push(layer);
+    return () => {
+      layers.splice(layers.indexOf(layer), 1);
+      if (!layers.length) document.removeEventListener('keydown', closeTop);
+    };
+  }, [open, layer]);
+  useEffect(() => {
+    layer.close = close;
+    if (open && layers.at(-1) === layer && focusLost()) box.current?.focus({ preventScroll: true });
+  });
+}
+
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayer(true, onClose, box);
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-scrim p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="max-h-full w-full max-w-lg overflow-auto rounded-[10px] border border-line bg-surface p-5 shadow-xl">
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-scrim p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="outline-none max-h-full w-full max-w-lg overflow-auto rounded-[10px] border border-line bg-surface p-5 shadow-xl">
         <h2 className="mb-3.5 text-sm font-bold">{title}</h2>
         {children}
       </div>

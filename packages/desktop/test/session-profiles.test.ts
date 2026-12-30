@@ -148,7 +148,7 @@ describe('환경', () => {
       const { s, keys, change } = await ready();
       const before = s.view();
       const asked = await s.save(change(url));
-      expect(asked).toEqual({ saved: false, drops: [{ envKey: s.env().env_key, envName: 'QA', reason: 'moved', sessions: expect.arrayContaining([{ key: keys[0], name: '관리자' }, { key: keys[1], name: '판매자' }]) }] });
+      expect(asked).toEqual({ saved: false, drops: [{ envKey: s.env().env_key, envName: 'QA', reason: 'moved', sessions: expect.arrayContaining([{ key: keys[0], name: '관리자', login: true, headers: false }, { key: keys[1], name: '판매자', login: true, headers: false }]) }] });
       expect(s.view()).toEqual(before);
       expect(await s.save(change(url), asked.saved ? [] : dropKeys(asked.drops))).toEqual({ saved: true });
       expect(s.env().base_url).toBe(url);
@@ -236,7 +236,7 @@ describe('케이스마다 다른 세션', () => {
     s.use(2, admin);
     const message = await failure(s.run());
     expect(message!.split('\n')).toEqual([
-      "a: QA 환경의 '판매자' 세션에 로그인이 필요합니다. 로그인하거나 다른 세션을 골라 주세요. (TC-01)", expect.stringMatching(/^a: QA 환경의 '관리자' 세션을 쓸 수 없습니다\. .*복호화할 수 없습니다.*\(TC-02, TC-03\)$/),
+      "a: QA 환경의 '판매자' 세션에 로그인이 필요합니다. 로그인하거나 인증 헤더를 등록하거나 다른 세션을 골라 주세요. (TC-01)", expect.stringMatching(/^a: QA 환경의 '관리자' 세션을 쓸 수 없습니다\. .*복호화할 수 없습니다.*\(TC-02, TC-03\)$/),
     ]);
     expect([service.store.listRuns(), vi.mocked(runCase).mock.calls]).toEqual([[], []]);
   });
@@ -300,7 +300,7 @@ describe('케이스마다 다른 세션', () => {
     expect(service.getBatch()).toEqual([
       { siteId: a.siteId, siteName: 'a', envName: 'QA', production: false, caseCount: 2, sessions: ['비로그인'] }, { siteId: b.siteId, siteName: 'b', envName: '운영(KR)', production: true, caseCount: 1, sessions: ['관리자'] },
     ]);
-    expect(await failure(service.startBatch())).toBe("b: 운영(KR) 환경의 '관리자' 세션에 로그인이 필요합니다. 로그인하거나 다른 세션을 골라 주세요. (TC-01)");
+    expect(await failure(service.startBatch())).toBe("b: 운영(KR) 환경의 '관리자' 세션에 로그인이 필요합니다. 로그인하거나 인증 헤더를 등록하거나 다른 세션을 골라 주세요. (TC-01)");
     expect(service.store.listRuns()).toEqual([]);
   });
 });
@@ -501,7 +501,7 @@ describe('모두 삭제', () => {
     expect(existsSync(join(dir, 'sessions'))).toBe(false);
     await service.checkSessions();
     expect(s.view()).toMatchObject({ profiles: [{ name: '관리자', caseCount: 1 }, { name: '판매자' }], envs: [{ sessions: [{ status: 'none' }, { status: 'none' }] }, {}] });
-    expect(await service.countSessions()).toEqual({ total: 0, unavailable: 0 });
+    expect(await service.countSessions()).toEqual({ total: 0, unavailable: 0, headers: 0 });
     await s.login(key, 'again');
     await service.checkSessions();
     expect(s.view().envs[0]!.sessions[0]!.status).toBe('ready');
@@ -511,7 +511,7 @@ describe('모두 삭제', () => {
     await s.login(s.profile('관리자'), 'v');
     plain('98/prod/storageState.json.tmp');
     plain('97/unknown/leftover.txt');
-    expect(await service.countSessions()).toEqual({ total: 1, unavailable: 0 });
+    expect(await service.countSessions()).toEqual({ total: 1, unavailable: 0, headers: 0 });
     await service.clearAllSessions();
     expect(existsSync(join(dir, 'sessions'))).toBe(false);
   });

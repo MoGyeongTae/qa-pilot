@@ -65,12 +65,13 @@ export function SiteForm({ site, onClose }: { site?: SiteSummary; onClose: () =>
   };
 
   if (drops) {
+    const headers = drops.some((d) => d.sessions.some((s) => s.headers));
     return (
-      <Modal title="로그인 세션을 지우고 저장할까요?" onClose={() => setDrops(null)}>
-        <p className="mb-2 text-xs">로그인 상태는 로그인한 주소에서만 쓸 수 있어, 저장하면 아래 세션의 로그인이 지워지고 다시 로그인해야 합니다. 실행 기록과 세션의 이름은 남습니다.</p>
+      <Modal title={headers ? '로그인 세션과 인증 헤더를 지우고 저장할까요?' : '로그인 세션을 지우고 저장할까요?'} onClose={() => setDrops(null)}>
+        <p className="mb-2 text-xs">{headers ? '로그인 상태와 인증 헤더는 등록한 주소에서만 쓸 수 있어, 저장하면 아래 세션의 로그인과 인증 헤더가 지워지고 다시 로그인하거나 등록해야 합니다.' : '로그인 상태는 로그인한 주소에서만 쓸 수 있어, 저장하면 아래 세션의 로그인이 지워지고 다시 로그인해야 합니다.'} 실행 기록과 세션의 이름은 남습니다.</p>
         <ul aria-label="지워지는 로그인 세션" className="card mb-3 max-h-60 overflow-y-auto p-3 text-xs">
           {drops.map((d) => (
-            <li key={d.envKey} className="py-0.5 break-words"><b>{d.envName}</b> · {d.reason === 'removed' ? '환경 삭제' : '주소 변경'} · {d.sessions.map((s) => s.name).join(', ')}</li>
+            <li key={d.envKey} className="py-0.5 break-words"><b>{d.envName}</b> · {d.reason === 'removed' ? '환경 삭제' : '주소 변경'} · {d.sessions.map((s) => `${s.name}${s.headers ? (s.login ? ' (로그인, 인증 헤더)' : ' (인증 헤더)') : ''}`).join(', ')}</li>
           ))}
         </ul>
         <div className="flex justify-end gap-2">

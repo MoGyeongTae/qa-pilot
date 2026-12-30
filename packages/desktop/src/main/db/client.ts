@@ -68,6 +68,12 @@ export function readVerdict(json: string | null): ErrorVerdict | null {
   return isRecord(v) && Number.isInteger(v.unexpected) && texts(v.reasons) && texts(v.missing) ? { unexpected: v.unexpected as number, reasons: v.reasons, missing: v.missing } : null;
 }
 
+/** 실행에 붙인 인증 헤더의 이름. 기록하기 전의 결과이거나 읽을 수 없으면 null이다. */
+export function readNames(json: string | null): string[] | null {
+  const v = parseJson<unknown>(json, null);
+  return Array.isArray(v) && v.every((n) => typeof n === 'string') ? v : null;
+}
+
 /** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */
 function readList<T>(json: string, valid: (v: Loose) => boolean): { items: T[]; damaged: boolean } {
   try {
