@@ -9,15 +9,18 @@ import { ago, VIEWPORT_LABEL } from '../util';
 export const isCached = (c: CaseView, viewports: ViewportKind[]) => viewports.every((v) => c.caches.find((x) => x.viewport === v)?.ready);
 
 export function CachePanel({ item, viewports, onForce }: { item: CaseView; viewports: ViewportKind[]; onForce: () => void }) {
-  const { attempt, run } = useStore();
+  const attempt = useStore((s) => s.attempt);
+  const notify = useStore((s) => s.notify);
+  const running = useStore((s) => s.run !== null);
   const [previews, setPreviews] = useState<CachePreview[]>([]);
   const [json, setJson] = useState(false);
   const version = item.caches.map((c) => c.updatedAt).join();
   useEffect(() => {
     let alive = true;
-    void attempt(async () => { const p = await api.getCache({ caseId: item.id }); if (alive) setPreviews(p); });
+    // 닫았거나 다시 읽기 시작했으면 늦게 온 결과도 오류도 버린다.
+    api.getCache({ caseId: item.id }).then((p) => { if (alive) setPreviews(p); }, (e: Error) => { if (alive) notify('err', e.message); });
     return () => { alive = false; };
-  }, [item.id, version, attempt]);
+  }, [item.id, version, notify]);
   const any = item.caches.some((c) => c.ready);
 
   return (
@@ -26,8 +29,8 @@ export function CachePanel({ item, viewports, onForce }: { item: CaseView; viewp
         <strong>저장된 스텝</strong>
         <span className="flex gap-1.5">
           {any && <button className="btn btn-sm" aria-pressed={json} onClick={() => setJson(!json)}>{json ? '단계 보기' : 'JSON 보기'}</button>}
-          <button className="btn btn-sm" disabled={!any || !!run} onClick={() => void attempt(() => api.clearCache({ caseId: item.id }))}>캐시 초기화</button>
-          <button className="btn btn-sm" disabled={!!run} onClick={onForce}>AI로 강제 재실행</button>
+          <button className="btn btn-sm" disabled={!any || running} onClick={() => void attempt(() => api.clearCache({ caseId: item.id }))}>캐시 초기화</button>
+          <button className="btn btn-sm" disabled={running} onClick={onForce}>AI로 강제 재실행</button>
         </span>
       </div>
       {item.caches.filter((c) => c.ready || c.heal || viewports.includes(c.viewport)).map((c) => {
