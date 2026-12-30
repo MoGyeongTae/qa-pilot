@@ -162,10 +162,10 @@ export class Service {
     return { siteId };
   }
   /** 세션을 지우는 일은 모두 여기를 거친다. 세션의 다른 작업이 끝나기를 기다리는 동안 실행이나 로그인이 시작됐으면 거절한다. */
-  private async changeSessions<T>(siteId: number, work: (remove: (kind: EnvKind) => void) => T): Promise<T> {
+  private async changeSessions<T>(siteId: number, work: (remove: (kind: EnvKind) => void, removeAll: () => void) => T): Promise<T> {
     this.assertIdle();
     try {
-      return await this.sessions.change(ENV_KINDS.map((kind) => ({ siteId, kind })), (remove) => { this.assertIdle(); return work((kind) => remove({ siteId, kind })); });
+      return await this.sessions.change(ENV_KINDS.map((kind) => ({ siteId, kind })), (remove, removeSite) => { this.assertIdle(); return work((kind) => remove({ siteId, kind }), () => removeSite(siteId)); });
     } finally {
       this.emit('changed', {});
     }
@@ -176,9 +176,8 @@ export class Service {
   }
   /** 세션을 먼저 지운다. 지우지 못하면 사이트도 남겨 다시 삭제할 수 있게 한다. */
   deleteSite(siteId: number): Promise<void> {
-    return this.changeSessions(siteId, (remove) => {
-      ENV_KINDS.forEach(remove);
-      rmSync(join(this.dataDir, 'sessions', String(siteId)), { recursive: true, force: true });
+    return this.changeSessions(siteId, (_remove, removeAll) => {
+      removeAll();
       for (const runId of this.store.deleteSite(siteId)) rmSync(join(this.dataDir, 'runs', String(runId)), { recursive: true, force: true });
     });
   }

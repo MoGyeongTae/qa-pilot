@@ -95,7 +95,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
           </select>
           {env && (
             <SessionBadge envs={[env]} labels={{ none: '🔓 비로그인', ready: '🔐 로그인 세션 저장됨', damaged: '⚠ 세션 손상 · 재로그인 필요', unavailable: '⚠ 세션 확인 불가' }}>
-              {(env.sessionStatus === 'ready' || env.sessionStatus === 'unavailable') && <button aria-label="세션 삭제" onClick={clearSession}>✕</button>}
+              {/* 확인할 수 없는 세션은 정상일 수 있어, 한 번에 지우는 버튼을 두지 않는다. */}
+              {env.sessionStatus === 'ready' && <button className="disabled:opacity-45" aria-label="세션 삭제" disabled={!!login || running} onClick={clearSession}>✕</button>}
             </SessionBadge>
           )}
           {env?.sessionStatus === 'damaged' && <button className="btn btn-sm" disabled={!!login || running} onClick={clearSession}>세션 삭제</button>}

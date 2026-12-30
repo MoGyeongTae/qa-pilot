@@ -19,6 +19,7 @@ const LEFTOVER = '암호화하지 않은 예전 세션 파일을 아직 지우�
 const BROKEN_LEFTOVER = '읽을 수 없는 예전 세션 파일이 암호화되지 않은 채 남아 있습니다. 다시 로그인하거나 세션을 삭제하면 지워집니다.';
 const CANNOT_ENCRYPT = '이 PC에서 암호화 저장을 사용할 수 없어 로그인 세션을 저장할 수 없습니다. OS의 키체인·키링을 켜고 앱을 다시 시작해 주세요.';
 const unreadable = (e: unknown) => `로그인 세션 파일을 읽지 못했습니다(${codeOf(e)}). ${KEEP} 파일을 사용하는 다른 프로그램을 닫고 다시 시도해 주세요.`;
+const notRemoved = (code: string) => `로그인 세션 파일을 모두 지우지 못했습니다(${code}). 파일을 사용하는 다른 프로그램을 닫고 다시 삭제해 주세요.`;
 
 /** 파일 오류의 원문에는 사용자 폴더의 경로가 들어 있어 코드만 쓴다. */
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '알 수 없는 오류';
@@ -41,6 +42,7 @@ export class SessionStore {
   /** 확인한 상태와 그때의 파일. 파일이 그대로면 다시 복호화하지 않는다. */
   private seen = new Map<string, { files: string; view: SessionView }>();
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
 
   /** @param onChange 기다리던 평문 삭제가 나중에 끝나 상태가 바뀌었을 때 부른다. */
   constructor(private dataDir: string, private onChange: () => void = () => {}) {}
@@ -56,6 +58,8 @@ export class SessionStore {
     if (!dir.startsWith(this.root + sep)) throw new Error('잘못된 세션 이름입니다.');
     return dir;
   }
+  /** 한 사이트의 세션이 모두 들어 있는 폴더 */
+  private siteDir(siteId: number): string { return join(this.root, this.segments({ siteId, kind: ENV_KINDS[0]! })[0]!); }
   /** 폴더에 있는 세션 전부. 등록되지 않은 사이트의 것도 평문으로 남기지 않으려고 폴더를 본다. */
   private stored(): SessionKey[] {
     return list(this.root).filter((s) => /^[1-9]\d{0,14}$/.test(s)).flatMap((s) => {
@@ -175,8 +179,8 @@ export class SessionStore {
     if (current.status === 'unavailable') return blocked('unavailable', current.note);
 
     const savedAt = current.status === 'ready' ? current.at : -Infinity;
-    // 쓰다 만 임시 파일은 저장된 적이 없는 세션이고 읽을 수도 없으므로 바로 지운다.
-    const plains = this.plains(dir).filter((p) => !(p.status === 'damaged' && p.file.endsWith('.tmp') && (remove(p.file), true)));
+    // 쓰다 만 임시 파일은 저장된 적이 없는 세션이고 읽을 수도 없으므로 바로 지운다. 지우지 못하면 깨진 평문으로 다룬다.
+    const plains = this.plains(dir).filter((p) => !(p.status === 'damaged' && p.file.endsWith('.tmp') && remove(p.file) === null));
     const newer = plains.filter((p) => p.at > savedAt).sort((a, b) => b.at - a.at);
     const locked = newer.find((p) => p.status === 'unavailable');
     if (locked?.status === 'unavailable') return blocked('unavailable', locked.note);
@@ -207,7 +211,8 @@ export class SessionStore {
   }
   private retryLater() {
     clearTimeout(this.retry);
-    this.retry = setTimeout(() => void this.migrateAll().then(() => this.onChange()), 12_000);
+    if (this.disposed) return;
+    this.retry = setTimeout(() => void this.migrateAll().then(() => { if (!this.disposed) this.onChange(); }), 12_000);
     this.retry.unref();
   }
 
@@ -254,9 +259,12 @@ export class SessionStore {
       await this.refresh(key);
     });
   }
-  /** 세션을 잡은 채로 work를 부른다. work가 받는 remove는 남은 파일이 하나라도 있으면 던지므로, 그때는 DB도 바꾸지 않게 한다. */
-  change<T>(keys: SessionKey[], work: (remove: (key: SessionKey) => void) => T): Promise<T> {
-    return this.lock(keys, () => work((key) => this.removeNow(key)));
+  /**
+   * 세션을 잡은 채로 work를 부른다. work가 받는 remove와 removeSite는 남은 파일이 하나라도 있으면 던지므로, 그때는 DB도 바꾸지 않게 한다.
+   * removeSite는 사이트의 폴더를 모르는 파일까지 모두 지운다. 그 사이트의 모든 세션을 잡았을 때만 부른다.
+   */
+  change<T>(keys: SessionKey[], work: (remove: (key: SessionKey) => void, removeSite: (siteId: number) => void) => T): Promise<T> {
+    return this.lock(keys, () => work((key) => this.removeNow(key), (siteId) => this.removeSiteNow(siteId)));
   }
   private removeNow(key: SessionKey) {
     const dir = this.dir(key);
@@ -265,10 +273,19 @@ export class SessionStore {
     const names = list(dir).sort((a, b) => Number(a === ENCRYPTED) - Number(b === ENCRYPTED));
     const failed = names.map((name) => remove(join(dir, name))).filter((e) => e !== null);
     const left = failed[0] ?? removeDir(dir);
-    if (left) throw new Error(`로그인 세션 파일을 모두 지우지 못했습니다(${left}). 파일을 사용하는 다른 프로그램을 닫고 다시 삭제해 주세요.`);
-    removeDir(join(dir, '..'));
+    if (left) throw new Error(notRemoved(left));
+    removeDir(this.siteDir(key.siteId));
   }
-  dispose() { clearTimeout(this.retry); }
+  private removeSiteNow(siteId: number) {
+    for (const kind of ENV_KINDS) this.removeNow({ siteId, kind });
+    const left = remove(this.siteDir(siteId));
+    if (left) throw new Error(notRemoved(left));
+  }
+  /** 진행 중이던 옮기기는 끝까지 하되, 새 타이머를 만들거나 onChange를 부르지 않는다. */
+  dispose() {
+    this.disposed = true;
+    clearTimeout(this.retry);
+  }
 }
 
 /** 암호문이 어떤 키로 만들어졌는지를 나타내는 앞 세 글자 */
@@ -298,7 +315,8 @@ function removeDir(dir: string): string | null {
 function keySaved(dataDir: string): boolean {
   if (process.platform !== 'win32') return true;
   try {
-    return typeof (parse(readFileSync(join(dataDir, 'Local State'), 'utf8')) as { os_crypt?: { encrypted_key?: unknown } } | undefined)?.os_crypt?.encrypted_key === 'string';
+    const key = (parse(readFileSync(join(dataDir, 'Local State'), 'utf8')) as { os_crypt?: { encrypted_key?: unknown } } | undefined)?.os_crypt?.encrypted_key;
+    return typeof key === 'string' && key.length > 0;
   } catch {
     return false;
   }

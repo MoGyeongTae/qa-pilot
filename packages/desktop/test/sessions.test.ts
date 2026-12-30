@@ -272,6 +272,42 @@ describe('평문 세션 옮기기', () => {
     await vi.waitFor(() => expect(changed).toHaveBeenCalled());
     expect(names()).toEqual([ENC]);
   });
+  it.runIf(process.platform === 'win32').each([['빈 문자열', ''], ['문자열이 아님', 1], ['없음', undefined]])('Local State의 암호화 키가 %s이면 저장되지 않은 것으로 보고 평문을 남긴다', async (_name, encrypted_key) => {
+    writeFileSync(join(dir, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key } }));
+    put(PLAIN, make());
+    await sessions.migrateAll();
+    expect(names()).toEqual([ENC, PLAIN]);
+  });
+  it.runIf(process.platform === 'win32')('옮기는 도중에 dispose하면 새 타이머를 만들지 않는다', async () => {
+    vi.useFakeTimers();
+    const changed = vi.fn();
+    sessions = new SessionStore(dir, changed);
+    rmSync(join(dir, 'Local State'));
+    put(PLAIN, make());
+    const moving = sessions.migrateAll();
+    sessions.dispose();
+    await moving;
+    expect(names()).toEqual([ENC, PLAIN]);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(changed).not.toHaveBeenCalled();
+  });
+  it.runIf(process.platform === 'win32')('타이머가 부른 옮기기 도중에 dispose하면 onChange를 부르지 않는다', async () => {
+    vi.useFakeTimers();
+    const changed = vi.fn();
+    sessions = new SessionStore(dir, changed);
+    rmSync(join(dir, 'Local State'));
+    put(PLAIN, make());
+    await sessions.migrateAll();
+    const again = vi.spyOn(sessions, 'migrateAll');
+    vi.advanceTimersByTime(12_000);
+    expect(again).toHaveBeenCalledOnce();
+    sessions.dispose();
+    await again.mock.results[0]!.value;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changed).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('이전 버전으로 돌아가 다시 로그인한 더 새로운 평문을 쓰고, 더 오래된 평문은 버린다', async () => {
     await sessions.save(key, make('enc'));
     const later = new Date(Date.now() + 60_000);
@@ -337,6 +373,26 @@ describe('평문 세션 옮기기', () => {
     put(`${PLAIN}.tmp`, '{"cook', OLD, other);
     expect(await status(other)).toBe('none');
     expect(names(other)).toEqual([]);
+  });
+  it.each([['더 새로움', 60_000], ['더 오래됨', -60_000]])('지우지 못한 깨진 임시 파일(%s)이 정상인 암호화 세션을 막지 않고, 남아 있다고 알린다', async (_name, ms) => {
+    await sessions.save(key, make());
+    put(`${PLAIN}.tmp`, '{"cook', new Date(Date.now() + ms));
+    disk.fail = (o, p) => o === 'rm' && p.endsWith(`${PLAIN}.tmp`) && 'EBUSY';
+    expect(await sessions.load(key)).toEqual(make());
+    expect(sessions.view(key)).toMatchObject({ status: 'ready', note: expect.stringMatching(/예전 세션 파일/) });
+    disk.fail = null;
+    expect(await status()).toBe('ready');
+    expect(sessions.view(key).note).toBeNull();
+    expect(names()).toEqual([ENC]);
+  });
+  it('깨진 임시 파일만 있고 지우지 못하면 세션이 없다고 하지 않는다. 지울 수 있게 되면 다음에 읽을 때 풀린다', async () => {
+    put(`${PLAIN}.tmp`, '{"cook');
+    disk.fail = (o, p) => o === 'rm' && p.endsWith(`${PLAIN}.tmp`) && 'EBUSY';
+    await expect(sessions.load(key)).rejects.toThrow(SESSION_DAMAGED);
+    expect(await status()).toBe('damaged');
+    disk.fail = null;
+    expect(await sessions.load(key)).toBeNull();
+    expect(names()).toEqual([]);
   });
   it('하나가 실패해도 나머지 세션을 옮기고, 등록되지 않은 사이트의 것도 옮긴다', async () => {
     const all = [key, { siteId: 2, kind: 'prod' }, { siteId: 77, kind: 'staging' }] as SessionKey[];
@@ -605,6 +661,34 @@ describe('Service', () => {
     disk.fail = null;
     await service.deleteSite(s.siteId);
     expect(service.store.listSiteIds()).toEqual([]);
+    expect(existsSync(join(dir, 'sessions', String(s.siteId)))).toBe(false);
+  });
+  it('사이트 폴더에 남은 것을 지우지 못하면 경로 없이 알리고, 사이트를 남겨 다시 삭제할 수 있다', async () => {
+    const s = site('a');
+    await sessions.save({ siteId: s.siteId, kind: 'local' }, make());
+    const folder = join(dir, 'sessions', String(s.siteId));
+    mkdirSync(join(folder, '모르는 폴더', '안쪽'), { recursive: true });
+    writeFileSync(join(folder, '메모.txt'), 'x');
+    disk.fail = (o, p) => o === 'rm' && p === folder && 'EBUSY';
+    const e = await service.deleteSite(s.siteId).then(() => null, (x: Error) => x);
+    expect(e!.message).toMatch(/^로그인 세션 파일을 모두 지우지 못했습니다\(EBUSY\)/);
+    expect(e!.message).not.toMatch(/sessions|메모|[\\/]/);
+    expect(service.store.listSiteIds()).toEqual([s.siteId]);
+    disk.fail = null;
+    await service.deleteSite(s.siteId);
+    expect(service.store.listSiteIds()).toEqual([]);
+    expect(existsSync(folder)).toBe(false);
+  });
+  it('암호화를 쓸 수 없는 PC에서는 새로 로그인할 수 없지만, 환경이나 사이트를 지우면 세션도 지워진다', async () => {
+    const s = site('a', ['local', 'prod']);
+    for (const kind of ['local', 'prod'] as const) await sessions.save({ siteId: s.siteId, kind }, make());
+    os.available = false;
+    await expect(service.startLogin(s.envs[0]!.id)).rejects.toThrow(/암호화 저장을 사용할 수 없어/);
+    await service.checkSessions();
+    expect(service.getState().sites[0]!.envs.map((e) => e.sessionStatus)).toEqual(['unavailable', 'unavailable']);
+    await service.updateSite(s.siteId, 'a', [{ kind: 'prod', url: 'http://prod.a.test/' }]);
+    expect([names({ siteId: s.siteId, kind: 'local' }), names({ siteId: s.siteId, kind: 'prod' })]).toEqual([[], [ENC]]);
+    await service.deleteSite(s.siteId);
     expect(existsSync(join(dir, 'sessions', String(s.siteId)))).toBe(false);
   });
   it('환경을 바꾸지 못하면 세션도 지우지 않는다', async () => {
