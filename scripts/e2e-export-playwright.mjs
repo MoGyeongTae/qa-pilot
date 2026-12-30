@@ -175,7 +175,7 @@ flows.push(e2e({ name: 'export-playwright', label: '내보내기', calm: true },
   await qa(async () => { const s = (await window.qa.getState()).settings; await window.qa.saveSettings({ ...s, timeoutSec: 99 }); });
   const before = (await mocked(t)).text;
   await copy.click();
-  await all.getByText('코드를 새로 만들었습니다').waitFor();
+  await all.getByText('복사하거나 저장하지 않았습니다. 코드를 새로 만들었습니다.').waitFor();
   assert.equal((await mocked(t)).text, before, '바뀐 코드를 복사하면 안 된다');
   await poll(async () => (await shown(all)).includes('timeout: 99000'), '새 코드를 보여 줘야 한다');
   await save.click();
@@ -198,7 +198,25 @@ flows.push(e2e({ name: 'export-playwright', label: '내보내기', calm: true },
   assert.ok(orders.length === 4 && orders.every((r) => !r.auth && !r.cookie), '비로그인 케이스에는 쿠키도 헤더도 없어야 한다');
   ok('저장한 파일이 playwright test로 3개 모두 통과, 환경 변수가 없으면 이름을 알리며 실패');
 
-  // 5. 손상된 헤더 파일
+  // 5. 미리 본 뒤에 캐시가 모두 사라짐
+  await whole.click();
+  await all.getByText('캐시된 2개 포함').waitFor();
+  await qa(async () => { for (const caseId of [1, 2]) await window.qa.clearCache({ caseId }); });
+  const kept = await mocked(t);
+  const say = (dialog) => dialog.getByRole('status').allInnerTexts();
+  await copy.click();
+  await all.getByText('내보낼 케이스가 없어').waitFor();
+  await poll(async () => (await say(all)).length === 2, '복사하지 않았다고 알려야 한다');
+  const said = (await say(all)).join('\n');
+  assert.ok(said.includes('복사하거나 저장하지 않았습니다.') && !said.includes('새로 만들었습니다'), `문구가 서로 맞아야 한다: ${said}`);
+  assert.deepEqual(await mocked(t), kept, '복사하거나 저장하면 안 된다');
+  assert.equal(await copy.count() + await save.count(), 0);
+  await shot('14-export-playwright-empty');
+  await page.keyboard.press('Escape');
+  await all.waitFor({ state: 'detached' });
+  ok('미리 본 뒤에 캐시가 모두 사라지면, 복사하지 않았고 내보낼 케이스가 없다고만 알림');
+
+  // 6. 손상된 헤더 파일
   writeFileSync(join(dirname(sessionFile(t.dataDir, 1, ENV, PROFILE)), 'headers.enc'), 'broken');
   await whole.click();
   await all.getByRole('alert').getByText("QA 환경의 '관리자' 세션").waitFor();
@@ -246,6 +264,15 @@ flows.push(e2e({ name: 'export-playwright', label: '긴 코드' }, async (t) => 
     }, theme);
     assert.deepEqual(same, [true, true, true], `${theme}: 테마의 색을 써야 한다`);
   }
+  // 바뀐 것을 알아챈 뒤 다시 만들다가 실패한 경우
+  await qa(async () => { const s = (await window.qa.getState()).settings; await window.qa.saveSettings({ ...s, timeoutSec: 99 }); });
+  await t.app.evaluate(({ ipcMain }) => { ipcMain.removeHandler('qa:previewPlaywright'); ipcMain.handle('qa:previewPlaywright', async () => ({ ok: false, error: '모의 오류' })); });
+  await page.getByRole('button', { name: '클립보드 복사' }).click();
+  await all.getByRole('alert').getByText('모의 오류').waitFor();
+  const status = all.getByRole('status');
+  await status.getByText('복사하거나 저장하지 않았습니다.').waitFor();
+  assert.ok(!(await status.innerText()).includes('새로 만들었습니다'), '만들지 못했으면 만들었다고 하면 안 된다');
+  assert.equal((await mocked(t)).text, code);
   await page.getByRole('button', { name: '닫기', exact: true }).click();
   await all.waitFor({ state: 'detached' });
   ok(`케이스 400개, ${lines.toLocaleString()}줄: 가장 길게 멈춘 시간 ${Math.round(longest)}ms, 6종 테마의 색`);

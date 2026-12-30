@@ -78,7 +78,7 @@ export function PlaywrightExport({ siteId, envId, item, onClose }: { siteId: num
       <div className="flex flex-col gap-2.5 text-xs">
         {!seen && !error && <p role="status">코드를 만드는 중입니다...</p>}
         {error && <p role="alert" className="rounded-md border border-l-4 border-line border-l-err px-3 py-2 break-words whitespace-pre-line select-text">{error}</p>}
-        {changed && <p role="status" className="rounded-md border border-l-4 border-line border-l-warn px-3 py-2">미리 본 뒤에 캐시나 환경, 세션, 설정이 바뀌어 {error ? '복사하거나 저장하지 않았습니다.' : '복사하거나 저장하지 않고 코드를 새로 만들었습니다. 확인한 뒤 다시 눌러 주세요.'}</p>}
+        {changed && <p role="status" className="rounded-md border border-l-4 border-line border-l-warn px-3 py-2">미리 본 뒤에 캐시나 환경, 세션, 설정이 바뀌어 복사하거나 저장하지 않았습니다.{seen?.code && ' 코드를 새로 만들었습니다. 확인한 뒤 다시 눌러 주세요.'}</p>}
         {seen && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
