@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { shotUrl, type ComparisonView, type ResultDetail, type StatusChange } from '../../shared/api';
 import { useStore } from './store';
-import { CHANGE, MODE, STATUS } from './util';
+import { CHANGE, modeOf, STATUS } from './util';
 
 type Baseline = NonNullable<ComparisonView['baseline']>;
 const at = (ms: number) => new Date(ms).toLocaleString('ko-KR');
@@ -37,8 +37,9 @@ function durationText({ baseline, current }: Baseline['duration']): string {
 
 function notes(b: Baseline, result: ResultDetail): string[] {
   const count = `기준 ${b.stepCount}스텝, 이번 ${result.steps.length}스텝`;
+  const mode = (r: Pick<ResultDetail, 'executionMode' | 'llmCalls'>) => modeOf(r.executionMode, r.llmCalls > 0).label;
   const text: Record<Baseline['notes'][number], string> = {
-    mode: `실행 방식이 다릅니다 (${MODE[b.executionMode].label} → ${MODE[result.executionMode].label}). 동작 경로와 시간이 원래 다르므로 API 급증은 판단하지 않습니다.`,
+    mode: `실행 방식이 다릅니다 (${mode(b)} → ${mode(result)}). 동작 경로와 시간이 원래 다르므로 API 급증은 판단하지 않습니다.`,
     heal: '한쪽 실행의 소요 시간에 자가복구가 포함되어 있습니다.',
     spec: '기준 실행 뒤에 케이스 내용이 바뀌었습니다.',
     url: '환경 주소가 기준 실행 때와 다릅니다.',
@@ -55,6 +56,7 @@ function notes(b: Baseline, result: ResultDetail): string[] {
 export function CompareBar({ result, comparison }: { result: ResultDetail; comparison: ComparisonView }) {
   const setBaseline = useStore((s) => s.setBaseline);
   const { baseline: b, runs, selectedRunId, changes } = comparison;
+  const cautions = b ? notes(b, result) : [];
   const none = result.status === 'running' ? '실행이 끝나면 비교합니다.'
     : result.caseId === null ? '삭제된 케이스라 비교할 이전 결과를 찾을 수 없습니다.'
     : selectedRunId !== null ? '고른 실행에는 이 케이스·화면 크기의 완료 결과가 없습니다.'
@@ -73,7 +75,7 @@ export function CompareBar({ result, comparison }: { result: ResultDetail; compa
       <div className="mt-2 border-t border-line pt-2 select-text">
         {!b ? <p>{none}</p> : (
           <>
-            <p><strong>{at(b.startedAt)}</strong> 결과({STATUS[b.status].label})와 비교{result.status === 'cancelled' && ' · 취소된 결과라 상태 변화는 표시하지 않습니다.'}</p>
+            <p><strong>{at(b.startedAt)}</strong> 결과({STATUS[b.status].label})와 비교{b.runCancelled && <> <span className="badge b-plain" title="도중에 취소된 실행에서 이 케이스만 먼저 완료한 결과입니다. 비교 기준 목록에는 완료된 실행만 나옵니다.">중단된 실행</span></>}{result.status === 'cancelled' && ' · 취소된 결과라 상태 변화는 표시하지 않습니다.'}</p>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1.5">
               <span className="flex flex-wrap items-center gap-1.5">{apiText(b.api)}{b.api.surge && <span className="badge b-warn" title="기준보다 2배 이상, 3회 이상 늘었습니다.">⚠ API 급증</span>}</span>
               <span>{durationText(b.duration)}</span>
@@ -84,7 +86,7 @@ export function CompareBar({ result, comparison }: { result: ResultDetail; compa
                 </span>
               )}
             </div>
-            {notes(b, result).length > 0 && <ul className="mt-1.5 list-disc pl-4" aria-label="비교할 때 주의할 점">{notes(b, result).map((n) => <li key={n}>{n}</li>)}</ul>}
+            {cautions.length > 0 && <ul className="mt-1.5 list-disc pl-4" aria-label="비교할 때 주의할 점">{cautions.map((n) => <li key={n}>{n}</li>)}</ul>}
           </>
         )}
       </div>
