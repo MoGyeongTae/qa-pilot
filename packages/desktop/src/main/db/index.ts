@@ -1,7 +1,7 @@
 import type { CaseCache, CrawlResult, EnvKind, ExecutionMode, QaSpec, QaSuite, ViewportKind } from '@qa-pilot/core';
 import type { CachePreview, CaseInput, ComparisonView, DashboardView, PendingHealItem, ResultDetail, RunView, Settings, SiteDetail, SiteSummary } from '../../shared/api';
 import type { ThemeId } from '../../shared/themes';
-import { CacheStore } from './cache';
+import { CacheStore, type HealFilter } from './cache';
 import { DbClient } from './client';
 import { Dashboard } from './dashboard';
 import { RunStore, type RecordInput } from './runs';
@@ -81,7 +81,7 @@ export class Store {
   /** resultId를 주면 화면에서 본 바로 그 제안일 때만 처리한다. */
   acceptHeal(caseId: number, viewport: ViewportKind, resultId?: number) { this.cache.acceptHeal(caseId, viewport, resultId); }
   rejectHeal(caseId: number, viewport: ViewportKind, resultId?: number) { this.cache.rejectHeal(caseId, viewport, resultId); }
-  pendingHeals(where?: string, ...args: unknown[]): PendingHealItem[] { return this.cache.pendingHeals(where, ...args); }
+  pendingHeals(filter?: HealFilter): PendingHealItem[] { return this.cache.pendingHeals(filter); }
 
   // ── 실행 ──
   casesForRun(siteId: number, ids: number[] | null): RunCaseRow[] { return this.runs.casesForRun(siteId, ids); }

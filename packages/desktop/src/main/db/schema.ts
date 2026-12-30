@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
-import { DEFAULT_MODELS, type EnvKind, type ViewportKind } from '@qa-pilot/core';
-import type { Settings } from '../../shared/api';
+import { DEFAULT_MODELS, type EnvKind, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
+import type { ResultStatus, RunView, Settings } from '../../shared/api';
 import type { DbClient } from './client';
 
 /** 스키마 변경은 배열 끝에 추가한다. 적용된 개수를 user_version으로 관리한다. */
@@ -103,7 +103,18 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 export interface EnvRow { id: number; site_id: number; kind: EnvKind; base_url: string; host: string }
+/** 저장된 케이스 가운데 실행과 캐시에 필요한 열 */
 export interface RunCaseRow { id: number; code: string; title: string; steps: string; expected: string; path: string }
+export interface CaseRow extends RunCaseRow { suite_id: number; enabled: number; sort: number }
+export interface RunRow {
+  id: number; site_id: number; env_kind: EnvKind; base_url: string; headed: number; model: string; status: RunView['status']; started_at: number; finished_at: number | null;
+}
+export interface ResultRecord {
+  id: number; run_id: number; case_id: number | null; case_code: string; case_title: string; viewport: ViewportKind; status: ResultStatus; summary: string; ai_verdict: string | null;
+  steps_json: string; diagnostics_json: string; duration_ms: number; input_tokens: number; output_tokens: number; llm_calls: number; started_at: number;
+  execution_mode: ExecutionMode; spec_hash: string | null; cache_note: string | null; heals_json: string | null; api_count: number | null;
+}
+export interface CacheRow { case_id: number; viewport: ViewportKind; format_version: number; spec_hash: string; steps_json: string; updated_at: number }
 export interface HealRow { result_id: number; format_version: number; spec_hash: string; base_steps_json: string; steps_json: string; created_at: number }
 
 export const ENV_ORDER = `CASE kind WHEN 'prod' THEN 0 WHEN 'staging' THEN 1 ELSE 2 END`;

@@ -1,8 +1,8 @@
-import { compareResults, initialStep, matchStep, specHash, statusChange, type CaseCache, type CaseRunResult, type Comparable, type EnvKind, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import type { BaselineRun, ComparisonView, ResultDetail, ResultRow, RunView } from '../../shared/api';
+import { compareResults, initialStep, matchStep, specHash, statusChange, type CaseCache, type CaseRunResult, type Comparable, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
+import type { BaselineRun, ComparisonView, ResultDetail, ResultRow, ResultStatus, RunView } from '../../shared/api';
 import { healViews, type CacheStore } from './cache';
-import { isDiagnostic, isStep, readList, type DbClient } from './client';
-import { AUTO_BASELINE, CHOSEN_BASELINE, COMPLETED, type EnvRow, type RunCaseRow } from './schema';
+import { readDiagnostics, readSteps, type DbClient } from './client';
+import { AUTO_BASELINE, CHOSEN_BASELINE, COMPLETED, type CaseRow, type EnvRow, type ResultRecord, type RunCaseRow, type RunRow } from './schema';
 
 /** recordResult에 넘기는 값 */
 export interface RecordInput { runId: number; resultId: number; caseId: number; viewport: ViewportKind; base: CaseCache | null; model: string | null; result: CaseRunResult }
@@ -13,7 +13,7 @@ export class RunStore {
 
   // ── 실행 ──
   casesForRun(siteId: number, ids: number[] | null): RunCaseRow[] {
-    const rows = this.db.all<RunCaseRow & { enabled: number }>(`SELECT c.* FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ? ORDER BY t.sort, t.id, c.sort, c.id`, siteId);
+    const rows = this.db.all<CaseRow>(`SELECT c.* FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = ? ORDER BY t.sort, t.id, c.sort, c.id`, siteId);
     return ids ? rows.filter((r) => ids.includes(r.id)) : rows.filter((r) => r.enabled);
   }
   createRun(env: EnvRow, headed: boolean, model: string): number {
@@ -49,23 +49,23 @@ export class RunStore {
     return this.db.all<{ id: number }>('SELECT id FROM test_runs ORDER BY id DESC LIMIT ?', limit).map((r) => this.getRun(r.id));
   }
   getRun(id: number): RunView {
-    const r = this.db.one<any>('SELECT r.*, s.name site_name FROM test_runs r JOIN sites s ON s.id = r.site_id WHERE r.id = ?', id);
+    const r = this.db.one<RunRow & { site_name: string }>('SELECT r.*, s.name site_name FROM test_runs r JOIN sites s ON s.id = r.site_id WHERE r.id = ?', id);
     if (!r) throw new Error('실행 기록을 찾을 수 없습니다.');
-    const reviewing = new Set(this.cache.pendingHeals('r.run_id = ?', id).map((h) => h.resultId));
+    const reviewing = new Set(this.cache.pendingHeals({ runId: id }).map((h) => h.resultId));
     return {
       id, siteId: r.site_id, siteName: r.site_name, envKind: r.env_kind, baseUrl: r.base_url, headed: !!r.headed, status: r.status, model: r.model,
       startedAt: r.started_at, finishedAt: r.finished_at,
-      results: this.db.all<any>('SELECT id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls FROM run_results WHERE run_id = ? ORDER BY id', id).map((x) => toRow(x, reviewing.has(x.id))),
+      results: this.db.all<ResultColumns>('SELECT id, case_code, case_title, viewport, status, duration_ms, execution_mode, llm_calls FROM run_results WHERE run_id = ? ORDER BY id', id).map((x) => toRow(x, reviewing.has(x.id))),
     };
   }
   getResult(id: number): ResultDetail {
-    const r = this.db.one<any>('SELECT * FROM run_results WHERE id = ?', id);
+    const r = this.db.one<ResultRecord>('SELECT * FROM run_results WHERE id = ?', id);
     if (!r) throw new Error('결과를 찾을 수 없습니다.');
     const c = r.case_id === null ? undefined : this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', r.case_id);
     const { items: heals, damaged: healsDamaged } = healViews(r.heals_json, r.steps_json);
     const healPending = !!c && this.cache.pendingHeal(c, r.viewport)?.resultId === id;
-    const steps = readList(r.steps_json, isStep);
-    const diagnostics = readList(r.diagnostics_json, isDiagnostic);
+    const steps = readSteps(r.steps_json);
+    const diagnostics = readDiagnostics(r.diagnostics_json);
     return {
       ...toRow(r, healPending), caseId: r.case_id, heals, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: steps.items, diagnostics: diagnostics.items, damaged: steps.damaged || diagnostics.damaged || healsDamaged,
       initialStep: initialStep(r.status, steps.items, healPending ? heals.find((h) => h.afterText)?.stepIndex : undefined), apiCount: r.api_count,
@@ -75,7 +75,7 @@ export class RunStore {
 
   // ── 회귀 비교 ──
   /** 같은 사이트·환경에서 이 실행보다 먼저 끝까지 실행한 것. (사이트, 환경 종류)는 유일하므로 환경 id와 같은 뜻이고, 환경을 지워도 남는다. */
-  private baselineRuns(run: { id: number; site_id: number; env_kind: EnvKind }, r: { case_id: number | null; viewport: ViewportKind }): BaselineRun[] {
+  private baselineRuns(run: RunRow, r: ResultRecord): BaselineRun[] {
     return this.db.all<{ runId: number; startedAt: number; passed: number; total: number; hasCase: number }>(`
       SELECT t.id runId, t.started_at startedAt, SUM(b.status = 'passed') passed, COUNT(*) total,
         MAX(b.case_id IS ? AND b.case_id IS NOT NULL AND b.viewport = ? AND ${COMPLETED}) hasCase
@@ -85,12 +85,12 @@ export class RunStore {
   }
   /** baselineRunId가 null이면 케이스·뷰포트별 직전 완료 결과, 아니면 그 실행의 결과와 비교한다. */
   getComparison(resultId: number, baselineRunId: number | null): ComparisonView {
-    const current = this.db.one<any>('SELECT * FROM run_results WHERE id = ?', resultId);
+    const current = this.db.one<ResultRecord>('SELECT * FROM run_results WHERE id = ?', resultId);
     if (!current) throw new Error('결과를 찾을 수 없습니다.');
-    const run = this.db.one<{ id: number; site_id: number; env_kind: EnvKind; base_url: string }>('SELECT * FROM test_runs WHERE id = ?', current.run_id)!;
+    const run = this.db.one<RunRow>('SELECT * FROM test_runs WHERE id = ?', current.run_id)!;
     const runs = this.baselineRuns(run, current);
     if (baselineRunId !== null && !runs.some((x) => x.runId === baselineRunId)) throw new Error('비교 기준으로 쓸 수 없는 실행입니다. 같은 사이트·환경에서 이 실행보다 먼저 완료한 실행만 고를 수 있습니다.');
-    const pairs = this.db.all<{ id: number; case_id: number | null; status: ResultRow['status']; base_id: number | null; base_status: ResultRow['status'] | null }>(`
+    const pairs = this.db.all<{ id: number; case_id: number | null; status: ResultStatus; base_id: number | null; base_status: ResultStatus | null }>(`
       SELECT p.id, p.case_id, p.status, p.base_id, x.status base_status FROM (
         SELECT r.id, r.case_id, r.status, ${baselineRunId === null ? AUTO_BASELINE : CHOSEN_BASELINE} base_id
         FROM run_results r JOIN test_runs cur ON cur.id = r.run_id WHERE r.run_id = :run) p LEFT JOIN run_results x ON x.id = p.base_id`,
@@ -102,7 +102,7 @@ export class RunStore {
       if (change) changes[p.id] = change;
     }
     const baseId = pairs.find((p) => p.id === resultId)?.base_id;
-    const base = baseId && current.status !== 'running' ? this.db.one<any>('SELECT r.*, t.base_url, t.status run_status FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', baseId) : undefined;
+    const base = baseId && current.status !== 'running' ? this.db.one<ResultRecord & { base_url: string; run_status: RunRow['status'] }>('SELECT r.*, t.base_url, t.status run_status FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', baseId) : undefined;
     if (!base) return { selectedRunId: baselineRunId, runs, changes, baseline: null };
     const now = toComparable({ ...current, base_url: run.base_url });
     const before = toComparable(base);
@@ -122,14 +122,16 @@ export class RunStore {
   }
 }
 
-function toRow(r: any, healPending: boolean): ResultRow {
+/** 목록에 보이는 열. 스텝과 진단은 읽지 않는다. */
+type ResultColumns = Pick<ResultRecord, 'id' | 'case_code' | 'case_title' | 'viewport' | 'status' | 'duration_ms' | 'execution_mode' | 'llm_calls'>;
+function toRow(r: ResultColumns, healPending: boolean): ResultRow {
   return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending };
 }
 
-function toComparable(r: any): Comparable {
-  const diagnostics = readList(r.diagnostics_json, isDiagnostic);
+function toComparable(r: ResultRecord & { base_url: string }): Comparable {
+  const diagnostics = readDiagnostics(r.diagnostics_json);
   return {
-    status: r.status, steps: readList(r.steps_json, isStep).items, diagnostics: diagnostics.damaged ? null : diagnostics.items, durationMs: r.duration_ms, apiCount: r.api_count,
+    status: r.status, steps: readSteps(r.steps_json).items, diagnostics: diagnostics.damaged ? null : diagnostics.items, durationMs: r.duration_ms, apiCount: r.api_count,
     executionMode: r.execution_mode, llmCalls: r.llm_calls, specHash: r.spec_hash, baseUrl: r.base_url,
   };
 }

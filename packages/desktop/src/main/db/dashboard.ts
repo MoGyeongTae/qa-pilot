@@ -1,13 +1,13 @@
 import { mostNotable, statusChange, type EnvKind, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import type { DashboardView, FailureView, LatestResult, Overview, PendingHealItem, ResultRow, RunPoint, SiteSummary } from '../../shared/api';
+import type { DashboardView, FailureView, LatestResult, Overview, PendingHealItem, ResultStatus, RunPoint, SiteSummary } from '../../shared/api';
 import type { CacheStore } from './cache';
 import type { DbClient } from './client';
 import { AUTO_BASELINE, COMPLETED, ENV_ORDER, VIEWPORTS, type EnvRow } from './schema';
 
 /** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
 interface LatestRow {
-  id: number; run_id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultRow['status']; summary: string;
-  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_kind: EnvKind; prev_status: ResultRow['status'] | null; prev_at: number | null; change: StatusChange | null;
+  id: number; run_id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultStatus; summary: string;
+  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_kind: EnvKind; prev_status: ResultStatus | null; prev_at: number | null; change: StatusChange | null;
 }
 interface DoneRun { id: number; site_id: number; env_kind: EnvKind; started_at: number; total: number; passed: number; failed_id: number | null; healed_id: number | null; first_id: number }
 /** 대시보드의 추이에 보여 줄 완료 실행 수 */
@@ -27,14 +27,15 @@ export class Dashboard {
 
   summaries(siteId: number | null, latest: Map<number, LatestRow[]>, runs: DoneRun[], heals: PendingHealItem[]): SiteSummary[] {
     const bySite = <T extends { site_id: number }>(rows: T[]) => { const m = new Map<number, T[]>(); for (const r of rows) (m.get(r.site_id) ?? m.set(r.site_id, []).get(r.site_id)!).push(r); return m; };
-    const where = (column: string) => (siteId === null ? '' : `WHERE ${column} = ${Number(siteId)}`);
-    const envs = bySite(this.db.all<EnvRow>(`SELECT * FROM site_environments ${where('site_id')} ORDER BY ${ENV_ORDER}`));
-    const cases = bySite(this.db.all<{ site_id: number; n: number }>(`SELECT t.site_id, COUNT(*) n FROM test_cases c JOIN test_suites t ON t.id = c.suite_id ${where('t.site_id')} GROUP BY t.site_id`));
-    const last = bySite(this.db.all<{ site_id: number; at: number }>(`SELECT site_id, MAX(started_at) at FROM test_runs ${where('site_id')} GROUP BY site_id`));
+    const where = (column: 'id' | 'site_id' | 't.site_id') => (siteId === null ? '' : `WHERE ${column} = ?`);
+    const args = siteId === null ? [] : [siteId];
+    const envs = bySite(this.db.all<EnvRow>(`SELECT * FROM site_environments ${where('site_id')} ORDER BY ${ENV_ORDER}`, ...args));
+    const cases = bySite(this.db.all<{ site_id: number; n: number }>(`SELECT t.site_id, COUNT(*) n FROM test_cases c JOIN test_suites t ON t.id = c.suite_id ${where('t.site_id')} GROUP BY t.site_id`, ...args));
+    const last = bySite(this.db.all<{ site_id: number; at: number }>(`SELECT site_id, MAX(started_at) at FROM test_runs ${where('site_id')} GROUP BY site_id`, ...args));
     const results = bySite([...latest.values()].map((rows) => ({ site_id: rows[0]!.site_id, rows })));
     const done = bySite(runs);
     const reviewing = new Set(heals.map((h) => h.runId));
-    return this.db.all<{ id: number; name: string; favicon: string | null }>(`SELECT id, name, favicon FROM sites ${where('id')} ORDER BY created_at, id`).map((s) => {
+    return this.db.all<{ id: number; name: string; favicon: string | null }>(`SELECT id, name, favicon FROM sites ${where('id')} ORDER BY created_at, id`, ...args).map((s) => {
       const mine = results.get(s.id) ?? [];
       const changes: SiteSummary['changes'] = {};
       for (const { rows } of mine) { const { change } = mostNotable(rows)!; if (change) changes[change] = (changes[change] ?? 0) + 1; }
@@ -56,12 +57,12 @@ export class Dashboard {
     return this.db.all<DoneRun>(`
       WITH done AS (
         SELECT t.id, t.site_id, t.env_kind, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n
-        FROM test_runs t WHERE t.status = 'done' ${siteId === null ? '' : `AND t.site_id = ${Number(siteId)}`} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
+        FROM test_runs t WHERE t.status = 'done' ${siteId === null ? '' : 'AND t.site_id = ?'} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
       )
       SELECT d.id, d.site_id, d.env_kind, d.started_at, COUNT(*) total, SUM(b.status = 'passed') passed,
         MIN(CASE WHEN b.status <> 'passed' THEN b.id END) failed_id, MIN(CASE WHEN b.execution_mode = 'self-healed' THEN b.id END) healed_id, MIN(b.id) first_id
       FROM done d JOIN run_results b ON b.run_id = d.id AND ${COMPLETED}
-      WHERE d.n <= ${TREND} GROUP BY d.id ORDER BY d.id`);
+      WHERE d.n <= ${TREND} GROUP BY d.id ORDER BY d.id`, ...(siteId === null ? [] : [siteId]));
   }
 
   /**
@@ -74,9 +75,9 @@ export class Dashboard {
         SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, cur.site_id, cur.env_kind, ${AUTO_BASELINE} prev_id
         FROM (
           SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
-          WHERE ${siteId === null ? '' : `t.site_id = ${Number(siteId)} AND`} b.case_id IS NOT NULL AND ${COMPLETED}
+          WHERE ${siteId === null ? '' : 't.site_id = ? AND'} b.case_id IS NOT NULL AND ${COMPLETED}
         ) l JOIN run_results r ON r.id = l.id JOIN test_runs cur ON cur.id = r.run_id WHERE l.run_id = l.last_run
-      ) x JOIN sites s ON s.id = x.site_id LEFT JOIN run_results p ON p.id = x.prev_id ORDER BY (x.status = 'passed'), x.id DESC`);
+      ) x JOIN sites s ON s.id = x.site_id LEFT JOIN run_results p ON p.id = x.prev_id ORDER BY (x.status = 'passed'), x.id DESC`, ...(siteId === null ? [] : [siteId]));
     const byCase = new Map<number, LatestRow[]>();
     for (const r of rows) {
       const row = { ...r, change: statusChange(r.status, r.prev_status) };

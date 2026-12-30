@@ -1,7 +1,10 @@
 import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type EnvKind, type ViewportKind } from '@qa-pilot/core';
 import type { CachePreview, CacheView, HealView, PendingHealItem, PendingHealView } from '../../shared/api';
-import { isHeal, isStep, readList, type DbClient } from './client';
-import { VIEWPORTS, type HealRow, type RunCaseRow } from './schema';
+import { readHeals, readSteps, type DbClient } from './client';
+import { VIEWPORTS, type CacheRow, type HealRow, type RunCaseRow } from './schema';
+
+/** 복구 제안 목록을 좁히는 조건. 비우면 모두다. */
+export interface HealFilter { siteId?: number; runId?: number }
 
 /** 확정 캐시와 수락을 기다리는 복구 제안 */
 export class CacheStore {
@@ -9,7 +12,7 @@ export class CacheStore {
 
   // ── 스텝 캐시 ──
   private cacheRow(caseId: number, viewport: ViewportKind) {
-    return this.db.one<{ format_version: number; spec_hash: string; steps_json: string; updated_at: number }>('SELECT * FROM cached_steps WHERE case_id = ? AND viewport = ?', caseId, viewport);
+    return this.db.one<CacheRow>('SELECT * FROM cached_steps WHERE case_id = ? AND viewport = ?', caseId, viewport);
   }
   /** 손상되었거나, 모르는 버전이거나, 케이스 내용이 달라졌으면 null. */
   getCache(c: RunCaseRow, viewport: ViewportKind): CaseCache | null {
@@ -87,16 +90,16 @@ export class CacheStore {
     const items = r ? healViews(r.heals_json, r.steps_json).items.filter((h) => h.afterText) : [];
     return r && items.length ? { resultId: row.result_id, runId: r.run_id, envKind: r.env_kind, createdAt: row.created_at, items } : null;
   }
-  /** pendingHeal과 같은 조건으로 고른 목록. where는 t(그룹)와 r(결과)로 좁힌다. */
-  pendingHeals(where = '1', ...args: unknown[]): PendingHealItem[] {
+  /** pendingHeal과 같은 조건으로 고른 목록. */
+  pendingHeals({ siteId, runId }: HealFilter = {}): PendingHealItem[] {
     return this.db.all<RunCaseRow & HealRow & { viewport: ViewportKind; site_id: number; site_name: string; run_id: number; env_kind: EnvKind; heals_json: string | null; cache_version: number; cache_hash: string; cache_steps: string }>(`
       SELECT c.id, c.code, c.title, c.steps, c.expected, c.path, p.*, s.id site_id, s.name site_name, r.run_id, r.heals_json, run.env_kind, k.format_version cache_version, k.spec_hash cache_hash, k.steps_json cache_steps
       FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id
         JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id JOIN cached_steps k ON k.case_id = p.case_id AND k.viewport = p.viewport
-      WHERE ${where} ORDER BY p.created_at DESC, p.result_id DESC`, ...args).flatMap((h) => {
+      WHERE (:siteId IS NULL OR t.site_id = :siteId) AND (:runId IS NULL OR r.run_id = :runId) ORDER BY p.created_at DESC, p.result_id DESC`, { siteId: siteId ?? null, runId: runId ?? null }).flatMap((h) => {
       const cache = usableCache(readCache({ format_version: h.cache_version, spec_hash: h.cache_hash, steps_json: h.cache_steps }), h);
       if ('problem' in this.checkHeal(h, h, cache)) return [];
-      const changes = readList(h.heals_json ?? '[]', isHeal).items.flatMap((x) => (x.afterText ? [{ before: x.beforeText, after: x.afterText }] : []));
+      const changes = readHeals(h.heals_json).items.flatMap((x) => (x.afterText ? [{ before: x.beforeText, after: x.afterText }] : []));
       return changes.length ? [{ resultId: h.result_id, runId: h.run_id, siteId: h.site_id, siteName: h.site_name, caseCode: h.code, caseTitle: h.title, viewport: h.viewport, envKind: h.env_kind, changes }] : [];
     });
   }
@@ -123,13 +126,13 @@ export class CacheStore {
 
 /** 복구 기록에 그 스텝이 끝난 뒤의 스크린샷을 붙인다. 읽을 수 없는 항목은 빼고 damaged로 알린다. NULL은 복구를 시도하지 않은 것이라 손상이 아니다. */
 export function healViews(healsJson: string | null, stepsJson: string): { items: HealView[]; damaged: boolean } {
-  const steps = readList(stepsJson, isStep).items;
-  const heals = readList(healsJson ?? '[]', isHeal);
+  const steps = readSteps(stepsJson).items;
+  const heals = readHeals(healsJson);
   return { damaged: heals.damaged, items: heals.items.map(({ beforeLocator: _b, afterLocator: _a, ...h }) => ({ ...h, stepShot: steps.find((s) => s.index === h.stepIndex)?.screenshot ?? null })) };
 }
 
 /** steps_json이 깨져 있으면 그대로 넘겨 검증에서 걸러지게 한다. */
-function readCache(row: { format_version: number; spec_hash: string; steps_json: string }): unknown {
+function readCache(row: Pick<CacheRow, 'format_version' | 'spec_hash' | 'steps_json'>): unknown {
   try {
     return { version: row.format_version, specHash: row.spec_hash, steps: JSON.parse(row.steps_json) };
   } catch {
