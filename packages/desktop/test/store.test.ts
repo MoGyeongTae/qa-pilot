@@ -18,10 +18,11 @@ beforeEach(() => {
   store = new Store(file, () => null);
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+const GUEST = { key: 'none', name: '비로그인', memo: '' };
 const raw = <T>(f: (db: Database.Database) => T): T => { const db = new Database(file); try { return f(db); } finally { db.close(); } };
 
 function site(name = 'a', cases = 1) {
-  const id = store.createSite(name, [{ kind: 'local', url: `http://${name}/` }]);
+  const id = store.createSite(name, [{ name: 'Local', url: `http://${name}/`, production: false }]);
   for (let i = 1; i <= cases; i++) store.addCase(id, null, `${i}번 케이스`);
   return { id, env: store.defaultEnv(id)!, cases: store.casesForRun(id, null) };
 }
@@ -37,7 +38,7 @@ function playAll(s: Site, viewport: ViewportKind = 'pc') {
   for (const c of s.cases) {
     const base = cacheOf(c, 'a');
     store.saveCache(c.id, viewport, base);
-    const resultId = store.startResult(runId, c, viewport, 'cached');
+    const resultId = store.startResult(runId, c, viewport, 'cached', GUEST);
     expect(store.recordResult({ runId, resultId, caseId: c.id, viewport, base, model: null, result: passed({ executionMode: 'self-healed', heals, proposedCache: cacheOf(c, 'b') }) })).toEqual({ proposed: true });
   }
   store.finishRun(runId, 'done');
@@ -101,7 +102,7 @@ describe('깨진 JSON', () => {
   const stats = { pages: 1, duplicatesSkipped: 0, failed: [], mapChars: 10 };
   it.each([...BROKEN, '{}', '{"map":null,"stats":null}', '{"map":[],"stats":[]}', '{"map":3,"stats":{"pages":"1"}}'])('스캔 기록이 %j이면 스캔하지 않은 것으로 다룬다', (value) => {
     const s = site();
-    store.upsertScan({ title: 'a', origin: 'http://a', finalUrl: 'http://a/', favicon: null, map, stats } satisfies CrawlResult, 'http://a/', 'local');
+    store.upsertScan({ title: 'a', origin: 'http://a', finalUrl: 'http://a/', favicon: null, map, stats } satisfies CrawlResult, 'http://a/');
     expect([store.getScanMap(s.id), store.getSite(s.id).scan]).toEqual([map, { at: expect.any(Number), ...stats }]);
     raw((d) => d.prepare('UPDATE sites SET scan_json = ?').run(value));
     expect([store.getScanMap(s.id), store.getSite(s.id).scan]).toEqual([null, null]);
@@ -178,7 +179,7 @@ describe('트랜잭션', () => {
     const s = site();
     const c = s.cases[0]!;
     const runId = store.createRun(s.env, false, 'm');
-    const resultId = store.startResult(runId, c, 'pc', 'ai');
+    const resultId = store.startResult(runId, c, 'pc', 'ai', GUEST);
     rollsBack('UPDATE ON run_results', () => store.recordResult({ runId, resultId, caseId: c.id, viewport: 'pc', base: null, model: null, result: passed({ cache: cacheOf(c, 'a') }) }));
     const base = cacheOf(c, 'a');
     rollsBack('UPDATE OF model ON test_runs', () => store.recordResult({ runId, resultId, caseId: c.id, viewport: 'pc', base, model: 'ai', result: passed({ heals, proposedCache: cacheOf(c, 'b') }) }));
@@ -194,7 +195,7 @@ describe('트랜잭션', () => {
     const s = site('a', 2);
     const c = (code: string) => ({ code, title: '새 내용', steps: '', expected: '', path: '', enabled: true });
     rollsBack('INSERT ON test_cases', () => store.importSpec(s.id, { title: '', url: '', suites: [{ name: '새 그룹', cases: [c('TC-01'), c('TC-90')] }] }));
-    rollsBack('UPDATE OF scan_json ON sites', () => store.upsertScan({ title: 'n', origin: '', finalUrl: '', favicon: null, map: { site: '', base: '', pages: [], api: [] }, stats: { pages: 0, duplicatesSkipped: 0, failed: [], mapChars: 0 } }, 'http://new/', 'local'));
+    rollsBack('UPDATE OF scan_json ON sites', () => store.upsertScan({ title: 'n', origin: '', finalUrl: '', favicon: null, map: { site: '', base: '', pages: [], api: [] }, stats: { pages: 0, duplicatesSkipped: 0, failed: [], mapChars: 0 } }, 'http://new/'));
   });
   it('마이그레이션이 도중에 실패하면 표도 버전도 남지 않는다', () => {
     const db = new DbClient(join(dir, 'broken.sqlite'));
@@ -205,7 +206,7 @@ describe('트랜잭션', () => {
       expect(db.raw.pragma('user_version', { simple: true })).toBe(0);
       db.raw.exec('DROP TABLE test_cases');
       migrate(db);
-      expect(db.raw.pragma('user_version', { simple: true })).toBe(5);
+      expect(db.raw.pragma('user_version', { simple: true })).toBe(6);
     } finally { db.close(); }
   });
 });

@@ -1,22 +1,22 @@
-import { mostNotable, statusChange, type EnvKind, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type EnvView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SiteSummary } from '../../shared/api';
+import { mostNotable, statusChange, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
+import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SessionState, type SiteSummary } from '../../shared/api';
 import type { SessionKey, SessionView } from '../sessions';
 import type { CacheStore } from './cache';
 import type { DbClient } from './client';
-import { AUTO_BASELINE, COMPLETED, ENV_ORDER, type EnvRow } from './schema';
+import { AUTO_BASELINE, COMPLETED, ENV_ORDER, isProduction, tagOf, type EnvRow, type ProfileRow } from './schema';
 
 /** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
 interface LatestRow {
   id: number; run_id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultStatus; summary: string;
-  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_kind: EnvKind; prev_status: ResultStatus | null; prev_at: number | null; change: StatusChange | null;
+  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_name: string; session_key: string; session_name: string | null; session_memo: string | null; prev_status: ResultStatus | null; prev_at: number | null; change: StatusChange | null;
 }
-interface DoneRun { id: number; site_id: number; env_kind: EnvKind; started_at: number; total: number; passed: number; failed_id: number | null; healed_id: number | null; first_id: number }
+interface DoneRun { id: number; site_id: number; env_name: string; started_at: number; total: number; passed: number; failed_id: number | null; healed_id: number | null; first_id: number }
 /** 대시보드의 추이에 보여 줄 완료 실행 수 */
 const TREND = 5;
 
 /** 저장한 세션이 없으면 null */
 export type SessionLookup = (key: SessionKey) => SessionView | null;
-const sessionOf = (s: SessionView | null): Pick<EnvView, 'sessionAt' | 'sessionStatus' | 'sessionNote'> => ({ sessionAt: s?.at ?? null, sessionStatus: s?.status ?? 'none', sessionNote: s?.note ?? null });
+const stateOf = (profileKey: string, s: SessionView | null): SessionState => ({ profileKey, status: s?.status ?? 'none', at: s?.at ?? null, expiresAt: s?.expiresAt ?? null, note: s?.note ?? null });
 
 /** 사이트 카드와 대시보드의 집계 */
 export class Dashboard {
@@ -41,22 +41,31 @@ export class Dashboard {
     const where = (column: 'id' | 'site_id' | 't.site_id') => (siteId === null ? '' : `WHERE ${column} = ?`);
     const args = siteId === null ? [] : [siteId];
     const envs = bySite(this.db.all<EnvRow>(`SELECT * FROM site_environments ${where('site_id')} ORDER BY ${ENV_ORDER}`, ...args));
+    const profiles = bySite(this.db.all<ProfileRow & { n: number }>(`
+      SELECT p.*, (SELECT COUNT(*) FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = p.site_id AND c.session_key = p.profile_key) n
+      FROM session_profiles p ${siteId === null ? '' : 'WHERE p.site_id = ?'} ORDER BY p.sort, p.profile_key`, ...args));
     const cases = bySite(this.db.all<{ site_id: number; n: number }>(`SELECT t.site_id, COUNT(*) n FROM test_cases c JOIN test_suites t ON t.id = c.suite_id ${where('t.site_id')} GROUP BY t.site_id`, ...args));
     const last = bySite(this.db.all<{ site_id: number; at: number }>(`SELECT site_id, MAX(started_at) at FROM test_runs ${where('site_id')} GROUP BY site_id`, ...args));
     const results = bySite([...latest.values()].map((rows) => ({ site_id: rows[0]!.site_id, rows })));
     const done = bySite(runs);
     const reviewing = new Set(heals.map((h) => h.runId));
-    return this.db.all<{ id: number; name: string; favicon: string | null }>(`SELECT id, name, favicon FROM sites ${where('id')} ORDER BY created_at, id`, ...args).map((s) => {
+    return this.db.all<{ id: number; name: string; favicon: string | null; last_env_id: number | null }>(`SELECT id, name, favicon, last_env_id FROM sites ${where('id')} ORDER BY created_at, id`, ...args).map(({ last_env_id, ...s }) => {
       const mine = results.get(s.id) ?? [];
       const changes: SiteSummary['changes'] = {};
       for (const { rows } of mine) { const { change } = mostNotable(rows)!; if (change) changes[change] = (changes[change] ?? 0) + 1; }
+      const mineEnvs = envs.get(s.id) ?? [];
+      const mineProfiles = profiles.get(s.id) ?? [];
       const points = (done.get(s.id) ?? []).map((r): RunPoint => ({
-        runId: r.id, resultId: r.failed_id ?? r.healed_id ?? r.first_id, envKind: r.env_kind, startedAt: r.started_at, passed: r.passed, total: r.total,
+        runId: r.id, resultId: r.failed_id ?? r.healed_id ?? r.first_id, envName: r.env_name, startedAt: r.started_at, passed: r.passed, total: r.total,
         state: r.passed < r.total ? 'failed' : r.healed_id !== null || reviewing.has(r.id) ? 'healed' : 'passed',
       }));
       return {
         ...s, changes,
-        envs: (envs.get(s.id) ?? []).map((e) => ({ id: e.id, kind: e.kind, url: e.base_url, ...sessionOf(this.session({ siteId: s.id, kind: e.kind })) })),
+        envs: mineEnvs.map((e) => ({
+          id: e.id, key: e.env_key, name: e.name, url: e.base_url, production: isProduction(e), sessionKey: e.session_key,
+          sessions: mineProfiles.map((p) => stateOf(p.profile_key, this.session({ siteId: s.id, envKey: e.env_key, profileKey: p.profile_key }))),
+        })),
+        profiles: mineProfiles.map((p) => ({ key: p.profile_key, name: p.name, memo: p.memo, caseCount: p.n })), lastEnvId: (mineEnvs.find((e) => e.id === last_env_id) ?? mineEnvs[0])?.id ?? null,
         caseCount: cases.get(s.id)?.[0]!.n ?? 0, executed: mine.length, passed: mine.filter(({ rows }) => isPassed(rows)).length, free: mine.filter(({ rows }) => isFree(rows)).length, lastRunAt: last.get(s.id)?.[0]!.at ?? null,
         reviews: heals.filter((h) => h.siteId === s.id).length,
         runs: points, reportId: points.at(-1)?.resultId ?? lastResult(mine.flatMap(({ rows }) => rows)),
@@ -67,10 +76,10 @@ export class Dashboard {
   private doneRuns(siteId: number | null): DoneRun[] {
     return this.db.all<DoneRun>(`
       WITH done AS (
-        SELECT t.id, t.site_id, t.env_kind, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n
+        SELECT t.id, t.site_id, t.env_name, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n
         FROM test_runs t WHERE t.status = 'done' ${siteId === null ? '' : 'AND t.site_id = ?'} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
       )
-      SELECT d.id, d.site_id, d.env_kind, d.started_at, COUNT(*) total, SUM(b.status = 'passed') passed,
+      SELECT d.id, d.site_id, d.env_name, d.started_at, COUNT(*) total, SUM(b.status = 'passed') passed,
         MIN(CASE WHEN b.status <> 'passed' THEN b.id END) failed_id, MIN(CASE WHEN b.execution_mode = 'self-healed' THEN b.id END) healed_id, MIN(b.id) first_id
       FROM done d JOIN run_results b ON b.run_id = d.id AND ${COMPLETED}
       WHERE d.n <= ${TREND} GROUP BY d.id ORDER BY d.id`, ...(siteId === null ? [] : [siteId]));
@@ -83,7 +92,7 @@ export class Dashboard {
   private latestRows(siteId: number | null): Map<number, LatestRow[]> {
     const rows = this.db.all<Omit<LatestRow, 'change'>>(`
       SELECT x.*, s.name site_name, p.status prev_status, p.started_at prev_at FROM (
-        SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, cur.site_id, cur.env_kind, ${AUTO_BASELINE} prev_id
+        SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, r.session_key, r.session_name, r.session_memo, cur.site_id, cur.env_name, ${AUTO_BASELINE} prev_id
         FROM (
           SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
           WHERE ${siteId === null ? '' : 't.site_id = ? AND'} b.case_id IS NOT NULL AND ${COMPLETED}
@@ -106,7 +115,7 @@ function latestOf(latest: Map<number, LatestRow[]>): Map<number, LatestResult> {
     const top = mostNotable(rows)!;
     return [caseId, {
       id, status, startedAt: started_at,
-      change: top.change && { kind: top.change, resultId: top.id, viewport: top.viewport, envKind: top.env_kind, baselineAt: top.prev_at },
+      change: top.change && { kind: top.change, resultId: top.id, viewport: top.viewport, envName: top.env_name, session: tagOf(top), baselineAt: top.prev_at },
     }];
   }));
 }
@@ -117,7 +126,7 @@ function failuresOf(latest: Map<number, LatestRow[]>): FailureView[] {
     const r = mostNotable(failed);
     return r ? [{
       resultId: r.id, siteId: r.site_id, siteName: r.site_name, caseCode: r.case_code, caseTitle: r.case_title, status: r.status, summary: r.summary, startedAt: r.started_at,
-      envKind: r.env_kind, viewports: VIEWPORT_KINDS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
+      envName: r.env_name, session: tagOf(r), viewports: VIEWPORT_KINDS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
     }] : [];
   }).sort((a, b) => Number(b.change === 'new_failure') - Number(a.change === 'new_failure') || b.resultId - a.resultId);
 }

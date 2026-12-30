@@ -20,7 +20,7 @@ const denied: Diagnostic = { kind: 'http', stepIndex: 2, message: '[403 Forbidde
 const crash: Diagnostic = { kind: 'pageerror', stepIndex: 2, message: 'Uncaught Error: 키 •••••• 만료', firstParty: true };
 const text = { title: '첫 케이스', steps: '', expected: '', path: '' };
 function setup() {
-  const id = store.createSite('a', [{ kind: 'local', url: 'http://a/' }]);
+  const id = store.createSite('a', [{ name: 'Local', url: 'http://a/', production: false }]);
   store.addCase(id, null, text.title);
   return { id, env: store.defaultEnv(id)!, caseId: view(id).id };
 }
@@ -30,7 +30,7 @@ const outcome = (extra: Partial<CaseRunResult> = {}): CaseRunResult => ({ status
 function record(s: ReturnType<typeof setup>, extra: Partial<CaseRunResult> = {}) {
   const c = row(s.id);
   const runId = store.createRun(s.env, false, 'm');
-  const resultId = store.startResult(runId, c, 'pc', 'cached');
+  const resultId = store.startResult(runId, c, 'pc', 'cached', { key: 'none', name: '비로그인', memo: '' });
   const base = store.getCache(c, 'pc');
   const { proposed } = store.recordResult({ runId, resultId, caseId: c.id, viewport: 'pc', base, model: null, result: outcome(extra) });
   store.finishRun(runId, 'done');
@@ -161,7 +161,7 @@ describe('캐시와 복구 제안', () => {
     store.saveCache(s.caseId, 'pc', cache(s.id, 'a'));
     const c = row(s.id);
     const runId = store.createRun(s.env, false, 'm');
-    const resultId = store.startResult(runId, c, 'pc', 'cached');
+    const resultId = store.startResult(runId, c, 'pc', 'cached', { key: 'none', name: '비로그인', memo: '' });
     store.updateCase(s.caseId, { ...text, expectedErrors: [deny] });
     expect(store.recordResult({ runId, resultId, caseId: c.id, viewport: 'pc', base: cache(s.id, 'a'), model: null, result: outcome(healed(s.id)) }).proposed).toBe(false);
   });
@@ -205,7 +205,7 @@ describe('v5 마이그레이션', () => {
       store.close();
       raw((d) => d.pragma('user_version = 4'));
       store = new Store(file, () => null);
-      expect([version(), view(s.id).expectedErrors, store.getResult(resultId).errorVerdict?.missing]).toEqual([5, [deny], ['x']]);
+      expect([version(), view(s.id).expectedErrors, store.getResult(resultId).errorVerdict?.missing]).toEqual([6, [deny], ['x']]);
     }
   });
   it('도중에 실패하면 열도 버전도 바뀌지 않고, 고친 뒤 다시 적용된다', () => {
@@ -218,7 +218,7 @@ describe('v5 마이그레이션', () => {
       expect([columns('test_cases').includes('expected_errors_json'), db.raw.pragma('user_version', { simple: true })]).toEqual([false, 4]);
       db.raw.exec('ALTER TABLE moved RENAME TO run_results');
       migrate(db);
-      expect([columns('test_cases').includes('expected_errors_json'), columns('run_results').includes('error_verdict_json'), db.raw.pragma('user_version', { simple: true })]).toEqual([true, true, 5]);
+      expect([columns('test_cases').includes('expected_errors_json'), columns('run_results').includes('error_verdict_json'), db.raw.pragma('user_version', { simple: true })]).toEqual([true, true, 6]);
     } finally { db.close(); }
     store = new Store(file, () => null);
   });

@@ -19,6 +19,13 @@ export class DbClient {
   all<T>(sql: string, ...args: unknown[]) { return this.raw.prepare(sql).all(...args) as T[]; }
   one<T>(sql: string, ...args: unknown[]) { return this.raw.prepare(sql).get(...args) as T | undefined; }
   exec(sql: string, ...args: unknown[]) { return Number(this.raw.prepare(sql).run(...args).lastInsertRowid); }
+  /** 지운 뒤에도 다시 쓰지 않는 새 id. 사이트와 실행의 폴더 이름으로 쓴다. 같은 트랜잭션에서 그 행을 넣어야 한다. */
+  newId(name: 'sites' | 'runs'): number {
+    const table = name === 'sites' ? 'sites' : 'test_runs';
+    const id = this.one<{ n: number }>(`SELECT MAX((SELECT COALESCE(MAX(id), 0) FROM ${table}), COALESCE((SELECT value FROM id_floors WHERE name = ?), 0)) + 1 n`, name)!.n;
+    this.exec('INSERT INTO id_floors (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value', name, id);
+    return id;
+  }
   /** 도중에 던지면 모두 되돌린다. 안에서 다시 불러도 된다. */
   transaction<T>(f: () => T): () => T { return this.raw.transaction(f); }
 }

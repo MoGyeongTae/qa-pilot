@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { CaseRunResult, CaseStatus, Diagnostic, EnvKind, ExecutionMode, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CaseRunResult, CaseStatus, Diagnostic, ExecutionMode, StepRecord, ViewportKind } from '@qa-pilot/core';
 import { Store } from '../src/main/db';
 
 const fixtures = join(import.meta.dirname, '../../../fixtures');
@@ -16,6 +16,7 @@ beforeEach(() => {
   store = new Store(file, () => null);
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+const GUEST = { key: 'none', name: '비로그인', memo: '' };
 const raw = <T>(f: (db: Database.Database) => T): T => { const db = new Database(file); try { return f(db); } finally { db.close(); } };
 
 const steps = (n: number): StepRecord[] => Array.from({ length: n }, (_, i) => ({ index: i + 1, title: `${i + 1}번`, action: { type: 'click' }, status: 'ok', url: 'http://a/', durationMs: 1, screenshot: `step-0${i + 1}.jpg`, source: 'cache' }));
@@ -23,18 +24,18 @@ const missing: Diagnostic = { kind: 'http', stepIndex: 2, message: '[404] GET /a
 const outcome = (status: CaseStatus, extra: Partial<CaseRunResult> = {}): CaseRunResult => ({ status, summary: status, steps: steps(3), diagnostics: [], durationMs: 1500, usage: { inputTokens: 0, outputTokens: 0, llmCalls: 0 }, apiCount: 3, executionMode: 'cached', ...extra });
 
 function site(name = 'a') {
-  const id = store.createSite(name, [{ kind: 'local', url: `http://${name}/` }, { kind: 'prod', url: `http://${name}.com/` }]);
+  const id = store.createSite(name, [{ name: 'Local', url: `http://${name}/`, production: false }, { name: 'Prod', url: `http://${name}.com/`, production: true }]);
   store.addCase(id, null, '첫 케이스');
   store.addCase(id, null, '둘째 케이스');
   return { id, cases: store.casesForRun(id, null) };
 }
 type Item = [caseIndex: number, status: CaseStatus | 'running', viewport?: ViewportKind, extra?: Partial<CaseRunResult>];
 /** 한 번의 실행을 저장하고 실행 id와 결과 id들을 돌려준다. */
-function play(s: ReturnType<typeof site>, items: Item[], { env = 'local' as EnvKind, status = 'done' as 'done' | 'cancelled' | null, mode = 'cached' as ExecutionMode } = {}) {
-  const row = store.getSite(s.id).envs.find((e) => e.kind === env)!;
+function play(s: ReturnType<typeof site>, items: Item[], { env = 'Local', session = GUEST, status = 'done' as 'done' | 'cancelled' | null, mode = 'cached' as ExecutionMode } = {}) {
+  const row = store.getSite(s.id).envs.find((e) => e.name === env)!;
   const runId = store.createRun(store.getEnv(row.id), false, 'm');
   const ids = items.map(([i, st, viewport = 'pc', extra]) => {
-    const resultId = store.startResult(runId, s.cases[i]!, viewport, mode);
+    const resultId = store.startResult(runId, s.cases[i]!, viewport, mode, session);
     if (st !== 'running') store.recordResult({ runId, resultId, caseId: s.cases[i]!.id, viewport, base: null, model: null, result: outcome(st, extra) });
     return resultId;
   });
@@ -79,7 +80,7 @@ describe('자동 기준', () => {
   it('사이트·환경·뷰포트가 다르면 비교하지 않는다', () => {
     const s = site();
     play(site('b'), [[0, 'passed']]);
-    play(s, [[0, 'passed']], { env: 'prod' });
+    play(s, [[0, 'passed']], { env: 'Prod' });
     play(s, [[0, 'passed', 'mobile'], [1, 'passed']]);
     const now = play(s, [[0, 'failed']]);
     expect(auto(now.ids[0]!)).toMatchObject({ baseline: null, changes: { [now.ids[0]!]: 'first' } });
@@ -120,7 +121,7 @@ describe('직접 고른 기준', () => {
     const s = site();
     const good = play(s, [[0, 'passed']]);
     const refused = [
-      play(site('b'), [[0, 'passed']]), play(s, [[0, 'passed']], { env: 'prod' }), play(s, [[0, 'passed']], { status: 'cancelled' }), play(s, [[0, 'running']], { status: null }),
+      play(site('b'), [[0, 'passed']]), play(s, [[0, 'passed']], { env: 'Prod' }), play(s, [[0, 'passed']], { status: 'cancelled' }), play(s, [[0, 'running']], { status: null }),
     ];
     const now = play(s, [[0, 'failed']]);
     refused.push(now, play(s, [[0, 'passed']]), { runId: 999, ids: [] });
@@ -142,8 +143,8 @@ describe('비교 내용', () => {
     const s = site();
     const zero = play(s, [[0, 'passed', 'pc', { apiCount: 0 }]]);
     const { apiCount: _, ...none } = outcome('error');
-    const runId = store.createRun(store.getEnv(store.getSite(s.id).envs.find((e) => e.kind === 'local')!.id), false, 'm');
-    const resultId = store.startResult(runId, s.cases[0]!, 'pc', 'ai');
+    const runId = store.createRun(store.getEnv(store.getSite(s.id).envs.find((e) => e.name === 'Local')!.id), false, 'm');
+    const resultId = store.startResult(runId, s.cases[0]!, 'pc', 'ai', GUEST);
     store.recordResult({ runId, resultId, caseId: s.cases[0]!.id, viewport: 'pc', base: null, model: null, result: none });
     expect([store.getResult(zero.ids[0]!).apiCount, store.getResult(resultId).apiCount]).toEqual([0, null]);
     expect(auto(resultId).baseline?.api).toEqual({ baseline: 0, current: null, surge: false });
@@ -152,7 +153,7 @@ describe('비교 내용', () => {
     const s = site();
     play(s, [[0, 'passed']]);
     const now = play(s, [[0, 'failed']]);
-    store.updateSite(s.id, 'a', [{ kind: 'prod', url: 'http://a.com/' }], () => {});
+    store.updateSite(s.id, 'a', [{ key: store.listEnvs(s.id).find((e) => e.name === 'Prod')!.env_key, name: 'Prod', url: 'http://a.com/', production: true }], () => {});
     expect(auto(now.ids[0]!).changes).toEqual({ [now.ids[0]!]: 'new_failure' });
     store.deleteCase(s.cases[0]!.id);
     expect(store.getResult(now.ids[0]!).caseId).toBeNull();
@@ -213,7 +214,7 @@ describe('워크스페이스', () => {
     const before = play(s, [[0, 'passed', 'pc'], [0, 'failed', 'mobile'], [1, 'failed']]);
     const now = play(s, [[0, 'failed', 'pc'], [0, 'failed', 'mobile'], [1, 'passed']]);
     const [a, b] = latest(s);
-    expect(a).toMatchObject({ id: now.ids[1], status: 'failed', change: { kind: 'new_failure', resultId: now.ids[0], viewport: 'pc', envKind: 'local' } });
+    expect(a).toMatchObject({ id: now.ids[1], status: 'failed', change: { kind: 'new_failure', resultId: now.ids[0], viewport: 'pc', envName: 'Local' } });
     expect(a!.change!.baselineAt).toBe(raw((d) => d.prepare('SELECT started_at FROM run_results WHERE id = ?').pluck().get(before.ids[0])));
     expect(b).toMatchObject({ status: 'passed', change: { kind: 'now_passing' } });
   });
@@ -229,7 +230,7 @@ describe('워크스페이스', () => {
   });
   it('다른 환경의 결과나 취소된 기록과 비교하지 않는다', () => {
     const s = site();
-    play(s, [[0, 'failed']], { env: 'prod' });
+    play(s, [[0, 'failed']], { env: 'Prod' });
     play(s, [[0, 'passed']]);
     play(s, [[0, 'cancelled']], { status: 'cancelled' });
     expect(latest(s)).toMatchObject([{ status: 'passed', change: { kind: 'first', baselineAt: null } }, null]);
@@ -258,7 +259,7 @@ describe('마이그레이션', () => {
     for (let i = 0; i < 2; i++) {
       raw((d) => d.pragma('user_version = 3'));
       reopen();
-      expect([version(), columns(), store.getResult(ids[0]!).apiCount]).toEqual([5, before, 7]);
+      expect([version(), columns(), store.getResult(ids[0]!).apiCount]).toEqual([6, before, 7]);
     }
   });
   it.each([1, 2, 3, 4])('v%d DB를 열면 과거 결과가 남고 횟수는 기록 없음이다', (v) => {
@@ -274,7 +275,7 @@ describe('마이그레이션', () => {
       expect(d.pragma('user_version', { simple: true })).toBe(v);
     });
     store = new Store(file, () => null);
-    expect(version()).toBe(5);
+    expect(version()).toBe(6);
     expect(store.getSite(1).suites[0]!.cases[0]).toMatchObject({ expectedErrors: [], rulesDamaged: false });
     expect(store.getResult(2)).toMatchObject({ errorVerdict: null, registered: [] });
     expect(store.getResult(2)).toMatchObject({ apiCount: null, status: 'failed', damaged: false });

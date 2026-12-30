@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CachedStep, CaseRunResult, CaseStatus, EnvKind, ExecutionMode, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseRunResult, CaseStatus, ExecutionMode, ViewportKind } from '@qa-pilot/core';
 import { specHash } from '@qa-pilot/core';
 import { Store } from '../src/main/db';
 import { percent } from '../src/renderer/src/util';
@@ -21,7 +21,7 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 const raw = <T>(f: (db: Database.Database) => T): T => { const db = new Database(file); try { return f(db); } finally { db.close(); } };
 
 function site(name: string, cases = 3) {
-  const id = store.createSite(name, [{ kind: 'local', url: `http://${name}/` }, { kind: 'prod', url: `http://${name}.com/` }]);
+  const id = store.createSite(name, [{ name: 'Local', url: `http://${name}/`, production: false }, { name: 'Prod', url: `http://${name}.com/`, production: true }]);
   for (let i = 1; i <= cases; i++) store.addCase(id, null, `${i}번 케이스`);
   return { id, cases: store.casesForRun(id, null) };
 }
@@ -29,12 +29,12 @@ type Site = ReturnType<typeof site>;
 interface Item { status?: CaseStatus | 'running'; mode?: ExecutionMode; calls?: number; viewport?: ViewportKind; of?: number; extra?: Partial<CaseRunResult> }
 const heal = { stepIndex: 2, intent: '클릭', beforeLocator: { by: 'text' as const, value: 'a' }, beforeText: 'link "전"', afterLocator: { by: 'text' as const, value: 'b' }, afterText: 'link "후"', reason: '' };
 /** 결과를 케이스 순서대로 저장한다. of를 주면 그 케이스의 결과다. */
-function play(s: Site, items: (Item | CaseStatus)[], { env = 'local' as EnvKind, status = 'done' as 'done' | 'cancelled' | null } = {}) {
-  const runId = store.createRun(store.getEnv(store.getSite(s.id).envs.find((e) => e.kind === env)!.id), false, 'm');
+function play(s: Site, items: (Item | CaseStatus)[], { env = 'Local', status = 'done' as 'done' | 'cancelled' | null } = {}) {
+  const runId = store.createRun(store.getEnv(store.getSite(s.id).envs.find((e) => e.name === env)!.id), false, 'm');
   const ids = items.map((item, i) => {
     const { status: st = 'passed', mode = 'cached', calls = 0, viewport = 'pc', of = i, extra } = typeof item === 'string' ? { status: item } as Item : item;
     const c = s.cases[of]!;
-    const resultId = store.startResult(runId, c, viewport, mode);
+    const resultId = store.startResult(runId, c, viewport, mode, { key: 'none', name: '비로그인', memo: '' });
     if (st !== 'running') {
       store.recordResult({ runId, resultId, caseId: c.id, viewport, base: null, model: null, result: { status: st, summary: st, steps: [], diagnostics: [], durationMs: 1, usage: { inputTokens: 0, outputTokens: 0, llmCalls: calls }, executionMode: mode, ...extra } });
     }
@@ -100,7 +100,7 @@ describe('KPI 집계', () => {
     const b = site('b', 2);
     play(a, ['passed', 'failed', 'failed', 'passed']);
     play(a, ['failed', 'passed', 'passed', 'passed', 'passed']);
-    play(b, ['failed'], { env: 'prod' });
+    play(b, ['failed'], { env: 'Prod' });
     play(b, ['failed', 'passed']);
     expect(overview()).toMatchObject({ passed: 5, total: 7, trend: { total: 4, now: 3, before: 2 } });
     const { changes } = view(a);
@@ -159,7 +159,7 @@ describe('사이트 카드', () => {
     play(s, ['cancelled'], { status: 'cancelled' });
     play(s, [{ status: 'running' }], { status: null });
     expect(view(s).runs).toMatchObject([
-      { runId: one.runId, resultId: one.ids[0], state: 'passed', passed: 1, total: 1, envKind: 'local' },
+      { runId: one.runId, resultId: one.ids[0], state: 'passed', passed: 1, total: 1, envName: 'Local' },
       { runId: two.runId, resultId: two.ids[1], state: 'failed', passed: 1, total: 3 },
     ]);
     const healed = play(s, [{ mode: 'self-healed', calls: 1 }]);
@@ -179,7 +179,7 @@ describe('사이트 카드', () => {
     const kinds = store.getSite(s.id).suites.flatMap((x) => x.cases).map((c) => c.latest?.change?.kind ?? null);
     expect(kinds).toEqual(['new_failure', 'now_passing', 'still_failing', null, 'first']);
     expect(view(s)).toMatchObject({ changes: { new_failure: 1, now_passing: 1, still_failing: 1, first: 1 }, executed: 5, passed: 3 });
-    const { suites: _s, scan: _c, lastEnvId: _e, ...summary } = store.getSite(s.id);
+    const { suites: _s, scan: _c, ...summary } = store.getSite(s.id);
     expect(summary).toEqual(view(s));
   });
 });
@@ -193,7 +193,7 @@ describe('확인할 실패', () => {
     const other = play(b, ['error']);
     const { failures, sites } = store.dashboard();
     expect(failures.map((f) => [f.resultId, f.change, f.status])).toEqual([[now.ids[0], 'new_failure', 'failed'], [other.ids[0], 'first', 'error'], [now.ids[1], 'still_failing', 'blocked']]);
-    expect(failures[2]).toMatchObject({ siteName: 'a', caseCode: 'TC-02', envKind: 'local', viewports: ['pc'], executionMode: 'ai', llmCalls: 3 });
+    expect(failures[2]).toMatchObject({ siteName: 'a', caseCode: 'TC-02', envName: 'Local', viewports: ['pc'], executionMode: 'ai', llmCalls: 3 });
     expect(failures).toHaveLength(sites.reduce((n, s) => n + s.executed - s.passed, 0));
     for (const f of failures) expect(store.getComparison(f.resultId, null).changes[f.resultId]).toBe(f.change);
   });
@@ -224,7 +224,7 @@ describe('자가복구 검토 대기', () => {
   };
   it('로케이터 요약과 이동할 결과를 주고, 추이·사이트·실행의 건수에 반영한다', () => {
     const { s, run } = setup();
-    expect(store.dashboard().pendingHeals).toEqual([{ resultId: run.ids[0], runId: run.runId, siteId: s.id, siteName: 'a', caseCode: 'TC-01', caseTitle: '1번 케이스', viewport: 'pc', envKind: 'local', changes: [{ before: 'link "전"', after: 'link "후"' }] }]);
+    expect(store.dashboard().pendingHeals).toEqual([{ resultId: run.ids[0], runId: run.runId, siteId: s.id, siteName: 'a', caseCode: 'TC-01', caseTitle: '1번 케이스', viewport: 'pc', envName: 'Local', changes: [{ before: 'link "전"', after: 'link "후"' }] }]);
     expect(view(s)).toMatchObject({ reviews: 1, runs: [{ state: 'healed' }] });
     expect(store.getRun(run.runId).results.map((r) => [r.healPending, r.llmCalls])).toEqual([[true, 1], [false, 0]]);
     store.rejectHeal(s.cases[0]!.id, 'pc');
