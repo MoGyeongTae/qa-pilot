@@ -24,7 +24,7 @@ function RunBanner() {
         </span>
       </div>
       <Progress label="실행 진행률" percent={Math.round(((run.index - 0.5) / run.total) * 100)} />
-      <div className="flex min-w-0 items-center gap-2 text-[11px]"><span className="max-w-[60%] min-w-0 shrink-0"><ContextTags env={run.envName} session={run.session} /></span><span className="truncate text-dim">{VIEWPORT_SHORT[run.viewport]} · {run.stepTitle}</span></div>
+      <div className="flex min-w-0 items-center gap-2 text-[11px]"><span className="max-w-[60%] min-w-0 shrink-0"><ContextTags env={run.envName} session={run.session} headerNames={run.headerNames} /></span><span className="truncate text-dim">{VIEWPORT_SHORT[run.viewport]} · {run.stepTitle}</span></div>
     </div>
   );
 }

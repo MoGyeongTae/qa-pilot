@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
 import { currentSession, GUEST, GUEST_NAME, type CaseInput, type CaseView, type SiteDetail, type ViewportKind } from '../../../shared/api';
 import { api, scanSite, useStore } from '../store';
-import { CaseSessionTag, CHANGE, ChangeSummary, ChangeTag, ContextTags, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, SESSION_LABEL, STATUS } from '../components/Badges';
+import { CaseSessionTag, CHANGE, ChangeSummary, ChangeTag, ContextTags, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, stateLabel, STATUS } from '../components/Badges';
 import { ago, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
 import { ExpectedErrorsEditor } from '../components/ExpectedErrors';
@@ -42,14 +42,15 @@ function CaseEditor({ item, site, onClose }: { item: CaseView; site: SiteDetail;
 /** 이번 실행에서 케이스들이 쓰는 세션과 그 수. 쓸 수 없는 세션은 왜 막히는지도 알린다. */
 function sessionPlan(site: SiteDetail, env: SiteDetail['envs'][number], cases: CaseView[]) {
   const now = currentSession(site, env);
-  const states = new Map(env.sessions.map((s) => [s.profileKey, s.status]));
+  const states = new Map(env.sessions.map((s) => [s.profileKey, s]));
   const plan = new Map<string, { name: string; count: number; blocked: string | null }>();
   for (const { session: s } of cases) {
     const key = s.kind === 'current' ? (now.deleted ? 'deleted' : env.sessionKey) : s.kind === 'guest' ? GUEST : s.kind === 'profile' ? s.key : s.kind === 'missing' ? `missing ${s.name}` : 'deleted';
     const name = s.kind === 'current' ? now.name : s.kind === 'guest' ? GUEST_NAME : s.kind === 'deleted' ? '삭제된 세션' : s.name;
-    const status = key === GUEST ? 'ready' : states.get(key);
+    const state = states.get(key);
+    const ready = key === GUEST || state?.status === 'ready';
     const old = plan.get(key);
-    plan.set(key, { name, count: (old?.count ?? 0) + 1, blocked: status === 'ready' ? null : status ? SESSION_LABEL[status].replace(/^\S+ (?=만료|세션|확인)/, '') : '다시 골라야 함' });
+    plan.set(key, { name, count: (old?.count ?? 0) + 1, blocked: ready ? null : state ? stateLabel(state).replace(/^\S+ (?=만료|세션|확인|헤더)/, '') : '다시 골라야 함' });
   }
   return [...plan.values()];
 }
@@ -133,8 +134,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
       </div>
       {env && now && (
         <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2.5">
-          <ContextTags env={env.name} session={{ key: env.sessionKey, name: now.name, memo: now.memo }} deleted={now.deleted} />
-          {status && <SessionBadge status={status} />}
+          <ContextTags env={env.name} session={{ key: env.sessionKey, name: now.name, memo: now.memo }} headerNames={now.state?.headerNames} deleted={now.deleted} />
+          {now.state && <SessionBadge state={now.state} />}
           {env.production && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
           <span aria-label="실행에 쓰는 세션" role="group" className="min-w-0 basis-full text-[11px] break-words">
             재스캔: {now.name} · 선택 실행: {plan.length === 0 ? '선택한 케이스 없음' : plan.map((p) => `${p.name} ${p.count}개${p.blocked ? ` (⚠ ${p.blocked})` : ''}`).join(', ')}
@@ -147,7 +148,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
         <p role="status" className="card mb-3.5 border-warn px-3.5 py-2.5 text-xs break-words">
           {now.deleted ? <><b>이 환경에서 고른 세션이 삭제되었습니다.</b> 세션 선택에서 다시 골라 주세요. 고를 때까지 실행하거나 스캔할 수 없습니다.</>
             : status === 'ready' ? <><b>예전 세션 파일이 남아 있습니다.</b> {now.state!.note}</>
-              : status === 'none' ? <><b>'{now.name}' 세션에 로그인이 필요합니다.</b> 세션 선택에서 로그인하거나 다른 세션을 골라 주세요. 그 전에는 이 세션으로 실행하거나 스캔할 수 없습니다.</>
+              : status === 'none' ? <><b>'{now.name}' 세션에 로그인이 필요합니다.</b> 세션 선택에서 로그인하거나 인증 헤더를 등록하거나 다른 세션을 골라 주세요. 그 전에는 이 세션으로 실행하거나 스캔할 수 없습니다.</>
                 : <><b>'{now.name}' 세션으로 실행하거나 스캔할 수 없습니다.</b> {now.state!.note}</>}
         </p>
       )}

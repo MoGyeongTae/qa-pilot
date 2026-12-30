@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { isFreeCacheResult, matchesFilter, type ComparisonView, type Diagnostic, type ErrorVerdict, type ResultDetail, type ResultFilter, type ResultRow, type RunView, type SessionTag } from '../../../shared/api';
+import { isFreeCacheResult, matchesFilter, type ComparisonView, type Diagnostic, type ErrorVerdict, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
 import { ChangeTag, ContextTags, Delta, ExpectedTag, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
 import { BaselinePicker, ResultLanes, StepShots } from '../components/Compare';
 import { HealReview } from '../components/HealReview';
@@ -88,7 +88,7 @@ function CaseList({ rows, currentId, mixed, roles, comparison }: { rows: ResultR
             <button aria-current={on} title={r.caseTitle} className={`block w-full border-l-[3px] px-2.5 py-2 text-left text-xs -outline-offset-2 ${on ? 'border-l-info bg-canvas inset-ring inset-ring-info' : 'border-l-transparent hover:border-l-line'}`} onClick={() => void openResult(r.id, 'case')}>
               <span className="flex items-center justify-between gap-1.5"><strong className="font-mono">{r.caseCode}{mixed && ` ${VIEWPORT_SHORT[r.viewport]}`}</strong><ResultBadge status={r.status} /></span>
               <span className="mt-0.5 line-clamp-2 break-words">{r.caseTitle}</span>
-              {roles && <span className="mt-1 block"><ContextTags session={{ ...r.session, memo: null }} /></span>}
+              {roles && <span className="mt-1 block"><ContextTags session={{ ...r.session, memo: null }} headerNames={r.headerNames} /></span>}
               <span className="mt-1 flex flex-wrap gap-1"><ModeTag mode={r.executionMode} usedAi={r.llmCalls > 0} />{change && <ChangeTag change={change} />}{r.healPending && <ReviewTag>검토 필요</ReviewTag>}</span>
             </button>
           </li>
@@ -117,7 +117,8 @@ function Detail({ result, run, comparison, wide }: { result: ResultDetail; run: 
   return (
     <>
       <h2 className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[13px] font-bold select-text"><span className="min-w-0 break-words">{result.caseCode} · {result.caseTitle}</span><span className="text-[11px] font-normal">{ago(result.startedAt)} 실행</span></h2>
-      <div className="mb-2"><ContextTags env={run.envName} session={result.session} /></div>
+      <div className="mb-2"><ContextTags env={run.envName} session={result.session} headerNames={result.headerNames} /></div>
+      <p className="mb-2 text-[11px] break-words select-text">인증 헤더: {result.headerNames === null ? '기록 없음' : result.headerNames.length ? <span className="font-mono break-all">{result.headerNames.join(', ')}</span> : '없음'}</p>
       <div className="mb-3"><ResultLanes result={result} run={run} comparison={comparison} /></div>
       {result.errorVerdict && <VerdictNote verdict={result.errorVerdict} />}
       {result.damaged && <p className="mb-3 text-xs">저장된 기록 일부를 읽을 수 없어 그 부분을 빼고 보여 줍니다.</p>}
@@ -186,7 +187,7 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
   const passed = run.results.filter((r) => r.status === 'passed').length;
   const free = run.results.filter((r) => isFreeCacheResult(r) && r.status !== 'running' && r.status !== 'cancelled').length;
   const single = run.results.length === 1;
-  const sessions = [...new Map(run.results.map((r): [string, SessionTag] => [JSON.stringify(r.session), r.session])).values()];
+  const sessions = [...new Map(run.results.map((r): [string, ResultRow] => [JSON.stringify(r.session), r])).values()];
   return (
     <>
       <Header title={<span className="min-w-0 break-words">실행 리포트 · {run.siteName}</span>}
@@ -194,7 +195,7 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
         <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
       </Header>
       <div role="group" aria-label="이 실행의 환경과 세션" className="-mt-2 mb-3 flex flex-wrap items-center gap-1">
-        {sessions.map((s, i) => <ContextTags key={i} {...(i === 0 ? { env: run.envName } : {})} session={s} />)}
+        {sessions.map((r, i) => <ContextTags key={i} {...(i === 0 ? { env: run.envName } : {})} session={r.session} headerNames={r.headerNames} />)}
       </div>
       <section aria-label="필터와 비교 기준" className="card mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 text-xs">
         <div role="group" aria-label="케이스 필터" className="flex flex-wrap gap-1.5">
