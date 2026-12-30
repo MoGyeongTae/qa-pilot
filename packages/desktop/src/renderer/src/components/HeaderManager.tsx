@@ -21,13 +21,21 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
   const nameInput = useRef<HTMLInputElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => { (nameInput.current ?? closeButton.current)?.focus(); }, []);
+  /** 일을 시작한 자리에 있거나 포커스가 사라졌을 때만 다음 자리로 옮긴다. 그사이 사용자가 옮긴 포커스는 뺏지 않는다. */
+  const moveFrom = (from: Element | null) => (next: HTMLInputElement | null) => { if (focusLost() || document.activeElement === from) (next ?? closeButton.current)?.focus(); };
+  /** 지우기를 시작한 자리. 이름 칸은 목록이 바뀐 뒤에 생길 수도 있어 그때까지 기다렸다가 옮긴다. */
+  const leaving = useRef<{ from: Element | null } | null>(null);
+  useEffect(() => {
+    if (busy || !leaving.current || !nameInput.current) return;
+    moveFrom(leaving.current.from)(nameInput.current);
+    leaving.current = null;
+  });
   if (!s) return null;
   const { headerNames: names, headersStatus: status } = s;
   const usable = status !== 'damaged' && status !== 'unavailable';
   const target = { envId: env.id, profileKey: profile.key };
 
-  /** 일을 시작한 자리에 있거나 포커스가 사라졌을 때만 다음 자리로 옮긴다. 그사이 사용자가 옮긴 포커스는 뺏지 않는다. */
-  const moveFrom = (from: Element | null) => (next: HTMLInputElement | null) => { if (focusLost() || document.activeElement === from) (next ?? closeButton.current)?.focus(); };
+  const erase = async (fn: () => Promise<string>) => { leaving.current = { from: document.activeElement }; if (!(await work(fn))) leaving.current = null; };
   const work = async (fn: () => Promise<string | { short: boolean }>) => {
     setBusy(true);
     setMessage(null);
@@ -62,8 +70,7 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
   const secret = { type: 'password', autoComplete: 'new-password', spellCheck: false, onPaste: paste, disabled: locked } as const;
   const remove = (header: string) => {
     if (deleting !== header) return setDeleting(header);
-    const move = moveFrom(document.activeElement);
-    void work(async () => { await api.deleteHeader({ ...target, name: header }); return `${header} 헤더를 삭제했습니다.`; }).then(() => { setDeleting(null); move(nameInput.current); });
+    void erase(async () => { await api.deleteHeader({ ...target, name: header }); return `${header} 헤더를 삭제했습니다.`; }).then(() => { setDeleting(null); });
   };
 
   return (
@@ -76,7 +83,7 @@ export function HeaderManager({ env, profile, onClose }: { env: EnvView; profile
       </ul>
       {s.headersNote && <p role="status" className="mb-3 rounded-[7px] border border-warn p-2.5 text-xs break-words">{s.headersNote}</p>}
       {status === 'damaged' && (
-        <button type="button" className="btn btn-sm btn-danger mb-3" disabled={locked || busy} onClick={() => { const move = moveFrom(document.activeElement); void work(async () => { await api.clearHeaders(target); return '인증 헤더를 모두 삭제했습니다.'; }).then(() => move(nameInput.current)); }}>인증 헤더 모두 삭제</button>
+        <button type="button" className="btn btn-sm btn-danger mb-3" disabled={locked || busy} onClick={() => void erase(async () => { await api.clearHeaders(target); return '인증 헤더를 모두 삭제했습니다.'; })}>인증 헤더 모두 삭제</button>
       )}
       {usable && (
         <>

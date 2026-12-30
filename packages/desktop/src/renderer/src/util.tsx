@@ -70,7 +70,8 @@ const closeTop = (e: KeyboardEvent) => {
   // 한글 조합을 취소하는 Esc이거나, 누르고 있어 되풀이된 Esc면 닫지 않는다.
   if (e.key === 'Escape' && !e.isComposing && !e.repeat) layers.at(-1)?.close();
 };
-export const focusLost = () => !document.activeElement || document.activeElement === document.body;
+/** 포커스가 있던 요소가 사라졌는지. 창으로 되돌려 놓은 것도 아직 갈 곳이 정해지지 않은 것으로 본다. */
+export const focusLost = () => !document.activeElement || document.activeElement === document.body || document.activeElement.matches('[role="dialog"]');
 /**
  * Esc를 누르면 맨 위의 창 하나만 닫는다. 누른 버튼이 사라져 포커스가 문서로 떨어져도 되도록 문서에서 듣는다.
  * 맨 위의 창에서 포커스가 떨어졌으면 창으로 되돌린다. box에는 tabIndex가 있어야 한다.
