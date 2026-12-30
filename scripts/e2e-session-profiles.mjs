@@ -1,14 +1,15 @@
 // 커스텀 환경과 세션 프로필을 실제 Electron 앱으로 확인한다.
 // [실행] v5 DB → 환경 이름 변경·추가 → 프로필 2개를 만들어 환경별 로그인 → 한 실행에서 비로그인(403)·판매자·관리자를 섞음 → 같은 세션끼리 비교
 //        → 미로그인·만료·손상·삭제된 세션 차단 → 호스트 변경 때 파기 → 전체 삭제.
-// [화면] 환경 12개, 긴 이름과 메모를 최소 창과 6종 테마로 본다.
+// [스캔] https에 로그인한 세션이 http 스캔에 쓰이지 않음, 스캔하는 동안 모든 세션 삭제가 잠겼다가 풀림.
+// [화면] 환경 12개, 긴 이름과 메모를 최소 창에서 본다. QA_PILOT_SHOT_DIR을 지정하면 6종 테마로 캡처한다.
 // 가짜 쿠키를 주는 이 파일의 작은 사이트와 저장된 캐시만 쓰고 AI는 부르지 않는다. 임시 데이터 폴더를 지우고 끝난다. 로그인 창이 잠깐 뜬다.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { specHash } from '../packages/core/dist/index.js';
-import { addProfile, e2e, loadSchema, plainFiles, poll, sessionFile, shots } from './e2e-helpers.mjs';
+import { addProfile, e2e, loadSchema, plainFiles, poll, sessionFile } from './e2e-helpers.mjs';
 
 const SID = Object.fromEntries(['seller', 'admin'].map((role) => [role, `ck-${role}-${randomBytes(12).toString('hex')}`]));
 const roleOf = (req) => Object.keys(SID).find((r) => (req.headers.cookie ?? '').includes(`sid=${SID[r]}`)) ?? 'guest';
@@ -159,7 +160,7 @@ flows.push(e2e({ name: 'session-profiles', label: '실행', calm: true, missingS
   await page.keyboard.press('ArrowDown');
   await tagged(['QA', '🔐 관리자']);
   await shot('11-session-menu');
-  await t.themes('11-session-menu', shots);
+  await t.themes('11-session-menu');
   await menu.close();
   ok('프로필 2개를 환경별로 로그인, 3태그 표시, 환경마다 고른 세션을 기억, 키보드로 전환');
 
@@ -180,7 +181,7 @@ flows.push(e2e({ name: 'session-profiles', label: '실행', calm: true, missingS
   assert.deepEqual(await head.locator('.tag .truncate').allInnerTexts(), ['QA', '🔓 비로그인', '🔐 판매자', '실결제 주의', '🔐 관리자']);
   await noToast();
   await shot('11c-session-report');
-  await t.themes('11c-session-report', shots);
+  await t.themes('11c-session-report');
   await t.narrow('11d-session-report-narrow');
   ok('한 실행에서 비로그인(403 필수 통과) · 판매자 · 관리자(200): 서버가 받은 쿠키와 리포트 태그가 케이스마다 맞음');
 
@@ -233,6 +234,7 @@ flows.push(e2e({ name: 'session-profiles', label: '실행', calm: true, missingS
 
   // 7. 프로필 삭제
   await openSite();
+  await editCase('TC-02', '현재 선택된 세션 사용');
   await menu.open();
   await page.getByRole('button', { name: '관리자 편집' }).click();
   await page.getByRole('button', { name: '세션 프로필 삭제' }).click();
@@ -240,11 +242,15 @@ flows.push(e2e({ name: 'session-profiles', label: '실행', calm: true, missingS
   await page.getByRole('button', { name: '정말 삭제' }).click();
   await row('TC-03').getByText('⚠ 삭제된 세션').waitFor();
   await tagged(['QA', '⚠ 삭제된 세션']);
+  // 고른 세션이 삭제된 것과 케이스에 지정한 세션이 삭제된 것을 합쳐 센다.
+  const plan = await page.getByRole('group', { name: '실행에 쓰는 세션' }).innerText();
+  assert.ok(plan.endsWith('선택 실행: 비로그인 1개, 삭제된 세션 2개 (⚠ 다시 골라야 함)'), plan);
   await blocked(1, '삭제된 세션', 'TC-03');
   await qa(() => window.qa.saveProfile({ siteId: 1, name: '관리자', memo: '' }));
   await blocked(1, '삭제된 세션', 'TC-03');
   if (await menu.box.isVisible()) await menu.close();
   await pick('판매자');
+  await editCase('TC-02', '판매자 — 실결제 주의');
   await editCase('TC-03', '현재 선택된 세션 사용');
   assert.equal((await run(1)).results.at(-1).session.name, '판매자');
   ok('프로필 삭제: 쓰는 케이스 수를 알리고, 같은 이름을 새로 만들어도 다시 고를 때까지 차단');
@@ -286,6 +292,83 @@ flows.push(e2e({ name: 'session-profiles', label: '실행', calm: true, missingS
   ok('모든 세션 삭제: 등록되지 않은 사이트의 파일까지 삭제, 프로필과 지정은 유지. 데이터 폴더에 평문 쿠키 없음');
 }));
 
+flows.push(e2e({ name: 'session-profiles', label: '스캔', calm: true }, async (t) => {
+  const { ok, qa, nav } = t;
+  /** 둘째 페이지는 hold가 끝날 때까지 답하지 않는다. */
+  const site = { login: false, hold: null, requests: [] };
+  const url = await t.serve(async (req, res) => {
+    site.requests.push(`${req.url} ${roleOf(req)}`);
+    if (req.url === '/next') await site.hold;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(site.login ? { 'set-cookie': `sid=${SID.seller}; Path=/; HttpOnly; Max-Age=864000` } : {}) });
+    res.end('<!doctype html><html lang="ko"><title>가게</title><link rel="icon" href="data:,"><h1>가게</h1><a href="/next">다음</a></html>');
+  });
+  t.db((d) => seed(d, url));
+  let page = await t.open();
+  await nav(/내 가게/);
+  await addProfile(page, '판매자');
+  site.login = true;
+  await page.getByRole('button', { name: '판매자 로그인', exact: true }).click();
+  await poll(() => site.requests.length > 0, '로그인 창이 사이트를 열지 않았다');
+  await page.waitForTimeout(500);
+  site.login = false;
+  await page.getByRole('button', { name: '로그인 완료 · 저장' }).click();
+  await page.locator('main .badge', { hasText: '🔐 저장됨' }).waitFor();
+  const clearAll = () => page.getByRole('button', { name: '저장된 모든 세션 삭제' });
+  /** 스캔이 둘째 페이지에서 멈춘 동안 during을 부르고, 그동안 서버가 받은 역할을 돌려준다. */
+  const scanning = async (start, during, finish) => {
+    let release;
+    site.hold = new Promise((r) => { release = r; });
+    t.defer(() => release());
+    site.requests.length = 0;
+    await start();
+    await poll(() => site.requests.some((r) => r.startsWith('/next')), '스캔이 둘째 페이지까지 가지 않았다');
+    await during();
+    await finish?.();
+    release();
+    await poll(async () => !(await qa(() => window.qa.getState())).scanning, '스캔이 끝나지 않았다');
+    return [...new Set(site.requests.map((r) => r.split(' ')[1]))];
+  };
+  const locked = async () => {
+    await nav('설정');
+    assert.ok(await clearAll().isDisabled(), '스캔하는 동안에는 모든 세션을 지울 수 없어야 한다');
+  };
+  const unlocked = async () => {
+    await nav('설정');
+    await poll(() => clearAll().isEnabled(), '스캔이 끝나면 다시 지울 수 있어야 한다', 10_000);
+  };
+  const viaUrl = async () => {
+    await nav(/새 URL 추가/);
+    await page.getByLabel('사이트 URL').fill(url);
+    await page.getByRole('button', { name: 'URL 스캔 & 시작' }).click();
+  };
+  assert.deepEqual(await scanning(viaUrl, () => page.getByRole('main').getByText('🔐 판매자').waitFor()), ['seller'], '같은 주소면 저장한 세션을 써야 한다');
+
+  // 같은 세션을 https에 로그인한 것으로 바꾼다. 이 서버는 http뿐이라 http 주소로만 스캔한다.
+  await t.close();
+  t.db((d) => d.prepare('UPDATE site_environments SET base_url = ?, production = 1').run(url.replace('http:', 'https:')));
+  page = await t.open();
+  const roles = await scanning(viaUrl, async () => {
+    await page.getByText('스캔에 쓰는 세션').waitFor();
+    await page.getByRole('main').getByText('🔓 비로그인').waitFor();
+    await t.shot('11h-session-scan-guest');
+  });
+  assert.deepEqual(roles, ['guest'], 'https에 로그인한 쿠키를 http로 보내면 안 된다');
+  await page.getByRole('heading', { name: '내 가게' }).waitFor();
+  ok('https에 로그인한 세션은 http 스캔에 쓰지 않음: 서버가 받은 쿠키 없음, 화면에 비로그인, 같은 사이트로 이어짐');
+
+  await scanning(viaUrl, locked);
+  await page.getByRole('heading', { name: '내 가게' }).waitFor();
+  await unlocked();
+  // 재스캔이 실패해도 잠긴 채로 남지 않는다.
+  await t.close();
+  t.db((d) => d.prepare('UPDATE site_environments SET base_url = ?').run(url));
+  page = await t.open();
+  await nav(/내 가게/);
+  await scanning(() => page.getByRole('button', { name: /URL 재스캔/ }).click(), locked, () => qa(() => window.qa.cancelScan()));
+  await unlocked();
+  ok('스캔하는 동안 모든 세션 삭제가 잠기고, 끝나거나 취소되면 다시 풀림');
+}));
+
 flows.push(e2e({ name: 'session-profiles', label: '화면', calm: true, missingShots: true }, async (t) => {
   const { ok, qa, nav, dataDir } = t;
   const url = await t.serve(shop(newSite()));
@@ -321,11 +404,11 @@ flows.push(e2e({ name: 'session-profiles', label: '화면', calm: true, missingS
 
   await nav(/통합 대시보드/);
   await page.getByText('⚠ 세션 손상 2개').waitFor();
-  await t.themes('12-session-dashboard', shots);
+  await t.themes('12-session-dashboard');
   await t.narrow('12b-session-dashboard-narrow', steady);
   await nav(/내 가게/);
   await page.locator('main .badge', { hasText: '⚠ 세션 손상' }).waitFor();
-  await t.themes('12c-session-workspace', shots);
+  await t.themes('12c-session-workspace');
   await t.narrow('12d-session-workspace-narrow', async () => {
     await steady();
     await menu.open();
@@ -346,15 +429,15 @@ flows.push(e2e({ name: 'session-profiles', label: '화면', calm: true, missingS
     await page.getByRole('dialog').getByRole('button', { name: '취소' }).click();
   });
   await page.getByRole('button', { name: 'TC-02 편집' }).click();
-  await t.themes('12i-session-case', shots);
+  await t.themes('12i-session-case');
   await page.getByRole('dialog').getByRole('button', { name: '취소' }).click();
   await nav('설정');
   await page.getByRole('button', { name: '저장된 모든 세션 삭제' }).scrollIntoViewIfNeeded();
-  await t.themes('12j-session-settings', shots);
+  await t.themes('12j-session-settings');
   await t.narrow('12k-session-settings-narrow', steady);
   await nav(/최근 실행 리포트/);
   await t.narrow('12l-session-report-narrow', steady);
-  ok('환경 12개 · 이름 40자 · 메모 80자: 대시보드·워크스페이스·창 4종·설정·리포트가 최소 창에서 넘치지 않음, 6종 테마 캡처');
+  ok('환경 12개 · 이름 40자 · 메모 80자: 대시보드·워크스페이스·창 4종·설정·리포트가 최소 창에서 넘치지 않음');
 }));
 
 if ((await Promise.all(flows)).every(Boolean)) console.log('세션 프로필 E2E 통과');

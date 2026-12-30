@@ -143,8 +143,9 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
       await page.mouse.move(640, 5);
       await hiddenUserShot(page, join(shots, `${file}.png`));
     },
-    /** 지금 화면을 6종 테마로 캡처한다. dir을 주지 않으면 QA_PILOT_SHOT_DIR을 지정했을 때만 한다. */
-    async themes(file, dir = process.env.QA_PILOT_SHOT_DIR) {
+    /** QA_PILOT_SHOT_DIR을 지정했을 때만 지금 화면을 6종 테마로 캡처한다. */
+    async themes(file) {
+      const dir = process.env.QA_PILOT_SHOT_DIR;
       if (!dir) return;
       if (calm) await page.getByRole('alert').waitFor({ state: 'detached' });
       for (const theme of THEMES) {
