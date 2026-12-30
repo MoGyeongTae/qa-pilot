@@ -1,7 +1,8 @@
 import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { ago, ENV_LABEL, Field, Header, Modal, SiteIcon, STATUS, VIEWPORT_LABEL } from '../util';
+import { ChangeSummary } from '../Compare';
+import { ago, CHANGE, ENV_LABEL, Field, Header, Modal, SiteIcon, STATUS, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from './CachePanel';
 import { SiteForm } from './SiteForm';
 
@@ -83,6 +84,13 @@ export function Workspace({ site }: { site: SiteDetail }) {
         </div>
       </div>
 
+      {cases.some((c) => c.latest) && (
+        <section aria-label="최근 결과의 변화" className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
+          <span><strong>최근 결과의 변화</strong> · 케이스마다 같은 환경·화면 크기의 직전 완료 결과와 비교</span>
+          <ChangeSummary changes={cases.map((c) => c.latest?.change?.kind)} />
+        </section>
+      )}
+
       {login && (
         <div className="card mb-3.5 flex items-center justify-between gap-3 border-info px-3.5 py-3 text-xs">
           <span><b>로그인 창이 열려 있습니다.</b> 그 창에서 직접 로그인한 뒤 완료를 눌러 주세요. 비밀번호는 저장하지 않고 로그인 상태만 이 PC에 보관합니다.</span>
@@ -123,6 +131,10 @@ export function Workspace({ site }: { site: SiteDetail }) {
                   <button className={`badge ${isCached(c, viewports) ? 'b-info' : 'b-plain'}`} aria-expanded={openCache === c.id} aria-label={`${c.code} ${isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'}`}
                     title={isCached(c, viewports) ? '저장된 스텝으로 실행합니다. 눌러서 확인' : c.caches.find((x) => viewports.includes(x.viewport) && !x.ready)?.note ?? ''}
                     onClick={() => setOpenCache(openCache === c.id ? null : c.id)}>{isCached(c, viewports) ? '캐시 0토큰' : '캐시 없음'} {openCache === c.id ? '▴' : '▾'}</button>
+                  {c.latest?.change && (
+                    <button className={`badge ${CHANGE[c.latest.change.kind].cls}`} aria-label={`${c.code} ${CHANGE[c.latest.change.kind].label}`} onClick={() => void openResult(c.latest!.change!.resultId)}
+                      title={`${ENV_LABEL[c.latest.change.envKind]} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${new Date(c.latest.change.baselineAt).toLocaleString('ko-KR')} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`}>{CHANGE[c.latest.change.kind].label}</button>
+                  )}
                   {c.latest
                     ? <button className={`badge ${STATUS[c.latest.status].cls}`} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</button>
                     : <span className="badge b-muted">미실행</span>}
