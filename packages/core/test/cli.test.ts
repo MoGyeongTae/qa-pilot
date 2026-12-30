@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkCliModel, checkCustomArgs, checkExecutable, CHECKLIST_SCHEMA, detectCli, disposeLocalCli, findCli, LocalCliProvider, QA_TOOLS, type LlmRequest, type LocalCliConfig } from '../src/index.js';
-import { extractJsonObjects, parseStructured, toolCallSchema } from '../src/llm/cliParse.js';
+import { parseStructured } from '../src/llm/cliParse.js';
 import { buildCommand } from '../src/llm/cliProcess.js';
 import { buildCliPrompt } from '../src/llm/localCli.js';
+import { extractJsonObjects, toolCallSchema } from '../src/llm/structured.js';
 
 const win = process.platform === 'win32';
 const MOCK = resolve(import.meta.dirname, '../../../fixtures/mock-cli.mjs');
