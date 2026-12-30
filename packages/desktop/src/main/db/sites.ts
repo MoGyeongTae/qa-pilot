@@ -4,7 +4,7 @@ import { isThemeId, type ThemeId } from '../../shared/themes';
 import type { CacheStore } from './cache';
 import type { DbClient } from './client';
 import { latestOf, type Dashboard } from './dashboard';
-import { DEFAULT_SETTINGS, ENV_ORDER, NO_CLI, VIEWPORTS, type EnvRow, type RunCaseRow } from './schema';
+import { DEFAULT_SETTINGS, ENV_ORDER, NO_CLI, VIEWPORTS, type CaseRow, type EnvRow, type RunCaseRow } from './schema';
 
 /** 설정, 사이트, 환경, 체크리스트 */
 export class SiteStore {
@@ -51,13 +51,13 @@ export class SiteStore {
 
   getSite(id: number): SiteDetail {
     const rows = this.dashboard.latestRows(id);
-    const [summary] = this.dashboard.summaries(id, rows, this.dashboard.doneRuns(id), this.cache.pendingHeals('t.site_id = ?', id));
+    const [summary] = this.dashboard.summaries(id, rows, this.dashboard.doneRuns(id), this.cache.pendingHeals({ siteId: id }));
     if (!summary) throw new Error('사이트를 찾을 수 없습니다.');
     const row = this.db.one<{ last_env_id: number | null; scan_json: string | null; scanned_at: number | null }>('SELECT last_env_id, scan_json, scanned_at FROM sites WHERE id = ?', id)!;
     const latest = latestOf(rows);
     const suites: SuiteView[] = this.db.all<{ id: number; name: string }>('SELECT id, name FROM test_suites WHERE site_id = ? ORDER BY sort, id', id).map((s) => ({
       ...s,
-      cases: this.db.all<any>('SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort, id', s.id).map((c) => {
+      cases: this.db.all<CaseRow>('SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort, id', s.id).map((c) => {
         return {
           id: c.id, suiteId: s.id, code: c.code, title: c.title, steps: c.steps, expected: c.expected, path: c.path, enabled: !!c.enabled,
           latest: latest.get(c.id) ?? null,

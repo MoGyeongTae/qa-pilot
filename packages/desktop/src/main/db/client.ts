@@ -21,18 +21,25 @@ export class DbClient {
   transaction<T>(f: () => T): () => T { return this.raw.transaction(f); }
 }
 
+/** 읽기 전이라 어떤 값이 들어 있는지 모르는 객체 */
+type Loose = Record<string, unknown>;
+
 /** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */
-export function readList<T>(json: string, valid: (v: any) => v is T): { items: T[]; damaged: boolean } {
+function readList<T>(json: string, valid: (v: Loose) => boolean): { items: T[]; damaged: boolean } {
   try {
     const all: unknown = JSON.parse(json);
     if (!Array.isArray(all)) return { items: [], damaged: true };
-    const items = all.filter((v) => !!v && valid(v));
+    const items = all.filter((v) => !!v && valid(v as Loose)) as T[];
     return { items, damaged: items.length !== all.length };
   } catch {
     return { items: [], damaged: true };
   }
 }
-export const isStep = (v: any): v is StepRecord => Number.isInteger(v.index) && typeof v.title === 'string' && typeof v.action?.type === 'string'
+const isStep = (v: Loose) => Number.isInteger(v.index) && typeof v.title === 'string' && typeof (v.action as Loose | null | undefined)?.type === 'string'
   && Number.isFinite(v.durationMs) && typeof v.url === 'string' && (v.status === 'ok' || v.status === 'error');
-export const isHeal = (v: any): v is HealRecord => Number.isInteger(v.stepIndex) && typeof v.intent === 'string' && typeof v.beforeText === 'string';
-export const isDiagnostic = (v: any): v is Diagnostic => typeof v.kind === 'string' && typeof v.message === 'string' && Number.isInteger(v.stepIndex);
+const isHeal = (v: Loose) => Number.isInteger(v.stepIndex) && typeof v.intent === 'string' && typeof v.beforeText === 'string';
+const isDiagnostic = (v: Loose) => typeof v.kind === 'string' && typeof v.message === 'string' && Number.isInteger(v.stepIndex);
+export const readSteps = (json: string) => readList<StepRecord>(json, isStep);
+export const readDiagnostics = (json: string) => readList<Diagnostic>(json, isDiagnostic);
+/** NULL은 복구를 시도하지 않은 것이라 손상이 아니다. */
+export const readHeals = (json: string | null) => readList<HealRecord>(json ?? '[]', isHeal);
