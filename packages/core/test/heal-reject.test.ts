@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CachedStep, LlmProvider } from '../src/index.js';
-import { web } from './cache-helpers.js';
+import { signal, web } from './cache-helpers.js';
 import { refOf } from './helpers.js';
 import { buttons, cacheOf, click, Healer, healRun, pick, role, see } from './heal-helpers.js';
 
@@ -49,9 +49,21 @@ describe.concurrent('AI의 답을 받아들이지 않는 경우', () => {
     expect(h.error).toMatch(why);
     expect(JSON.stringify(h)).not.toContain('sk-abcdefgh12345');
   });
+  it.each([
+    ['role=button', 'div role="button" tabindex="0"', 'div', fill], ['role=tab', 'div role="tab" tabindex="0"', 'div', fill], ['링크', 'a href="#"', 'a', fill], ['role=button, 클릭', 'div role="button" tabindex="0"', 'div', click('저장')],
+  ] as const)('버튼·링크 안에 있는 민감한 입력란: %s', async (_n, open, close, step) => {
+    const body = (field: string) => `<${open}>로그인 ${field}</${close}>`;
+    const why = await Promise.all([['<input type="password" aria-label="별명">', 'textbox "별명"'], ['<input aria-label="API token">', 'textbox "API token"']].map(([f, n]) => refused(body(f!), pick(n!), cacheOf(step, see('저장 완료')))));
+    for (const h of why) expect(h.error).toMatch(/민감한 입력란/);
+  });
+  it('"비밀번호 찾기" 버튼은 입력란이 아니므로 쓴다', async () => {
+    const r = await healRun(buttons(['비밀번호 찾기', '저장 완료', 'id="find-password" aria-label="비밀번호 찾기"']), pick('비밀번호 찾기'), cache);
+    expect(r).toMatchObject({ status: 'passed', executionMode: 'self-healed' });
+  });
   it('답을 기다리는 사이에 기존 요소가 나타나면 바꾸지 않는다', async () => {
-    const html = `${buttons(['보관하기', '다른 결과'])}<div id="d"></div><script>setTimeout(() => { d.innerHTML = '<button onclick="r.textContent=\\'저장 완료\\'">저장</button>' }, 10000)</script>`;
-    const r = await healRun(html, new Healer(async (s) => { await new Promise((f) => setTimeout(f, 4000)); return { status: 'found', ref: refOf(s, '보관하기') }; }), cache);
+    const late = signal(`d.innerHTML = '<button onclick="r.textContent=\\'저장 완료\\'">저장</button>'`);
+    const html = `${buttons(['보관하기', '다른 결과'])}<div id="d"></div>${late.script}`;
+    const r = await healRun(html, new Healer(async (s) => { await late.fire(); return { status: 'found', ref: refOf(s, '보관하기') }; }), cache);
     expect(r).toMatchObject({ status: 'passed', executionMode: 'cached', usage: { llmCalls: 1 }, heals: [{ error: '기존 요소가 늦게 나타나 바꾸지 않았습니다.' }] });
     expect(r.proposedCache).toBeUndefined();
   });
