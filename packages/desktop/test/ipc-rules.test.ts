@@ -13,7 +13,7 @@ vi.mock('electron', () => ({
 const updateCase = vi.fn();
 const addExpectedError = vi.fn(() => ({ code: 'TC-01', rule: 'x' }));
 const saveSettings = vi.fn();
-const sessions = Object.fromEntries(['createSite', 'updateSite', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'clearSession'].map((m) => [m, vi.fn()]));
+const sessions = Object.fromEntries(['createSite', 'updateSite', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'clearSession', 'saveHeader', 'deleteHeader', 'clearHeaders'].map((m) => [m, vi.fn()]));
 const mainFrame = { url: 'app://ok' };
 const call = (method: string, arg: unknown) => handlers.get(`qa:${method}`)!({ sender: { mainFrame }, senderFrame: mainFrame }, arg) as Promise<Envelope>;
 const input = { caseId: 1, title: '제목', steps: '', expected: '', path: '' };
@@ -38,6 +38,23 @@ describe('renderer가 보낸 예상 오류', () => {
     for (const arg of [{ resultId: 1, index: -1 }, { resultId: 1, index: 0.5 }, { resultId: 1 }, { resultId: 0, index: 0 }]) expect((await call('addExpectedError', arg)).ok).toBe(false);
     expect(addExpectedError).not.toHaveBeenCalled();
     expect(await call('addExpectedError', { resultId: 1, index: 0 })).toEqual({ ok: true, value: { code: 'TC-01', rule: 'x' } });
+  });
+});
+
+describe('renderer가 보낸 인증 헤더', () => {
+  const header = { envId: 1, profileKey: 'p0123456789ab', name: 'X-Api-Key', value: 'secret-1\r\n', replace: false };
+  it('값은 다듬지 않고 넘겨 줄바꿈을 막을 수 있게 한다', async () => {
+    expect((await call('saveHeader', header)).ok).toBe(true);
+    expect(sessions.saveHeader).toHaveBeenCalledWith(1, header.profileKey, 'X-Api-Key', 'secret-1\r\n', false);
+  });
+  it.each<[string, string, unknown]>([
+    ['비로그인', 'saveHeader', { ...header, profileKey: 'none' }], ['값의 타입', 'saveHeader', { ...header, value: ['secret-1'] }], ['너무 긴 값', 'saveHeader', { ...header, value: 'secret-1'.repeat(20_000) }],
+    ['교체인지 알 수 없음', 'saveHeader', { ...header, replace: 'secret-1' }], ['이름이 없음', 'deleteHeader', { envId: 1, profileKey: header.profileKey }], ['경로 같은 키', 'clearHeaders', { envId: 1, profileKey: '../x' }],
+  ])('%s: 거절하고 보낸 값을 되돌려 주지 않는다', async (_name, method, arg) => {
+    const r = await call(method, arg);
+    expect(r.ok).toBe(false);
+    expect(JSON.stringify(r)).not.toContain('secret-1');
+    for (const f of Object.values(sessions)) expect(f).not.toHaveBeenCalled();
   });
 });
 

@@ -1,22 +1,28 @@
 import { mostNotable, statusChange, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
 import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SessionState, type SiteSummary } from '../../shared/api';
-import type { SessionKey, SessionView } from '../sessions';
+import type { ProfileState, SessionKey } from '../sessions';
 import type { CacheStore } from './cache';
-import type { DbClient } from './client';
+import { readNames, type DbClient } from './client';
 import { AUTO_BASELINE, COMPLETED, ENV_ORDER, isProduction, tagOf, type EnvRow, type ProfileRow } from './schema';
 
 /** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
 interface LatestRow {
   id: number; run_id: number; case_id: number; site_id: number; site_name: string; case_code: string; case_title: string; viewport: ViewportKind; status: ResultStatus; summary: string;
-  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_name: string; session_key: string; session_name: string | null; session_memo: string | null; prev_status: ResultStatus | null; prev_at: number | null; change: StatusChange | null;
+  started_at: number; execution_mode: ExecutionMode; llm_calls: number; env_name: string; session_key: string; session_name: string | null; session_memo: string | null; header_names_json: string | null; prev_status: ResultStatus | null; prev_at: number | null; change: StatusChange | null;
 }
 interface DoneRun { id: number; site_id: number; env_name: string; started_at: number; total: number; passed: number; failed_id: number | null; healed_id: number | null; first_id: number }
 /** 대시보드의 추이에 보여 줄 완료 실행 수 */
 const TREND = 5;
 
 /** 저장한 세션이 없으면 null */
-export type SessionLookup = (key: SessionKey) => SessionView | null;
-const stateOf = (profileKey: string, s: SessionView | null): SessionState => ({ profileKey, status: s?.status ?? 'none', at: s?.at ?? null, expiresAt: s?.expiresAt ?? null, note: s?.note ?? null });
+export type SessionLookup = (key: SessionKey) => ProfileState | null;
+/** 화면에 넘길 것만 하나씩 고른다. 헤더는 이름만 넘긴다. */
+const stateOf = (profileKey: string, s: ProfileState | null): SessionState => ({
+  profileKey, status: s?.status ?? 'none', at: s?.at ?? null, expiresAt: s?.expiresAt ?? null, note: s?.note ?? null,
+  login: { status: s?.login.status ?? 'none', expiresAt: s?.login.expiresAt ?? null, note: s?.login.note ?? null },
+  headerNames: s?.headers.items.map((h) => h.name) ?? [], headersStatus: s?.headers.status ?? 'none', headersAt: s?.headers.items.length ? Math.min(...s.headers.items.map((h) => h.at)) : null,
+  headersExpiresAt: s?.headers.expiresAt ?? null, headersNote: s?.headers.note ?? null,
+});
 
 /** 사이트 카드와 대시보드의 집계 */
 export class Dashboard {
@@ -92,7 +98,7 @@ export class Dashboard {
   private latestRows(siteId: number | null): Map<number, LatestRow[]> {
     const rows = this.db.all<Omit<LatestRow, 'change'>>(`
       SELECT x.*, s.name site_name, p.status prev_status, p.started_at prev_at FROM (
-        SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, r.session_key, r.session_name, r.session_memo, cur.site_id, cur.env_name, ${AUTO_BASELINE} prev_id
+        SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, r.session_key, r.session_name, r.session_memo, r.header_names_json, cur.site_id, cur.env_name, ${AUTO_BASELINE} prev_id
         FROM (
           SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
           WHERE ${siteId === null ? '' : 't.site_id = ? AND'} b.case_id IS NOT NULL AND ${COMPLETED}
@@ -126,7 +132,7 @@ function failuresOf(latest: Map<number, LatestRow[]>): FailureView[] {
     const r = mostNotable(failed);
     return r ? [{
       resultId: r.id, siteId: r.site_id, siteName: r.site_name, caseCode: r.case_code, caseTitle: r.case_title, status: r.status, summary: r.summary, startedAt: r.started_at,
-      envName: r.env_name, session: tagOf(r), viewports: VIEWPORT_KINDS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
+      envName: r.env_name, session: tagOf(r), headerNames: readNames(r.header_names_json), viewports: VIEWPORT_KINDS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
     }] : [];
   }).sort((a, b) => Number(b.change === 'new_failure') - Number(a.change === 'new_failure') || b.resultId - a.resultId);
 }

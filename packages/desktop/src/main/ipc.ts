@@ -29,6 +29,8 @@ const cliPath = (v: unknown) => { const p = text(v, 1000, 'CLI 경로'); return 
 const profileKey = (v: unknown): string => (isProfileKey(v) ? v : bad('세션'));
 /** 이름과 메모는 store와 service가 글자 수와 내용을 확인한다. 여기서는 지나치게 긴 값만 막는다. */
 const label = (v: unknown): string => (typeof v === 'string' && v.length <= 1000 ? v : bad('이름'));
+/** 인증 헤더의 이름과 값은 core가 확인한다. 다듬으면 줄바꿈을 막지 못하므로 그대로 넘긴다. 이름 칸에 값을 넣었을 수 있어 오류에 내용을 담지 않는다. */
+const secret = (v: unknown): string => (typeof v === 'string' && v.length <= 100_000 ? v : bad('인증 헤더'));
 const envs = (v: unknown) => list(v, MAX_ENVS, (e): EnvInput => { const o = obj(e); return { ...(o.key === undefined ? {} : { key: isEnvKey(o.key) ? o.key : bad('환경') }), name: label(o.name), url: text(o.url, 2000, 'URL', true), production: bool(o.production) }; });
 
 function settings(v: unknown): Settings {
@@ -143,6 +145,9 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     startLogin: (a) => { const o = obj(a); return service.startLogin(id(o.envId), profileKey(o.profileKey)); },
     finishLogin: (a) => service.finishLogin(bool(obj(a).save)),
     clearSession: (a) => { const o = obj(a); return service.clearSession(id(o.envId), profileKey(o.profileKey)); },
+    saveHeader: (a) => { const o = obj(a); return service.saveHeader(id(o.envId), profileKey(o.profileKey), secret(o.name), secret(o.value), bool(o.replace)); },
+    deleteHeader: (a) => { const o = obj(a); return service.deleteHeader(id(o.envId), profileKey(o.profileKey), secret(o.name)); },
+    clearHeaders: (a) => { const o = obj(a); return service.clearHeaders(id(o.envId), profileKey(o.profileKey)); },
     countSessions: () => service.countSessions(),
     clearAllSessions: () => service.clearAllSessions(),
     saveSettings: (a) => service.saveSettings(settings(a)),

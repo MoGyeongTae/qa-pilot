@@ -142,6 +142,11 @@ const MIGRATIONS: (string | ((db: Database.Database, probe: Probe) => void))[] =
     // 이전부터 있던 세션이 옮기자마자 만료되지 않도록, 보관 기한은 이때부터 센다.
     db.prepare(`INSERT OR REPLACE INTO app_settings (key, value) VALUES ('sessionsSince', ?)`).run(String(Date.now()));
   },
+  // v0.2 B-8: 실행에 붙인 인증 헤더의 이름. 값은 저장하지 않는다. NULL은 기록하기 전의 결과이고 '[]'는 붙이지 않은 것이다. 여러 번 실행해도 결과가 같다.
+  (db) => {
+    const columns = db.pragma('table_info(run_results)') as { name: string }[];
+    if (!columns.some((c) => c.name === 'header_names_json')) db.exec('ALTER TABLE run_results ADD COLUMN header_names_json TEXT');
+  },
 ];
 
 const NOTHING: Probe = { hasSession: () => false, maxFolder: () => 0 };
@@ -189,6 +194,7 @@ export interface ResultRecord {
   /** 실행을 시작할 때의 규칙. 이 기능 전의 결과는 NULL */
   expected_errors_json: string | null; error_verdict_json: string | null;
   session_key: string; /** NULL이면 세션을 기록하기 전의 결과 */ session_name: string | null; session_memo: string | null;
+  /** 인증 헤더의 이름 목록. NULL이면 기록하기 전의 결과 */ header_names_json: string | null;
 }
 export const tagOf = (r: Pick<ResultRecord, 'session_key' | 'session_name' | 'session_memo'>): SessionTag => ({ key: r.session_key, name: r.session_name, memo: r.session_memo });
 export interface CacheRow { case_id: number; viewport: ViewportKind; format_version: number; spec_hash: string; steps_json: string; updated_at: number }

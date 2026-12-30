@@ -422,14 +422,14 @@ describe('스캔 진행 상태', () => {
     for (const end of [(c: Call) => c.resolve({ siteId: 1, draftError: null }), (c: Call) => c.reject('취소')]) {
       const scan = mod.scanSite(input).catch(() => {});
       expect(store().scan).toMatchObject({ stage: 'crawl', detail: input.url });
-      listeners.scan!({ stage: 'done', percent: 100, message: '', detail: '', target: { envName: null, session: { key: 'none', name: '비로그인', memo: '' } } });
+      listeners.scan!({ stage: 'done', percent: 100, message: '', detail: '', target: { envName: null, session: { key: 'none', name: '비로그인', memo: '' }, headerNames: [] } });
       await end(take('scan'));
       await scan;
       expect(store().scan).toBeNull();
     }
   });
   it('응답보다 늦게 도착한 진행 이벤트가 끝난 스캔을 되살리지 않는다', async () => {
-    const target = { envName: null, session: { key: 'none' as const, name: '비로그인', memo: '' } };
+    const target = { envName: null, session: { key: 'none' as const, name: '비로그인', memo: '' }, headerNames: [] };
     const scan = mod.scanSite(input);
     listeners.scan!({ stage: 'draft', percent: 68, message: '초안', detail: '', target });
     expect(store().scan).toMatchObject({ stage: 'draft' });

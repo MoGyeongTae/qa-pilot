@@ -2,8 +2,8 @@ import { statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, originKey, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
-  type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type ExecutionMode, type LlmProvider, type LoginSession, type StorageState,
+  crawlSite, createProvider, isTooShortToMask, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, originKey, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
+  type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type ExtraHeaders, type ExecutionMode, type LlmProvider, type LoginSession, type StorageState,
 } from '@qa-pilot/core';
 import {
   dropKeys, GUEST, GUEST_NAME, MAX_ENVS, NAME_MAX, PROVIDERS,
@@ -23,8 +23,8 @@ type Emit = <K extends keyof Events>(name: K, payload: Events[K]) => void;
 const API_LABEL: Record<ProviderKind, string> = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI 호환' };
 /** 실행할 환경과 케이스 */
 interface Plan { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean; forceAi: boolean }
-/** 시작할 때 확인한 세션의 이름과 로그인 상태. 그 뒤에 이름을 바꾸거나 다시 로그인해도 실행이 끝날 때까지 이것만 쓴다. */
-interface Fixed { tag: SessionTag; state: StorageState | null }
+/** 시작할 때 확인한 세션의 이름, 로그인 상태, 인증 헤더. 그 뒤에 이름을 바꾸거나 다시 로그인해도 실행이 끝날 때까지 이것만 쓴다. */
+interface Fixed { tag: SessionTag; state: StorageState | null; /** 없으면 null */ headers: Record<string, string> | null }
 interface Job extends Plan { sessions: Map<number, Fixed> }
 const GUEST_TAG: SessionTag = { key: GUEST, name: GUEST_NAME, memo: '' };
 /** 필요할 때 한 번만 만든다. 만들지 못하면 이유를 담는다. */
@@ -42,6 +42,9 @@ export function aiEnv(env: EnvRow): EnvKind {
   if (isLegacyEnv(env.env_key) && env.env_key !== 'prod') return env.env_key as EnvKind;
   return inferEnvKind(new URL(env.base_url)) === 'local' ? 'local' : 'staging';
 }
+const namesOf = (f: Fixed): string[] => Object.keys(f.headers ?? {});
+/** 이 환경의 주소에만 보낼 인증 헤더. 없으면 undefined */
+const headersFor = (env: EnvRow, f: Fixed): ExtraHeaders | undefined => (f.headers ? { origin: env.base_url, headers: f.headers } : undefined);
 /** 'Prod 환경의 "관리자" 세션' */
 const describe = (env: EnvRow, name: string) => `${env.name} 환경의 '${name}' 세션`;
 
@@ -63,7 +66,7 @@ export class Service {
 
   constructor(private dataDir: string, private version: string, private emit: Emit, private fallbackTheme: ThemeId) {
     this.sessions = new SessionStore(dataDir, () => this.emit('changed', {}), () => this.retention);
-    this.store = new Store(join(dataDir, 'qa-pilot.sqlite'), (key) => this.sessions.view(key), {
+    this.store = new Store(join(dataDir, 'qa-pilot.sqlite'), (key) => this.sessions.state(key), {
       hasSession: (siteId, envKey) => this.sessions.existed(siteId, envKey), maxFolder: (name) => maxNumber(join(dataDir, name)),
     });
     this.readRetention();
@@ -132,11 +135,12 @@ export class Service {
       const s = this.store.getSettings();
       const known = envId === null ? this.envForScan(url) : this.store.getEnv(envId);
       if (envId !== null && originKey(known!.base_url) !== originKey(url)) throw new Error('스캔할 주소가 고른 환경의 주소와 다릅니다.');
-      const session = known ? (await this.fixSessions([{ env: known, uses: [{ key: known.session_key, code: null }] }]))[0]!.get(known.session_key)! : { tag: GUEST_TAG, state: null };
-      const target: ScanProgress['target'] = { envName: known?.name ?? null, session: session.tag };
+      const session = known ? (await this.fixSessions([{ env: known, uses: [{ key: known.session_key, code: null }] }]))[0]!.get(known.session_key)! : { tag: GUEST_TAG, state: null, headers: null };
+      const target: ScanProgress['target'] = { envName: known?.name ?? null, session: session.tag, headerNames: namesOf(session) };
+      const extraHeaders = known && headersFor(known, session);
       const result = await crawlSite({
         url: url.toString(), maxDepth: s.crawlDepth, maxPages: s.crawlPages, include, exclude, signal: abort.signal,
-        ...(session.state ? { storageState: session.state } : {}),
+        ...(session.state ? { storageState: session.state } : {}), ...(extraHeaders ? { extraHeaders } : {}),
         onProgress: (p) => this.emit('scan', {
           target, stage: 'crawl', percent: Math.min(60, 8 + Math.round((p.visited / Math.max(1, Math.min(p.maxPages, p.visited + p.queued + 1))) * 52)),
           message: 'Playwright 크롤러로 페이지 구조 수집 중... (토큰 0원)', detail: `${p.path} · ${p.visited}개 수집, ${p.queued}개 대기`,
@@ -220,14 +224,14 @@ export class Service {
       this.emit('changed', {});
     }
   }
-  /** 사용자가 확인한 것(confirmed)에 없는 로그인 세션이 지워진다면 아무것도 바꾸지 않고 목록을 돌려준다. */
+  /** 사용자가 확인한 것(confirmed)에 없는 로그인 상태나 인증 헤더가 지워진다면 아무것도 바꾸지 않고 목록을 돌려준다. */
   updateSite(siteId: number, name: string, envs: EnvInput[], confirmed: string[] = []): Promise<{ saved: true } | { saved: false; drops: SessionDrop[] }> {
     const list = this.normalizeEnvs(envs);
     return this.changeSessions(siteId, (remove) => {
       const names = new Map(this.store.profiles(siteId).map((p) => [p.profile_key, p.name]));
       const stored = this.sessions.stored(siteId);
       const drops = this.store.staleEnvs(siteId, list).flatMap(({ env, reason }): SessionDrop[] => {
-        const sessions = stored.filter((s) => s.envKey === env.env_key).map((s) => ({ key: s.profileKey, name: names.get(s.profileKey) ?? '삭제된 세션' }));
+        const sessions = stored.filter((s) => s.envKey === env.env_key).map((s) => ({ key: s.profileKey, name: names.get(s.profileKey) ?? '삭제된 세션', ...this.sessions.kept(s) }));
         return sessions.length ? [{ envKey: env.env_key, envName: env.name, reason, sessions }] : [];
       });
       if (!dropKeys(drops).every((x) => confirmed.includes(x))) return { saved: false, drops };
@@ -245,6 +249,11 @@ export class Service {
       if (left.length) throw new Error(`실행 기록 폴더 ${left.length}개를 지우지 못해 사이트를 삭제하지 않았습니다(${left[0]}). 로그인 세션과 나머지 스크린샷은 이미 지웠습니다. 파일을 사용하는 다른 프로그램을 닫고 다시 삭제해 주세요.`);
       this.store.deleteSite(siteId);
     });
+  }
+  /** 저장된 것을 읽어 쓰는 일이 하나도 없는지 */
+  private assertQuiet() {
+    this.assertIdle();
+    if (this.scanAbort) throw new Error('스캔이 끝난 뒤 다시 시도해 주세요.');
   }
   private assertIdle() {
     if (this.runAbort) throw new Error('실행 중에는 변경할 수 없습니다. 실행을 중지한 뒤 다시 시도해 주세요.');
@@ -296,14 +305,14 @@ export class Service {
         const used = codes.length ? ` (${codes.slice(0, 5).join(', ')}${codes.length > 5 ? ` 외 ${codes.length - 5}개` : ''})` : '';
         const block = (why: string) => problems.push(`${site}: ${why}${used}`);
         const profile = profiles.get(key);
-        if (key === GUEST) fixed.set(key, { tag: GUEST_TAG, state: null });
+        if (key === GUEST) fixed.set(key, { tag: GUEST_TAG, state: null, headers: null });
         else if (key === MISSING) block(`가져온 파일에 적힌 세션(${[...new Set(mine.map((u) => `'${u.label ?? ''}'`))].join(', ')})을 찾지 못한 케이스가 있습니다. 케이스 편집에서 세션을 다시 골라 주세요.`);
         else if (!profile) block(`${env.name} 환경에서 삭제된 세션을 쓰려고 합니다. 세션을 다시 골라 주세요.`);
         else {
           try {
-            const state = await this.sessions.load(keyOf(env, key));
-            if (state) fixed.set(key, { tag: { key, name: profile.name, memo: profile.memo }, state });
-            else block(`${describe(env, profile.name)}에 로그인이 필요합니다. 로그인하거나 다른 세션을 골라 주세요.`);
+            const saved = await this.sessions.loadAll(keyOf(env, key));
+            if (saved) fixed.set(key, { tag: { key, name: profile.name, memo: profile.memo }, state: saved.state, headers: saved.headers.length ? Object.fromEntries(saved.headers.map((h) => [h.name, h.value])) : null });
+            else block(`${describe(env, profile.name)}에 로그인이 필요합니다. 로그인하거나 인증 헤더를 등록하거나 다른 세션을 골라 주세요.`);
           } catch (e) {
             block(`${describe(env, profile.name)}을 쓸 수 없습니다. ${(e as Error).message}`);
           }
@@ -323,7 +332,7 @@ export class Service {
     this.emit('changed', {});
     return { key: saved };
   }
-  /** 모든 환경의 로그인 상태를 먼저 지운다. 하나라도 남으면 프로필도 남긴다. */
+  /** 모든 환경의 로그인 상태와 인증 헤더를 먼저 지운다. 하나라도 남으면 프로필도 남긴다. */
   deleteProfile(siteId: number, key: string, caseCount: number): Promise<void> {
     return this.changeSessions(siteId, (remove) => {
       const now = this.store.profileCases(siteId, key);
@@ -337,19 +346,21 @@ export class Service {
     this.store.selectSession(envId, key);
     this.emit('changed', {});
   }
-  async countSessions(): Promise<{ total: number; unavailable: number }> {
+  async countSessions(): Promise<{ total: number; unavailable: number; headers: number }> {
     const keys = this.sessions.stored();
     await this.sessions.check(keys);
     // 쓰다 만 임시 파일은 확인하면서 지워지므로 세지 않는다.
-    const count = (f: (s: SessionStatus) => boolean) => keys.filter((k) => f(this.sessions.view(k).status)).length;
-    return { total: count((s) => s !== 'none'), unavailable: count((s) => s === 'unavailable') };
+    const states = keys.map((k) => this.sessions.state(k));
+    return {
+      total: states.filter((s) => s.status !== 'none').length, headers: states.filter((s) => s.headers.status !== 'none').length,
+      unavailable: states.filter((s) => s.login.status === 'unavailable' || s.headers.status === 'unavailable').length,
+    };
   }
   /** 등록되지 않은 사이트의 것까지 모두 지운다. 프로필과 케이스의 지정은 그대로 둔다. */
   async clearAllSessions(): Promise<void> {
-    const check = () => { this.assertIdle(); if (this.scanAbort) throw new Error('스캔이 끝난 뒤 다시 시도해 주세요.'); };
-    check();
+    this.assertQuiet();
     try {
-      await this.sessions.removeAll(check);
+      await this.sessions.removeAll(() => this.assertQuiet());
     } finally {
       this.emit('changed', {});
     }
@@ -390,11 +401,40 @@ export class Service {
     if (!save) this.login.cancelled = true;
     await (save ? this.login.session.save() : this.login.session.cancel());
   }
-  /** 프로필은 남기고 이 환경의 로그인 상태만 지운다. */
+  /** 프로필과 인증 헤더는 남기고 이 환경의 로그인 상태만 지운다. */
   clearSession(envId: number, profileKey: string): Promise<void> {
     const env = this.store.getEnv(envId);
-    return this.changeSessions(env.site_id, (remove) => remove.profile(env.env_key, profileKey));
+    return this.changeSessions(env.site_id, (remove) => remove.login(env.env_key, profileKey));
   }
+
+  // ── 인증 헤더 ──
+  /** 한 세션의 인증 헤더를 고친다. 실행, 스캔, 로그인은 시작할 때 읽은 값을 쓰므로 끝날 때까지 바꾸지 않는다. */
+  private async changeHeaders(envId: number, profileKey: string, work: Parameters<SessionStore['changeHeaders']>[2]): Promise<void> {
+    this.assertQuiet();
+    const find = () => {
+      const env = this.store.getEnv(envId);
+      if (!this.store.profiles(env.site_id).some((p) => p.profile_key === profileKey)) throw new Error('세션을 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.');
+      return env;
+    };
+    const env = find();
+    const before = () => {
+      this.assertQuiet();
+      // 기다리는 동안 환경의 주소가 바뀌었으면, 확인한 적 없는 주소로 토큰이 가지 않게 한다.
+      if (originKey(find().base_url) !== originKey(env.base_url)) throw new Error('환경의 주소가 바뀌어 인증 헤더를 바꾸지 않았습니다. 확인하고 다시 시도해 주세요.');
+    };
+    try {
+      await this.sessions.changeHeaders(keyOf(env, profileKey), before, work);
+    } finally {
+      this.emit('changed', {});
+    }
+  }
+  /** 값은 여기로 한 번 들어올 뿐 다시 나가지 않는다. short는 너무 짧아 기록에서 가릴 수 없다는 뜻이다. */
+  async saveHeader(envId: number, profileKey: string, name: string, value: string, replace: boolean): Promise<{ short: boolean }> {
+    await this.changeHeaders(envId, profileKey, (file) => (replace ? file.replace(name, value) : file.add(name, value)));
+    return { short: isTooShortToMask(value.trim()) };
+  }
+  deleteHeader(envId: number, profileKey: string, name: string): Promise<void> { return this.changeHeaders(envId, profileKey, (file) => file.delete(name)); }
+  clearHeaders(envId: number, profileKey: string): Promise<void> { return this.changeHeaders(envId, profileKey, (file) => file.clear()); }
 
   // ── 실행 ──
   async startRun(siteId: number, envId: number, caseIds: number[], viewports: ViewportKind[], headed: boolean, forceAi: boolean) {
@@ -472,25 +512,30 @@ export class Service {
         if (signal.aborted) break;
         if (i > 0) runId = this.store.createRun(job.env, job.headed, await this.modelLabel(job, ai));
         const site = this.store.getSiteBasic(job.env.site_id)!;
-        const browser = await launchBrowser({ headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) });
+        const launch = { headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) };
+        // 인증 헤더가 있는 케이스는 core가 브라우저를 따로 띄우므로, 함께 쓸 케이스가 있을 때만 띄운다.
+        const browser = [...job.sessions.values()].some((x) => !x.headers) ? await launchBrowser(launch) : null;
         try {
           for (const testCase of job.cases) {
-            const { tag: session, state } = job.sessions.get(testCase.id)!;
+            const fixed = job.sessions.get(testCase.id)!;
+            const { tag: session, state } = fixed;
+            const headerNames = namesOf(fixed);
+            const extraHeaders = headersFor(job.env, fixed);
             const { rules: expectedErrors, damaged: rulesDamaged } = readRules(testCase.expected_errors_json);
             for (const viewport of job.viewports) {
               if (signal.aborted) break;
               const cache = this.cache(job, testCase, viewport);
               const executionMode = cache ? 'cached' : 'ai';
-              const resultId = this.store.startResult(runId, testCase, viewport, executionMode, session);
+              const resultId = this.store.startResult(runId, testCase, viewport, executionMode, session, headerNames);
               const base: RunProgress = {
-                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode, envName: job.env.name, session, healing: false,
+                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode, envName: job.env.name, session, headerNames, healing: false,
               };
               const report = (stepTitle: string) => this.emit('run', (this.progress = { ...base, stepTitle }));
               report(base.stepTitle);
               // 자가복구를 껐으면 AI 연결을 만들지도 않는다. 켰어도 여기서는 준비만 하고 부르지 않으며, 연결할 수 없으면 복구 없이 실행한다.
               const link: { provider?: LlmProvider; problem?: string } = rulesDamaged || (cache && !s.selfHealingEnabled) ? {} : await ai();
               const result = rulesDamaged ? notRun(RULES_DAMAGED, executionMode) : link.problem !== undefined && !cache ? notRun(`캐시가 없어 AI로 실행해야 하지만 연결할 수 없습니다: ${link.problem}`, 'ai') : await runCase({
-                ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, browser, viewport, signal, baseUrl: job.env.base_url, env: aiEnv(job.env), artifactsDir: this.resultDir(runId, resultId),
+                ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, ...(extraHeaders ? { extraHeaders, ...launch } : { browser: browser! }), viewport, signal, baseUrl: job.env.base_url, env: aiEnv(job.env), artifactsDir: this.resultDir(runId, resultId),
                 ...(state ? { storageState: state } : {}), maxSteps: s.maxSteps, timeoutMs: s.timeoutSec * 1000, slowApiMs: s.slowApiMs,
                 failOnHardErrors: s.failOnHardErrors, failOn4xx: s.failOn4xx, failOnConsoleError: s.failOnConsoleError, expectedErrors, selfHealingEnabled: s.selfHealingEnabled,
                 onHeal: (i) => { base.healing = true; report(`${i}번 스텝의 요소를 AI가 다시 찾는 중`); }, onStep: (step) => report(`${step.index}. ${step.title}`),
@@ -504,7 +549,7 @@ export class Service {
             }
           }
         } finally {
-          await browser.close().catch(() => {});
+          await browser?.close().catch(() => {});
           job.sessions.clear();
         }
         this.store.finishRun(runId, signal.aborted ? 'cancelled' : 'done');
