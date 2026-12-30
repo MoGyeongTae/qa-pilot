@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright';
 import { VIEWPORTS, type ViewportKind } from './types.js';
-import { hostKey, isAllowedUrl } from './url.js';
+import { isAllowedUrl } from './url.js';
 
 /**
  * Playwright 번들 Chromium이 있으면 그것을, 없으면 PC에 설치된 Chrome → Edge 순으로 쓴다.
@@ -116,5 +116,3 @@ export async function openLoginSession(url: string, storageStatePath: string, op
   }
   return { save: () => finish(true), cancel: () => finish(false), done };
 }
-
-export { hostKey };
