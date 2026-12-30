@@ -26,6 +26,7 @@ export interface RunCaseOptions extends HealOptions {
 /** 민감한 입력란에서 눌러도 값을 드러내지 않는 키. 나머지는 `Shift+A`, `Digit1`처럼 글자일 수 있다. */
 const SAFE_KEY = /^(Tab|Escape|Arrow\w+|F\d+|Home|End|PageUp|PageDown)$/;
 const CUT_NOTE = '. 필요하면 scroll이나 screenshot으로 확인';
+const HIDDEN_NOTE = '[가려진 값 N]은 시스템이 비밀 값 대신 넣은 표시이고, 번호가 같으면 같은 값이다. 가려져 있다는 이유로 fail이나 blocked로 판정하지 않는다. 그 값을 입력하거나 확인해야 하면 표시를 그대로 쓴다.';
 /** AI가 제시한 검증을 확인할 때 기다리는 시간. 이미 보고 말한 것이므로 길 필요가 없다. */
 const ASSERT_TIMEOUT = 2_000;
 
@@ -74,7 +75,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   protected async drive(): Promise<Outcome> {
     const { o } = this;
     const startUrl = this.resolve(o.testCase.path || '') ?? o.baseUrl;
-    const first = await this.record('system', '시작 페이지 진입', { type: 'navigate', value: redactUrl(startUrl) }, () => this.operate({ action: 'goto', url: startUrl, timeoutMs: START_TIMEOUT }, null));
+    const first = await this.record('system', '시작 페이지 진입', { type: 'navigate', value: this.urlOf(startUrl) }, () => this.operate({ action: 'goto', url: startUrl, timeoutMs: START_TIMEOUT }, null));
     if (first.status === 'error') return { status: 'error', summary: `시작 페이지를 열지 못했습니다: ${first.error}` };
     await withAbort(this.compiler.start(startUrl, this.page), this.signal);
 
@@ -131,7 +132,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
 
   private async verdict(args: Record<string, unknown>): Promise<Outcome> {
     const verdict = args.verdict as 'pass' | 'fail' | 'blocked';
-    const summary = truncate(String(args.summary), 1000);
+    const summary = this.cut(String(args.summary), 1000);
     await this.collectPasswords(); // 마지막 관찰 뒤에 입력한 값
     this.firstScreenOnly = args.first_screen_only === true;
     if (verdict === 'pass') await this.checkAssertions(args.assertions);
@@ -169,8 +170,8 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   }
 
   private async act(call: ToolCall): Promise<{ ok: boolean; result: { text: string; isError?: boolean; image?: ImageData } }> {
-    const a = call.args;
     const type = call.name as StepActionType;
+    const a = this.reveal(call.args, isAssertion(type));
     const action: StepAction = { type };
     const cached = cachedActionOf(type);
     const title = truncate(typeof a.intent === 'string' && a.intent.trim() ? a.intent.trim() : type, 120);
@@ -231,7 +232,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     switch (type) {
       case 'navigate': {
         const url = this.resolve(String(a.path));
-        action.value = redactUrl(String(a.path));
+        action.value = this.urlOf(String(a.path));
         if (!url) {
           this.compiler.refuse('등록된 사이트 밖으로 나가려 한 실행은 캐시하지 않습니다.');
           throw new Error('등록된 사이트 밖으로는 이동할 수 없습니다.');
@@ -239,7 +240,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
         return { action: cached, url };
       }
       case 'fill':
-        action.value = truncate(String(a.value), 500);
+        action.value = this.cut(String(a.value), 500);
         return { action: cached, value: String(a.value), submit: a.submit === true };
       case 'wait':
         action.value = String(Math.min(5, Math.max(0.1, Number(a.seconds) || 1)));
@@ -267,10 +268,10 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   private async check(type: StepActionType, intent: string, a: Record<string, unknown>, action: StepAction, target: Locator | null): Promise<() => void> {
     const { compiler } = this;
     if (type === 'assert_url') {
-      action.value = redactUrl(String(a.path));
+      action.value = this.urlOf(String(a.path));
       const url = this.resolve(String(a.path));
       if (!url) throw new Error('등록된 사이트 밖의 주소는 확인할 수 없습니다.');
-      await this.expect(() => matchesUrl(this.page.url(), url), ASSERT_TIMEOUT, () => `주소가 다릅니다. 실제: ${redactUrl(this.page.url())}`);
+      await this.expect(() => matchesUrl(this.page.url(), url), ASSERT_TIMEOUT, () => `주소가 다릅니다. 실제: ${this.urlOf(this.page.url())}`);
       return () => compiler.assertUrl(intent, url);
     }
     if (type === 'assert_visible') {
@@ -291,6 +292,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     const lines = [`코드: ${c.code}`, `검증 내용: ${c.title}`, ...(c.steps.trim() ? [`절차: ${c.steps}`] : []), ...(c.expected.trim() ? [`기대 결과: ${c.expected}`] : [])];
     return [
       '<test_case>', ...lines, '</test_case>',
+      ...(this.hidesHeaders ? [HIDDEN_NOTE] : []),
       `환경: ${env ?? 'local'} / 뷰포트: ${this.o.viewport ?? 'pc'} / 최대 ${this.maxSteps}스텝`,
       ...(env === 'prod' ? ['운영 환경이다. 기존 데이터를 수정·삭제하지 말고, 케이스가 요구할 때만 테스트용 데이터를 만든다.'] : []),
       ...(this.o.expectedErrors?.length ? ['예상 오류 목록 (JSON):', this.asPageData(this.o.expectedErrors.map((r) => JSON.stringify(r)).join('\n'))] : []),

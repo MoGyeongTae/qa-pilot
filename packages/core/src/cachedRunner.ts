@@ -8,8 +8,8 @@ import { buildHealRequest, elementProblem, FORCE_AI, parseHealAnswer } from './h
 import type { LlmProvider } from './llm/index.js';
 import { captureLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
 import { describeLocator } from './locatorText.js';
-import { redactText, redactUrl, truncate } from './redact.js';
-import { ACTION_TIMEOUT, CaseSession, firstLine, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
+import { redactText, truncate } from './redact.js';
+import { ACTION_TIMEOUT, CaseSession, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
 import type { CachedStep, CaseCache, CaseRunResult, HealRecord, StepAction } from './types.js';
 import { isAllowedUrl } from './url.js';
 
@@ -79,7 +79,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
     const action: StepAction = {
       type: toolNameOf(step.action),
       ...(step.locator ? { locator: describeLocator(step.locator) } : {}),
-      ...(url ? { value: redactUrl(url) } : step.value !== undefined ? { value: truncate(step.value, 500) } : {}),
+      ...(url ? { value: this.urlOf(url) } : step.value !== undefined ? { value: this.cut(step.value, 500) } : {}),
     };
     const { signal } = this;
     const record = await this.record('cache', step.intent, action, async () => {
@@ -89,7 +89,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
         case 'assert_text_hidden':
           return this.expectText(step.value!, step.action === 'assert_text_visible', ACTION_TIMEOUT);
         case 'assert_url':
-          return this.expect(() => matchesUrl(this.page.url(), url!), ACTION_TIMEOUT, () => `주소가 다릅니다. 기대: ${redactUrl(url!)}, 실제: ${redactUrl(this.page.url())}`);
+          return this.expect(() => matchesUrl(this.page.url(), url!), ACTION_TIMEOUT, () => `주소가 다릅니다. 기대: ${this.urlOf(url!)}, 실제: ${this.urlOf(this.page.url())}`);
         case 'assert_visible':
           await resolveLocator(this.page, step.locator!, ACTION_TIMEOUT, signal);
           return;
@@ -149,10 +149,10 @@ export class CachedRunner extends CaseSession<HealOptions> {
   private async heal(step: CachedStep, index: number, miss: LocatorMissError, action: StepAction): Promise<Locator> {
     const { page, signal } = this;
     const before = step.locator!;
-    const missed = truncate(miss.message, 200);
+    const missed = this.cut(miss.message, 200);
     const why = this.whyNotHeal(index);
     if (why) throw new Error(`${missed} — ${why}`);
-    const heal: HealRecord = { stepIndex: index + 1, intent: step.intent, beforeLocator: before, beforeText: truncate(describeLocator(before), 300), reason: '', error: '자가복구를 끝내지 못했습니다.' };
+    const heal: HealRecord = { stepIndex: index + 1, intent: step.intent, beforeLocator: before, beforeText: this.cut(describeLocator(before), 300), reason: '', error: '자가복구를 끝내지 못했습니다.' };
     this.heals.push(heal);
     this.o.onHeal?.(index + 1);
     try {
@@ -185,12 +185,12 @@ export class CachedRunner extends CaseSession<HealOptions> {
       await this.shootTarget(target, heal);
       delete heal.error;
       heal.afterLocator = after;
-      heal.afterText = truncate(describeLocator(after), 300);
+      heal.afterText = this.cut(describeLocator(after), 300);
       action.locator = describeLocator(after);
       return target;
     } catch (e) {
       if (signal.aborted) throw e;
-      heal.error = truncate(redactText(firstLine(e)), 300);
+      heal.error = truncate(redactText(this.lineOf(e)), 300);
       throw new Error(`${missed} — 자가복구 실패: ${heal.error}`);
     }
   }
