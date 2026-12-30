@@ -112,7 +112,28 @@ export interface CaseCache {
   steps: CachedStep[];
 }
 
-export const EXECUTION_MODES = ['ai', 'cached'] as const;
+/** 캐시 실행이 요소를 찾지 못해 AI에 물어본 기록. 한 스텝에 하나다. */
+export interface HealRecord {
+  /** 1부터 센다. StepRecord.index와 같다. */
+  stepIndex: number;
+  intent: string;
+  beforeLocator: CachedLocator;
+  beforeText: string;
+  /** 새 요소를 받아들였을 때만 있다. */
+  afterLocator?: CachedLocator;
+  afterText?: string;
+  /** AI가 밝힌 이유. 화면에서 온 말이 섞일 수 있으므로 텍스트로만 보여 준다. */
+  reason: string;
+  /** 요소를 바꾸지 않은 이유. */
+  error?: string;
+  /** 새 요소를 조작하기 직전의 화면. 산출물 폴더 기준 파일명. */
+  screenshot?: string;
+  /** 그 화면에서 새 요소의 위치. 뷰포트에 대한 비율(0~1). */
+  box?: { x: number; y: number; width: number; height: number };
+}
+
+/** self-healed: 캐시로 실행하다 AI가 요소를 다시 찾아 통과한 실행. 복구하고도 실패했으면 cached다. */
+export const EXECUTION_MODES = ['ai', 'cached', 'self-healed'] as const;
 export type ExecutionMode = (typeof EXECUTION_MODES)[number];
 
 export type DiagnosticKind = 'console' | 'pageerror' | 'http' | 'network' | 'slow';
@@ -149,4 +170,8 @@ export interface CaseRunResult {
   cache?: CaseCache;
   /** AI 실행은 통과했지만 캐시를 만들지 않은 이유. */
   cacheSkipReason?: string;
+  /** 자가복구를 시도한 기록. 실패한 실행에도 남는다. */
+  heals?: HealRecord[];
+  /** 복구한 로케이터를 넣은 캐시. 끝까지 통과했을 때만 있고, 사용자가 수락하기 전에는 쓰지 않는다. */
+  proposedCache?: CaseCache;
 }

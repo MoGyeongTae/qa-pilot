@@ -30,6 +30,14 @@ export function decide(caseText, snap, turn) {
   return finish('blocked', '모의 LLM이 모르는 케이스입니다.');
 }
 
+/** 자가복구 질문에 답한다. 기존 요소와 역할이 같은 요소가 화면에 하나뿐이면 그것을 고른다. */
+export function heal(prompt) {
+  const role = /기존 요소: (?:.* > )?(\w+)/.exec(prompt)?.[1];
+  const rows = prompt.slice(prompt.indexOf('현재 화면')).split('\n').filter((l) => new RegExp(`- '?${role} "[^"]*".*\\[ref=`).test(l) && !l.includes('상품 2'));
+  const id = rows.length === 1 ? /\[ref=((?:f\d+)?e\d+)\]/.exec(rows[0])[1] : '';
+  return id ? { status: 'found', ref: id, reason: `이름만 바뀐 같은 ${role}입니다.` } : { status: 'not_found', ref: '', reason: '맞는 요소가 없습니다.' };
+}
+
 export async function startMockLlm({ delayMs = 150 } = {}) {
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -38,7 +46,8 @@ export async function startMockLlm({ delayMs = 150 } = {}) {
     const body = JSON.parse(raw);
     requests.push({ url: req.url, auth: req.headers.authorization, body });
     let message;
-    if (body.response_format) message = { role: 'assistant', content: JSON.stringify(DRAFT) };
+    if (body.response_format?.json_schema.name === 'heal_element') message = { role: 'assistant', content: JSON.stringify(heal(body.messages.at(-1).content)) };
+    else if (body.response_format) message = { role: 'assistant', content: JSON.stringify(DRAFT) };
     else if (!body.tools) message = { role: 'assistant', content: '확인' };
     else {
       const user = body.messages.find((m) => m.role === 'user').content;
