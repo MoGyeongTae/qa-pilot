@@ -1,5 +1,5 @@
 // 회귀 비교를 실제 Electron 앱으로 확인한다: v3 DB의 과거 결과 → 통과 → 신규 실패(새 오류, API 급증, 전/후 화면) → 통과 전환 → 기준 바꾸기
-// → 신규·지속 실패 → 비교 대상 없음 → 모바일 → 없는 스크린샷, 맞는 스텝이 없는 기준, 깨진 기록 → 재시작.
+// → 신규·지속 실패 → 비교 대상 없음 → 취소된 실행의 완료 결과가 기준 → 실행 방식 이름 → 모바일 → 없는 스크린샷, 맞는 스텝이 없는 기준, 깨진 기록 → 재시작.
 // 저장된 캐시로만 실행하므로 AI를 부르지 않는다. 이 파일의 작은 사이트와 임시 데이터 폴더를 쓴다.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
@@ -27,6 +27,8 @@ const GOOD = { heading: '상품 상세', calls: 3, broken: false };
 const BAD = { heading: '점검 중', calls: 12, broken: true };
 const look = { ...GOOD };
 let visit = 1000;
+/** 상품 목록을 stall번 더 열면 그 요청에는 답하지 않는다. 실행을 정해진 케이스에서 멈춰 둘 때 쓴다. */
+let stall = Infinity;
 const DETAIL = () => `<h1 id="h">불러오는 중</h1><p>따뜻한 머그컵 · 12,000원</p><script>(async () => {
   for (let i = 0; i < ${look.calls - (look.broken ? 2 : 1)}; i++) await fetch('/api/detail?n=' + i);
   await fetch('/api/legacy/${++visit}');
@@ -35,6 +37,7 @@ const DETAIL = () => `<h1 id="h">불러오는 중</h1><p>따뜻한 머그컵 · 
 const server = createServer((req, res) => {
   const path = req.url.split('?')[0];
   if (path.startsWith('/api/')) { res.writeHead(path.startsWith('/api/legacy') ? 404 : path.startsWith('/api/stock') ? 500 : 200, { 'content-type': 'application/json' }); return res.end('{}'); }
+  if (path === '/products' && --stall === 0) return;
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,"><style>body{font:18px "Malgun Gothic";margin:40px;background:${look.broken ? '#fee2e2' : '#ecfdf5'}}</style>${path.startsWith('/product/') ? DETAIL() : '<h1>상품</h1><p><a href="/product/1">상품 1</a></p>'}</html>`);
 });
@@ -77,8 +80,9 @@ const open = async () => {
 const qa = (f, arg) => page.evaluate(f, arg);
 const nav = (name) => page.getByRole('navigation').getByRole('button', { name }).click();
 /** 실행이 끝날 때까지 기다리고 결과들을 돌려준다. 실패하면 앱이 그 리포트를 연다. */
-const run = async (caseIds = [1], viewports = ['pc']) => {
+const run = async (caseIds = [1], viewports = ['pc'], during) => {
   const { runId } = await qa(([c, v]) => window.qa.startRun({ siteId: 1, envId: 1, caseIds: c, viewports: v, headed: false }), [caseIds, viewports]);
+  await during?.(runId);
   for (const end = Date.now() + 90_000; await qa(async (id) => (await window.qa.getRun({ runId: id })).status === 'running' || !!(await window.qa.getState()).run, runId); await page.waitForTimeout(100)) assert.ok(Date.now() < end, '실행이 끝나지 않았다');
   const results = await qa(async (id) => Promise.all((await window.qa.getRun({ runId: id })).results.map((r) => window.qa.getResult({ resultId: r.id }))), runId);
   for (const r of results) assert.deepEqual([r.llmCalls, r.executionMode], [0, 'cached'], '비교는 AI를 부르지 않아야 한다');
@@ -239,7 +243,45 @@ try {
   await themes('compare-workspace');
   await narrow('8i-compare-workspace-narrow');
 
-  // 5. 모바일
+  // 5. 취소된 실행에서 먼저 완료한 결과가 기준
+  Object.assign(look, GOOD);
+  stall = 2; // 둘째 케이스의 시작 페이지에서 멈춘다
+  const latest = () => qa(async () => (await window.qa.getSite({ siteId: 1 })).suites[0].cases.map((c) => c.latest));
+  const stopped = await run([1, 2], ['pc'], async (runId) => {
+    for (const end = Date.now() + 30_000; stall > 0; await page.waitForTimeout(50)) assert.ok(Date.now() < end, '둘째 케이스를 시작하지 않았다');
+    const [first] = await latest();
+    const { status, results } = await qa((id) => window.qa.getRun({ runId: id }), runId);
+    assert.deepEqual([status, first.id, first.change.kind], ['running', results[0].id, 'now_passing'], '실행 중에도 끝난 케이스는 최근 결과로 보여야 한다');
+    await qa(() => window.qa.cancelRun());
+  });
+  stall = Infinity;
+  assert.deepEqual(stopped.results.map((r) => r.status), ['passed', 'cancelled']);
+  Object.assign(look, BAD);
+  const six = await run();
+  await badge('신규 실패').waitFor();
+  await bar().getByText('중단된 실행', { exact: true }).waitFor();
+  await shown('이전 Step 3 화면', stopped.runId);
+  const compared = await qa((r) => window.qa.getComparison({ resultId: r, baselineRunId: null }), six.ids[0]);
+  assert.deepEqual([compared.baseline.runId, compared.baseline.runCancelled, compared.runs.some((r) => r.runId === stopped.runId)], [stopped.runId, true, false]);
+  assert.deepEqual((await latest())[0].change, { kind: 'new_failure', resultId: six.ids[0], viewport: 'pc', envKind: 'staging', baselineAt: compared.baseline.startedAt }, '워크스페이스와 리포트의 기준이 같아야 한다');
+  await narrow('8j-compare-cancelled');
+  await pick(one.runId);
+  await bar().getByText('중단된 실행', { exact: true }).waitFor({ state: 'detached' });
+  await pick('');
+  await bar().getByText('중단된 실행', { exact: true }).waitFor();
+  ok('취소된 실행의 완료 결과가 자동 기준이면 "중단된 실행" 표시, 선택 목록에는 없음, 워크스페이스와 같은 기준');
+
+  // 실행 방식 이름. 복구에 실패한 캐시 실행은 0토큰이 아니다.
+  const reopen = async (match) => { await nav(/쇼핑몰/); await nav(/최근 실행 리포트/); if (match) await match(); };
+  const mode = (id, name, calls) => db((d) => d.prepare('UPDATE run_results SET execution_mode = ?, llm_calls = ? WHERE id = ?').run(name, calls, id));
+  for (const [before, now, text] of [[['cached', 1], ['ai', 2], '캐시 + AI 복구 시도 → AI 실행'], [['ai', 2], ['cached', 1], 'AI 실행 → 캐시 + AI 복구 시도'], [['ai', 2], ['cached', 0], 'AI 실행 → 캐시 0토큰']]) {
+    mode(stopped.ids[0], ...before);
+    mode(six.ids[0], ...now);
+    await reopen(() => bar().getByText(`실행 방식이 다릅니다 (${text})`).waitFor());
+  }
+  ok('실행 방식 이름: 복구에 실패한 캐시 실행은 기준과 현재 모두 "캐시 + AI 복구 시도"');
+
+  // 6. 모바일
   Object.assign(look, GOOD);
   const mobileOne = await run([1], ['mobile']);
   Object.assign(look, BAD);
@@ -250,8 +292,7 @@ try {
   await shot('8e-compare-mobile');
   ok('모바일은 모바일 결과하고만 비교하고 세로 화면을 나란히 표시');
 
-  // 6. 없는 파일, 맞는 스텝이 없는 기준, 도중에 실패한 스텝
-  const reopen = async (match) => { await nav(/쇼핑몰/); await nav(/최근 실행 리포트/); if (match) await match(); };
+  // 7. 없는 파일, 맞는 스텝이 없는 기준, 도중에 실패한 스텝
   const dir = (r) => join(dataDir, 'runs', String(r.runId), String(r.ids[0]));
   renameSync(join(dir(mobileOne), 'step-03.jpg'), join(dir(mobileOne), 'gone.jpg'));
   await page.getByRole('list', { name: '스텝 타임라인' }).getByRole('button').nth(1).click();
@@ -279,7 +320,7 @@ try {
   await shot('8g-compare-missing');
   ok('기준과 현재의 스크린샷 파일이 모두 없으면 각각 안내 문구');
 
-  // 7. 깨진 기록과 삭제된 케이스
+  // 8. 깨진 기록과 삭제된 케이스
   db((d) => d.prepare("UPDATE run_results SET diagnostics_json = '{깨짐', steps_json = 'null' WHERE id = ?").run(mobileOne.ids[0]));
   await reopen();
   await bar().getByText('저장된 진단 기록을 읽을 수 없어 오류를 비교하지 못했습니다.').waitFor();
@@ -294,7 +335,7 @@ try {
   await badge('비교 대상 없음').waitFor();
   ok('깨진 JSON과 삭제된 케이스가 있어도 리포트가 열리고 이유를 표시');
 
-  // 8. 이전(v3→v4)을 다시 적용
+  // 9. 이전(v3→v4)을 다시 적용
   await app.close();
   const saved = () => db((d) => JSON.stringify(d.prepare('SELECT * FROM run_results ORDER BY id').all()));
   const before = saved();
