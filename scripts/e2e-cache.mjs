@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron } from 'playwright';
+import { listen } from '../fixtures/listen.mjs';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
+import { dumpRun } from './dump-run.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
@@ -39,8 +41,7 @@ const serve = async () => {
     const detail = req.url.startsWith('/product/');
     res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? look.heading : look.title}</h1>${detail ? '<p>따뜻한 머그컵 · 12,000원</p>' : `<p><a href="/product/1">${look.link}</a></p><p><a href="/product/2">상품 2</a></p>`}</html>`);
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+  return { url: `http://127.0.0.1:${await listen(server)}/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 };
 const [local, prod] = await Promise.all([serve(), serve()]);
 const llm = await startMockLlm();
@@ -337,6 +338,9 @@ try {
   ok('손상된 JSON·모르는 버전은 캐시 없음, 초기화, 케이스 삭제 시 함께 삭제');
   assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
   console.log('스텝 캐시 E2E 통과');
+} catch (e) {
+  await dumpRun(app);
+  throw e;
 } finally {
   await app?.close().catch(() => {});
   await Promise.all([local.close(), prod.close(), llm.close()]);

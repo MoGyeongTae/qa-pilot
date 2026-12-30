@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron } from 'playwright';
 import { startFixture } from '../fixtures/server.mjs';
+import { dumpRun } from './dump-run.mjs';
 import { hiddenUserShot } from './hide-user.mjs';
 
 const root = join(import.meta.dirname, '..');
@@ -118,6 +119,9 @@ try {
   ok('앱 종료 시 CLI 자식·손자 프로세스 정리');
   assert.deepEqual(problems, [], 'renderer 오류가 없어야 한다');
   console.log('로컬 CLI E2E 통과');
+} catch (e) {
+  await dumpRun(app);
+  throw e;
 } finally {
   await app?.close().catch(() => {});
   await site.close();

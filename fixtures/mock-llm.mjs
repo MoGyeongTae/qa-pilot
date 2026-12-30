@@ -1,5 +1,6 @@
 // OpenAI Chat Completions 형식을 흉내 내는 로컬 모의 LLM. 실제 AI가 아니라 정해진 규칙으로 답한다.
 import { createServer } from 'node:http';
+import { listen } from './listen.mjs';
 
 export const DRAFT = { suites: [
   { name: '지출 · 수입 관리 (핵심 흐름)', cases: [
@@ -60,6 +61,6 @@ export async function startMockLlm({ delayMs = 150 } = {}) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: Math.round(raw.length / 3), completion_tokens: 80 } }));
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await listen(server);
   return { url: `http://127.0.0.1:${server.address().port}/v1`, requests, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }

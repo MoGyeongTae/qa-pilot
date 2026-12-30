@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { listen } from '../../../fixtures/listen.mjs';
 import { createProvider, disposeLocalCli, LocalCliProvider, type LlmConfig, type LlmProvider } from '../src/index.js';
 import { refOf } from './helpers.js';
 import { buttons, cacheOf, click, healRun, see } from './heal-helpers.js';
@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
   res.end(JSON.stringify(reply));
 });
 let base: string;
-beforeAll(async () => { await new Promise<void>((r) => server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
+beforeAll(async () => { base = `http://127.0.0.1:${await listen(server)}`; });
 afterAll(async () => { server.closeAllConnections(); server.close(); await disposeLocalCli(); });
 
 const api = (c: Pick<LlmConfig, 'provider' | 'openaiApi'>) => () => createProvider({ model: 'm', apiKey: 'test-key-123456789', baseUrl: base, ...c });
