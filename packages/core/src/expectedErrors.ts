@@ -99,7 +99,8 @@ export function ruleFromDiagnostic(d: Diagnostic): ExpectedErrorRule {
   if (!canExpect(d)) throw new Error('예상 오류로 등록할 수 없는 기록입니다.');
   let pattern: string;
   if (d.kind === 'http') {
-    const { pathname } = new URL(d.url ?? '');
+    let pathname: string;
+    try { ({ pathname } = new URL(d.url ?? '')); } catch { throw new Error('기록된 주소가 없거나 손상되어 규칙을 만들 수 없습니다. 케이스 편집에서 직접 등록해 주세요.'); }
     const readable = decode(pathname);
     pattern = clip(maskSecrets(/[\s?#"\p{Cc}]/u.test(readable) ? pathname : readable));
   } else {
@@ -135,11 +136,11 @@ export function readRule(text: string): Record<string, unknown> {
     status = /^\d+$/.test(code[1]!) ? Number(code[1]) : code[1]!.toLowerCase();
     rest = code[2]!;
   }
-  const quoted = /^("(?:[^"\\]|\\.)*")\s*(?:\((필수|허용)\))?$/.exec(rest);
+  const quoted = /^("(?:[^"\\]|\\.)*")\s*(?:\((필수|허용|required|allowed)\))?$/i.exec(rest);
   if (!quoted && rest.startsWith('"')) throw new Error(HOW);
-  const bare = /^(.*?)\s*(?:\((필수|허용)\))?$/.exec(rest)!;
+  const bare = /^(.*?)\s*(?:\((필수|허용|required|allowed)\))?$/i.exec(rest)!;
   const [, value, mode] = quoted ?? bare;
   let pattern = value!;
   if (quoted) { try { pattern = JSON.parse(value!) as string; } catch { throw new Error(HOW); } }
-  return { kind, ...(status !== undefined ? { status } : {}), ...(pattern ? { pattern } : {}), ...(mode === '필수' ? { required: true } : {}) };
+  return { kind, ...(status !== undefined ? { status } : {}), ...(pattern ? { pattern } : {}), ...(/^(필수|required)$/i.test(mode ?? '') ? { required: true } : {}) };
 }

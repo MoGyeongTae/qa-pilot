@@ -85,6 +85,18 @@ describe('리포트에서 추가', () => {
     expect(() => store.addExpectedError(resultId, 2)).toThrow(/등록할 수 없는/);
     expect(() => store.addExpectedError(resultId, 9)).toThrow(/찾을 수 없습니다/);
   });
+  it('주소나 항목이 깨진 기록이 섞여 있어도 이유를 알리고, 규칙은 그대로이며, 다른 오류는 등록된다', () => {
+    const s = setup();
+    store.updateCase(s.caseId, { ...text, expectedErrors: [{ kind: 'http', status: 401 }] });
+    const { url: _u, ...noUrl } = denied;
+    const { resultId } = record(s, { diagnostics: [noUrl, { ...denied, url: '깨짐' }, null as never, denied] });
+    expect(store.getResult(resultId)).toMatchObject({ damaged: true, registered: [] });
+    for (const i of [0, 1]) expect(() => store.addExpectedError(resultId, i)).toThrow(/주소.*손상/);
+    expect(view(s.id).expectedErrors).toEqual([{ kind: 'http', status: 401 }]);
+    const at = store.getResult(resultId).diagnostics.findIndex((d) => d.url === denied.url);
+    store.addExpectedError(resultId, at);
+    expect(view(s.id).expectedErrors).toEqual([{ kind: 'http', status: 401 }, deny]);
+  });
   it('더 넓은 규칙에 이미 맞으면 추가하지 않는다', () => {
     const s = setup();
     const { resultId } = record(s, { diagnostics: [denied] });

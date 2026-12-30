@@ -72,9 +72,11 @@ export function normalizeMessage(message: string): string {
     .replace(/\s+/g, ' ').trim();
 }
 
-/** 두 실행의 오류가 같은 오류인지 비교하는 값. 지연과 브라우저가 스스로 보낸 요청은 비교하지 않으므로 null. */
-export function errorKey(d: Diagnostic): string | null {
-  if (d.kind === 'slow' || d.exempt === 'auto_request') return null;
+/** 두 실행의 오류가 같은 오류인지 비교하는 값. 지연과 판정에서 뺀 기록은 비교하지 않으므로 null. */
+export const errorKey = (d: Diagnostic): string | null => (d.exempt ? null : seenKey(d));
+/** 판정에서 뺀 기록까지 포함해, 같은 오류가 나기는 했는지 확인하는 값 */
+function seenKey(d: Diagnostic): string | null {
+  if (d.kind === 'slow') return null;
   if (d.kind === 'console' || d.kind === 'pageerror') return `${d.kind}|${normalizeMessage(d.message)}`;
   let where = normalizeMessage(d.message);
   try {
@@ -94,11 +96,14 @@ export interface ErrorDiff {
   /** 기준에는 있었지만 이번에는 없는 오류 */
   goneKinds: number;
 }
-/** 실행할 때 예상 오류로 맞은 것은 오류로 세지 않는다. 다만 기준에 있던 오류가 지금 예상 오류로 나면 사라진 것은 아니고, 그 반대도 새 오류는 아니다. */
+/**
+ * 실행할 때 예상 오류로 맞았거나 판정에서 뺀 것은 오류로 세지 않는다. 다만 기준에 있던 오류가 지금 그렇게 표시되어 나면 사라진 것은 아니고,
+ * 그 반대도 새 오류는 아니다. 이전 버전의 기록에는 이 표시가 없다.
+ */
 export function diffErrors(current: readonly Diagnostic[], baseline: readonly Diagnostic[]): ErrorDiff {
-  const kinds = (list: readonly Diagnostic[]) => new Set(list.map(errorKey).filter((k) => k !== null));
-  const errors = (list: readonly Diagnostic[]) => kinds(list.filter((d) => !d.expected));
-  const [now, before] = [kinds(current), kinds(baseline)];
+  const kinds = (list: readonly Diagnostic[], key: typeof errorKey) => new Set(list.map(key).filter((k) => k !== null));
+  const errors = (list: readonly Diagnostic[]) => kinds(list.filter((d) => !d.expected), errorKey);
+  const [now, before] = [kinds(current, seenKey), kinds(baseline, seenKey)];
   const counted = errors(current);
   const freshKinds = [...counted].filter((k) => !before.has(k)).length;
   return {

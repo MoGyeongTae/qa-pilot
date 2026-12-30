@@ -103,6 +103,10 @@ describe('리포트의 오류로 만든 규칙', () => {
     expect(rule.pattern).toBe('가'.repeat(196));
     expect(ruleFromDiagnostic(log('짧은 앞부분… (300자 생략)')).pattern).toBe('짧은 앞부분');
   });
+  it.each([undefined, '', '/api/admin', 'http://', '깨짐'])('주소가 %j인 HTTP 기록은 이유를 한국어로 알린다', (url) => {
+    const { url: _u, ...rest } = http(403);
+    expect(() => ruleFromDiagnostic({ ...rest, ...(url === undefined ? {} : { url }) })).toThrow(/주소.*손상.*직접 등록/);
+  });
   it('외부 오류, 판정에서 뺀 기록, 이미 맞은 오류, 거의 가려진 문구로는 만들지 않는다', () => {
     for (const d of [http(403, '/x', { firstParty: false }), log('a', { exempt: 'browser_message' }), http(403, '/x', { expected: true }), { ...log('느림'), kind: 'slow' as const }, log(`${MASK} !`)]) expect(() => ruleFromDiagnostic(d)).toThrow();
   });
@@ -110,11 +114,17 @@ describe('리포트의 오류로 만든 규칙', () => {
 
 describe('회귀 비교와 예상 오류', () => {
   const ok = { expected: true as const };
+  const cors = log("Access to fetch at 'http://b.test/a' has been blocked by CORS policy", { exempt: 'browser_message' });
   it.each<[string, Diagnostic[], Diagnostic[], number[], number[]]>([
     ['예상한 403은 새 오류가 아니다', [http(403, '/a', ok), http(404)], [], [1], [1, 0, 0]],
     ['예전 기록의 403이 예상 오류가 되면 사라진 오류도 아니다', [http(403, '/a', ok)], [http(403, '/a')], [], [0, 0, 0]],
     ['규칙을 지워 다시 실패해도 새 오류가 아니다', [http(403, '/a')], [http(403, '/a', ok)], [], [0, 1, 0]],
     ['예상 오류가 나지 않은 것은 사라진 오류가 아니다', [], [http(403, '/a', ok)], [], [0, 0, 0]],
+    ['브라우저 문구는 새 오류가 아니다', [cors, http(404)], [], [1], [1, 0, 0]],
+    ['브라우저 문구가 나지 않아도 사라진 오류가 아니다', [], [cors], [], [0, 0, 0]],
+    ['표시가 없던 예전 기록의 문구가 계속 나면 사라진 오류가 아니다', [cors], [log(cors.message)], [], [0, 0, 0]],
+    ['표시가 있던 문구가 표시 없이 나도 새 오류가 아니다', [log(cors.message)], [cors], [], [0, 1, 0]],
+    ['표시가 없던 예전 문구가 정말 나지 않으면 사라진 오류다', [], [log(cors.message)], [], [0, 0, 1]],
     ['자동 요청은 비교하지 않는다', [http(404, '/favicon.ico', { exempt: 'auto_request' })], [], [], [0, 0, 0]],
   ])('%s', (_n, now, before, fresh, kinds) => {
     const r = diffErrors(now, before);
@@ -134,12 +144,27 @@ describe('qa-spec.md의 예상 오류', () => {
     expect(md.match(/예상 오류: 없음$/gm)).toHaveLength(1);
     expect(parseQaSpec(md)).toEqual(spec);
   });
+  it('영문 접미사처럼 보이는 패턴도 왕복한다', () => {
+    const rules = parseExpectedErrors(['/a (required)', '(Required)', '/a(allowed)', '끝 (ALLOWED)'].flatMap((pattern): ExpectedErrorRule[] => [{ kind: 'http', status: 403, pattern }, { kind: 'console', pattern, required: true }]));
+    const spec = { title: 't', url: 'http://a/', suites: [{ name: 's', cases: [c('TC-01', rules)] }] };
+    const md = serializeQaSpec(spec);
+    expect(md).toContain('  - 예상 오류: Console "/a (required)" (필수)\n');
+    expect(parseQaSpec(md)).toEqual(spec);
+  });
   it('줄이 없으면 규칙을 모르는 것이고, 없음이면 비운 것이다', () => {
     expect(read('  - 경로: /a').suites[0]!.cases[0]).not.toHaveProperty('expectedErrors');
     expect(read('  - 예상 오류: 없음').suites[0]!.cases[0]!.expectedErrors).toEqual([]);
   });
   it('손으로 쓴 표현을 받아들인다', () => {
     expect(read('\t- 예상 오류: http 4XX (허용)', '  * 예상오류: 콘솔 저장 실패(필수)', '  - 예상 오류: 미처리 예외').suites[0]!.cases[0]!.expectedErrors).toEqual([{ kind: 'http', status: '4xx' }, { kind: 'console', pattern: '저장 실패', required: true }, { kind: 'pageerror' }]);
+  });
+  it('영문 접미사를 대소문자와 상관없이 읽고, 따옴표 안의 것은 패턴으로 둔다', () => {
+    const one = (line: string) => read(`  - expected error: ${line}`).suites[0]!.cases[0]!.expectedErrors;
+    for (const mode of ['(required)', '(Required)', '(REQUIRED)', '(필수)']) expect(one(`http 403 /a ${mode}`)).toEqual([{ kind: 'http', status: 403, pattern: '/a', required: true }]);
+    for (const mode of ['(allowed)', '(Allowed)', '(허용)']) expect(one(`CONSOLE "저장 실패"${mode}`)).toEqual([{ kind: 'console', pattern: '저장 실패' }]);
+    expect(one('pageerror (Required)')).toEqual([{ kind: 'pageerror', required: true }]);
+    expect(one('console "a (required)" (allowed)')).toEqual([{ kind: 'console', pattern: 'a (required)' }]);
+    expect(one('console "a (allowed)" (required)')).toEqual([{ kind: 'console', pattern: 'a (allowed)', required: true }]);
   });
   it.each([
     ['  - 예상 오류:', /2번째 줄/], ['  - 예상 오류: 로그인 실패', /HTTP 403/], ['  - 예상 오류: HTTP 200 /a', /400~599/], ['  - 예상 오류: HTTP 9999', /400~599/], ['  - 예상 오류: Console "안 닫힘', /2번째 줄/], ['  - 예상 오류: HTTP 403 "/a" 뒤', /2번째 줄/],

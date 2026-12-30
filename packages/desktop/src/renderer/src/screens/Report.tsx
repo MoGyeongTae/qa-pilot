@@ -104,7 +104,7 @@ function Detail({ result, run, comparison, wide }: { result: ResultDetail; run: 
   const network = result.diagnostics.filter(isNetwork);
   const consoles = result.diagnostics.filter((d) => !isNetwork(d));
   /** 비교하지 않는 기록이면 undefined */
-  const freshness = (d: Diagnostic) => (errors && d.kind !== 'slow' && !d.expected && d.exempt !== 'auto_request' ? fresh.has(d) : undefined);
+  const freshness = (d: Diagnostic) => (errors && d.kind !== 'slow' && !d.expected && !d.exempt ? fresh.has(d) : undefined);
   const errorsAt = (n: number) => result.diagnostics.filter((d) => d.stepIndex === n && !isSoft(d)).length;
   const errors = comparison?.baseline?.errors;
   const fresh = new Set(errors?.fresh.map((i) => result.diagnostics[i]));

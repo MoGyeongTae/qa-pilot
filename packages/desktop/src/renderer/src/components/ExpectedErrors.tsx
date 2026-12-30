@@ -39,7 +39,7 @@ export function ExpectedErrorsEditor({ value, damaged, onChange }: { value: Expe
         <>
           {drafts.map((d, i) => (
             <div key={d.key} role="group" aria-label={`예상 오류 ${i + 1}`} className="mb-2 rounded-[7px] border border-line p-2 pb-0">
-              <div className="grid grid-cols-3 gap-2">
+              <div className={`grid gap-2 ${d.kind === 'http' ? 'grid-cols-3' : 'grid-cols-2'}`}>
                 <Field label="종류">
                   <select className="input w-full" autoFocus={d.key === added} value={d.kind} onChange={(e) => patch(d.key, { kind: e.target.value as Draft['kind'] })}>
                     {Object.entries(KIND).map(([k, label]) => <option key={k} value={k}>{label}</option>)}

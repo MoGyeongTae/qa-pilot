@@ -5,12 +5,12 @@ import { startMockLlm } from '../fixtures/mock-llm.mjs';
 import { e2e, KEY } from './e2e-helpers.mjs';
 
 // 상세 화면이 관리자 API를 부르는 상품 사이트. 화면에 보이는 글자는 API의 응답과 관계없이 같으므로, 판정이 달라지면 오류 기준 때문이다.
-const site = { status: 200, log: false };
+const site = { status: 200, log: false, cors: '' };
 const shop = (req, res) => {
   if (req.url.startsWith('/api/admin')) return void res.writeHead(site.status, { 'content-type': 'application/json' }).end('{}');
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   const detail = req.url.startsWith('/product/');
-  res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? '상품 상세' : '상품'}</h1>${detail ? `<script>fetch('/api/admin?token=${KEY}');${site.log ? "console.error('재고를 불러오지 못했습니다');" : ''}</script>` : '<p><a href="/product/1">상품 1</a></p>'}</html>`);
+  res.end(`<!doctype html><html lang="ko"><title>쇼핑몰</title><style>body{font:16px "Malgun Gothic";margin:40px}</style><h1>${detail ? '상품 상세' : '상품'}</h1>${detail ? `<script>fetch('/api/admin?token=${KEY}');${site.cors && `fetch('${site.cors}').catch(() => {});`}${site.log ? "console.error('재고를 불러오지 못했습니다');" : ''}</script>` : '<p><a href="/product/1">상품 1</a></p>'}</html>`);
 };
 
 await e2e({ name: 'error-policy', done: '오류 판정 E2E 통과' }, async (t) => {
@@ -99,7 +99,20 @@ await e2e({ name: 'error-policy', done: '오류 판정 E2E 통과' }, async (t) 
   await second.getByLabel(/^경로/).fill('/api/teapot');
   await shot('9b-error-policy-editor');
   await t.themes('error-editor');
+  // 상태 코드가 없는 종류는 두 칸을 꽉 채운다
+  const kinds = async (size) => {
+    for (const kind of ['http', 'console', 'pageerror']) {
+      await second.getByLabel('종류').selectOption(kind);
+      const gap = await second.evaluate((g) => g.firstElementChild.getBoundingClientRect().right - g.firstElementChild.lastElementChild.getBoundingClientRect().right);
+      assert.ok(Math.abs(gap) < 1, `${size} ${kind}: 오른쪽에 빈 칸이 없어야 한다 (${gap}px)`);
+      await second.scrollIntoViewIfNeeded();
+      await shot(`9i-error-policy-editor-${size}-${kind}`);
+    }
+    await second.getByLabel('종류').selectOption('http');
+  };
+  await kinds('wide');
   await t.narrow('9c-error-policy-editor-narrow', async () => {
+    await kinds('narrow');
     const over = await dialog.evaluate((d) => [d, ...d.querySelectorAll('*')].filter((e) => !e.matches('input, select, textarea, option') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map((e) => `${e.tagName} ${e.textContent.slice(0, 40)}`));
     assert.deepEqual(over, [], '좁은 창에서 편집기가 가로로 넘치지 않아야 한다');
     await dialog.getByRole('button', { name: '저장' }).scrollIntoViewIfNeeded();
@@ -154,7 +167,42 @@ await e2e({ name: 'error-policy', done: '오류 판정 E2E 통과' }, async (t) 
   assert.equal((await run()).status, 'passed');
   ok('4xx와 console.error 기준을 끄고 켜면 같은 캐시의 판정이 바뀌고, 브라우저가 만든 문구는 세지 않음');
 
-  // 5. 손상된 규칙
+  // 5. 판정에서 뺀 브라우저 문구의 비교. 이전 버전의 기록에는 표시가 없다.
+  Object.assign(site, { status: 200, log: false });
+  await run();
+  site.cors = await t.serve((_req, res) => res.end('{}'));
+  const lane = page.getByRole('group', { name: '직전 비교' });
+  /** 외부 연결 실패(network) 1종은 원래대로 비교하고, 콘솔 문구만 달라진다. 비교 줄의 숫자와 콘솔 탭의 줄 배지를 함께 본다. */
+  const compared = async (counts, badge) => {
+    await report();
+    await lane.getByText(`새 오류 ${counts[0]}종`, { exact: true }).waitFor();
+    await lane.getByText(`기존 오류 ${counts[1]}종 · 사라진 오류 ${counts[2]}종`).waitFor();
+    const tab = page.getByRole('tab', { name: /^Console 에러 \(1\)/ });
+    await tab.click();
+    assert.ok(!(await tab.innerText()).includes('새 오류'));
+    const line = page.getByRole('tabpanel');
+    await line.getByText(/blocked by CORS policy/).waitFor();
+    assert.deepEqual([await line.getByText('새 오류', { exact: true }).count(), await line.getByText('기존 오류', { exact: true }).count(), await line.getByText(/판정 제외/).count()], badge);
+  };
+  const unmark = (id) => db((d) => d.prepare("UPDATE run_results SET diagnostics_json = replace(diagnostics_json, ',\"exempt\":\"browser_message\"', '') WHERE id = ?").run(id));
+  const blocked = await run();
+  assert.equal(blocked.status, 'passed');
+  await compared([1, 0, 0], [0, 0, 1]);
+  await noToast();
+  await page.getByRole('tabpanel').scrollIntoViewIfNeeded();
+  await shot('9j-error-policy-browser-message');
+  assert.equal(unmark(blocked.id).changes, 1);
+  await run();
+  await compared([0, 1, 0], [0, 0, 1]);
+  const last = await run();
+  unmark(last.id);
+  assert.ok(!(await qa((id) => window.qa.getResult({ resultId: id }), last.id)).diagnostics.some((d) => d.exempt));
+  await nav(/통합 대시보드/);
+  await compared([0, 2, 0], [0, 1, 0]);
+  site.cors = '';
+  ok('브라우저가 남긴 CORS 문구는 새 오류도 사라진 오류도 아니고, 표시가 없던 예전 기록과 비교해도 배지와 숫자가 맞음');
+
+  // 6. 손상된 규칙
   await t.close();
   db((d) => d.prepare("UPDATE test_cases SET expected_errors_json = '{깨짐'").run());
   const again = await t.open();
