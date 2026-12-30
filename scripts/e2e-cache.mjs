@@ -75,6 +75,7 @@ try {
   const shot = async (name) => { await page.mouse.move(640, 5); await hiddenUserShot(page, join(shots, `${name}.png`)); };
   const nav = (name) => page.getByRole('navigation').getByRole('button', { name });
   const badge = (code, state) => page.getByRole('button', { name: `${code} ${state}` });
+  const lane = page.getByRole('group', { name: '실행 정보' });
   const qa = (f, arg) => page.evaluate(f, arg);
   const openSite = () => nav(/쇼핑몰/).click();
   /** 실행을 시작하고 끝난 결과를 돌려준다. */
@@ -101,7 +102,8 @@ try {
   assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 4);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
   await nav(/최근 실행 리포트/).click();
-  await page.getByText(/^AI 실행 \(0스텝/).waitFor();
+  await lane.getByText('AI 실행', { exact: true }).waitFor();
+  await lane.getByText('0스텝 · LLM 0회').waitFor();
   await openSite();
   await badge('TC-01', '캐시 없음').waitFor();
   ok('v0.1 DB: 사이트·케이스·결과 유지, 과거 결과는 AI 실행, 캐시 없음');
@@ -144,7 +146,8 @@ try {
   assert.equal(second.run.model, '캐시 (AI 호출 없음)');
   assert.ok(second.results[0].steps.every((s) => s.url.startsWith(prod.url) && s.screenshot));
   await page.getByRole('button', { name: '통과 · 보기' }).click();
-  await page.getByText('캐시 0토큰 (4스텝)').waitFor();
+  await lane.getByText('캐시 0토큰', { exact: true }).waitFor();
+  await lane.getByText('4스텝 · LLM 0회').waitFor();
   await page.getByRole('tab', { name: '실행 스텝 (4)' }).click();
   await page.getByRole('tabpanel').getByText('assert_text_visible').waitFor();
   await page.locator('img[alt^="Step"]').evaluate((i) => i.decode());
@@ -187,7 +190,8 @@ try {
   assert.deepEqual([broken.results[0].status, broken.results[0].executionMode, broken.llmCalls], ['failed', 'cached', 0]);
   assert.match(broken.results[0].summary, /2번 스텝.*찾지 못했습니다: link "상품 1"/);
   assert.deepEqual(row(), renewed, '실패해도 캐시를 지우지 않아야 한다');
-  await page.getByRole('heading', { name: '실행 리포트 · TC-01 실패' }).waitFor();
+  await page.getByRole('heading', { name: /^TC-01 ·/ }).waitFor();
+  await lane.getByText('실패', { exact: true }).waitFor();
   await page.getByRole('tab', { name: '실행 스텝 (2)' }).click();
   await page.locator('img[alt^="Step"]').evaluate((i) => i.decode());
   await shot('6c-cache-failed');
@@ -241,14 +245,14 @@ try {
   assert.ok(stale.results[0].summary.startsWith(why));
   assert.deepEqual(row(3), ledgerRow, '차단돼도 캐시를 지우지 않아야 한다');
   assert.deepEqual(await stat(), [passedBefore - 1, executed], '통과로 세지 않아야 한다');
-  await page.getByRole('heading', { name: /실행 리포트 · \S+ 검증 불가/ }).waitFor();
+  await lane.getByText('검증 불가', { exact: true }).waitFor();
   await page.getByText(`실행 요약: ${why}`).waitFor();
   await page.getByText('0/1 통과').first().waitFor();
   await page.locator('img[alt^="Step"]').evaluate((i) => i.decode());
   await page.getByText('실행이 끝났습니다.').waitFor({ state: 'detached' });
   await shot('6e-cache-blocked');
   await nav(/통합 대시보드/).click();
-  await page.getByText('지출 항목 추가 — 첫 조작 전부터').waitFor();
+  await page.getByRole('region', { name: '실패 · 회귀 확인' }).getByRole('listitem').filter({ hasText: '지출 항목 추가' }).getByText(/^첫 조작 전부터/).waitFor();
   await page.getByText(`${passedBefore - 1}/${executed} 통과`).first().waitFor();
   await openSite();
   await page.getByRole('button', { name: '검증 불가 · 보기' }).waitFor();
@@ -282,7 +286,8 @@ try {
   const mainCached = await mainRun();
   assert.deepEqual([mainCached.results[0].status, mainCached.results[0].executionMode, mainCached.results[0].inputTokens, mainCached.llmCalls], ['passed', 'cached', 0, 0]);
   await nav(/최근 실행 리포트/).click();
-  await page.getByText('캐시 0토큰 (2스텝)').waitFor();
+  await lane.getByText('캐시 0토큰', { exact: true }).waitFor();
+  await lane.getByText('2스텝 · LLM 0회').waitFor();
   await page.getByText(/조작 없이 첫 화면만 확인했습니다\./).waitFor();
   assert.equal(await page.getByText('캐시 미저장:').count(), 0);
   await openSite();

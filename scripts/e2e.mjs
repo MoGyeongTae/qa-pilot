@@ -115,7 +115,7 @@ try {
   await page.getByRole('button', { name: /선택 실행 \(4\)/ }).click();
   await page.getByText(/실행 중 \(\d\/4\)/).waitFor();
   await shot('3b-running');
-  await page.getByRole('heading', { name: '실행 리포트 · TC-02 실패' }).waitFor({ timeout: 90_000 });
+  await page.getByRole('heading', { name: /^TC-02 ·/ }).waitFor({ timeout: 90_000 });
   await page.getByText(/\[500 Internal Server Error\] POST/).first().waitFor();
   await page.getByText(/"amount":-5000/).waitFor();
   assert.ok(await page.locator('img[alt^="Step"]').evaluate((i) => i.decode().then(() => i.naturalWidth === 1440)), '스크린샷이 표시되어야 한다');
@@ -167,14 +167,14 @@ try {
   await page.getByRole('button', { name: /전체 사이트 일괄 QA/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: '실행' }).click();
   await page.getByText(/실행 중 \(\d\/5\)/).waitFor();
-  await page.getByRole('heading', { name: '실행 리포트 · TC-02 실패' }).waitFor({ timeout: 90_000 });
+  await page.getByRole('heading', { name: /^TC-02 ·/ }).waitFor({ timeout: 90_000 });
   await nav(/통합 대시보드/).click();
-  await page.getByText('주의 필요 · 월간 가계부 (픽스처) (TC-02)').waitFor();
+  await page.getByRole('region', { name: '실패 · 회귀 확인' }).getByText(/월간 가계부 \(픽스처\) · TC-02/).waitFor();
   await page.getByText('80.0%').waitFor();
   await shot('2-dashboard');
   await nav(/설정/).click();
   await shot('5-settings');
-  ok('직접 등록, 전체 일괄 QA(2개 사이트 5건), 주의 필요');
+  ok('직접 등록, 전체 일괄 QA(2개 사이트 5건), 실패 패널과 통과율');
 
   // 재시작 후 유지 + 비밀 점검
   await app.close();
