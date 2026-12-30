@@ -1,4 +1,12 @@
-const SENSITIVE = /pass(word|wd|code)?|pwd|secret|token|authorization|api[-_]?key|credential|session|cookie|card|cvc|cvv|ssn|otp|비밀번호/i;
+/** 어디서든 비밀로 보는 이름 */
+const SECRET = 'pwd|secret|token|authorization|api[-_]?key|credential|session|otp';
+/** 로그인과 서명에 쓰는 쿼리 이름. 흔한 낱말이라 전체가 같을 때만 비밀로 본다. */
+const SIGNED = 'code|sig|signature|state';
+/** 기록에서 가리는 이름. 가려도 잃는 것이 적으므로 넓게 잡는다. */
+const SENSITIVE = new RegExp(`pass(word|wd|code)?|${SECRET}|cookie|card|cvc|cvv|ssn|비밀번호`, 'i');
+const SIGNED_KEY = new RegExp(`^(${SIGNED})$`, 'i');
+/** 저장하면 안 되는 주소. SENSITIVE와 범위가 다르다(card, cookie, pass 등은 막지 않는다). 합치면 캐시하지 않는 조건이 바뀐다. */
+const SECRET_QUERY = new RegExp(`[?#&]([^=&#]*(passw|${SECRET})[^=&#]*|${SIGNED})=[^&#]`, 'i');
 export const MASK = '••••••';
 
 export function truncate(text: string, max: number): string {
@@ -37,9 +45,14 @@ export function redactText(text: string): string {
 export function redactUrl(url: string): string {
   try {
     const u = new URL(url);
-    for (const key of [...u.searchParams.keys()]) if (SENSITIVE.test(key) || /^(code|sig|signature|state)$/i.test(key)) u.searchParams.set(key, '***');
+    for (const key of [...u.searchParams.keys()]) if (SENSITIVE.test(key) || SIGNED_KEY.test(key)) u.searchParams.set(key, '***');
     return truncate(u.toString(), 500);
   } catch {
     return truncate(url, 500);
   }
+}
+
+/** 주소의 쿼리나 해시에 토큰처럼 보이는 값이 있는지. */
+export function hasSecretQuery(path: string): boolean {
+  return SECRET_QUERY.test(path);
 }
