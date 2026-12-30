@@ -1,7 +1,7 @@
 import type { Locator } from 'playwright';
 import { parseStructured } from './llm/cliParse.js';
 import type { LlmRequest } from './llm/index.js';
-import { describeLocator, isSensitiveField } from './locator.js';
+import { describeLocator, isSensitiveField, parseAria } from './locator.js';
 import { truncate } from './redact.js';
 import type { CachedAction, CachedStep, QaCase } from './types.js';
 
@@ -22,6 +22,7 @@ const SYSTEM = `당신은 웹 QA 자동화의 요소 복구 도우미다. 저장
 - 기존 요소와 같은 일을 하는 요소만 고른다. 스텝의 의도와 동작(클릭, 입력, 선택)에 모두 맞아야 한다. 테스트를 통과시키는 것이 목적이 아니다.
 - 맞는 요소가 없거나, 후보가 둘 이상이라 하나로 정할 수 없거나, 확신이 없으면 not_found로 답한다. 기능이 사라졌거나 오류 화면이어도 not_found다.
 - 결제, 삭제, 탈퇴, 메시지 발송을 하는 요소는 스텝의 의도가 바로 그 일일 때만 고른다.
+- 클릭하거나 키를 누를 요소에 뜻을 알 수 있는 이름이 없으면(이름 없는 button·link·img, 기호나 아이콘 문자뿐인 이름) 위치나 순서로 짐작해 고르지 말고 not_found로 답한다.
 - 비밀번호, 인증번호, 토큰을 입력하는 칸은 고르지 않는다.
 - ref는 현재 화면 스냅샷의 [ref=e12] 값을 그대로 쓴다.
 - reason에는 무엇이 어떻게 바뀌었는지 적는다. 비밀번호, 토큰, 개인정보는 적지 않는다.
@@ -65,21 +66,77 @@ const RISKY = [
   /발송|전송|보내기|\bsend\b/i,
 ];
 
-/** 스텝에 쓸 수 없는 요소면 그 이유. line은 스냅샷에서 이 요소의 줄이다. 아이콘 버튼처럼 이름이 화면 글자에 없을 때도 알 수 있다. */
-export async function elementProblem(element: Locator, step: CachedStep, line: string): Promise<string | null> {
+const UNNAMED = '이름 없는 버튼이나 아이콘은 무엇인지 알 수 없어 누르지 않았습니다.';
+export const FORCE_AI = '화면이 의도적으로 바뀐 것이면 "AI로 강제 재실행"으로 캐시를 새로 만드세요.';
+
+/**
+ * 뜻을 알 수 있는 이름인지 본다. 글자나 숫자가 하나라도 있어야 한다.
+ * "1", "A"는 페이지 번호나 색인처럼 그 자체가 이름이지만 "+", "×", 이모지, 아이콘 글꼴은 화면마다 뜻이 달라 이름으로 보지 않는다.
+ * 아이콘 옆의 숫자는 개수일 때가 많아 숫자만으로는 이름이 되지 않는다.
+ */
+function isName(text: string, hasIcon: boolean): boolean {
+  const visible = text.replace(/[\u115f\u1160\u3164\uffa0]/g, ''); // 글자로 분류되지만 보이지 않는 문자
+  return hasIcon ? /\p{L}/u.test(visible) : /[\p{L}\p{N}]/u.test(visible);
+}
+
+/** 스냅샷에서 요소의 줄과, 그것을 감싸는 가장 가까운 버튼·링크의 줄. */
+function ariaLines(screen: string, marker: string): { own: string; outer: string } {
+  const lines = screen.split('\n');
+  const at = lines.findLastIndex((l) => l.includes(marker));
+  const own = lines[at] ?? '';
+  const depth = (l: string) => l.search(/\S/);
+  let level = depth(own);
+  for (let i = at - 1; i >= 0 && level > 0; i--) {
+    if (!lines[i]!.trim() || depth(lines[i]!) >= level) continue;
+    level = depth(lines[i]!);
+    if (/^\s*- '?(button|link|tab|menuitem\w*|checkbox|radio|switch)\b/.test(lines[i]!)) return { own, outer: lines[i]! };
+  }
+  return { own, outer: '' };
+}
+
+/** 스텝에 쓸 수 없는 요소면 그 이유. screen은 AI에 보낸 스냅샷, marker는 그 안에서 이 요소를 찾는 표시다. */
+export async function elementProblem(element: Locator, step: CachedStep, screen: string, marker: string): Promise<string | null> {
   const e = await element.evaluate((node) => {
     const el = node as HTMLInputElement;
     const tag = el.tagName;
     const type = (el.getAttribute('type') ?? '').toLowerCase();
-    const near = (roles: string[], tags: string) => !!el.closest([tags, ...roles.map((r) => `[role="${r}"]`)].join(','));
-    const pushInput = tag === 'INPUT' && /^(button|image|reset|submit)$/.test(type);
+    const list = (roles: string[], tags: string) => [tags, ...roles.map((r) => `[role="${r}"]`)].join(',');
+    const pushInput = (x: Element) => x.tagName === 'INPUT' && /^(button|image|reset|submit)$/i.test(x.getAttribute('type') ?? '');
+    // 안쪽 아이콘을 골라도 이 요소들의 이름으로 판단한다. 목록의 칸이나 카드처럼 넓은 영역은 넣지 않는다.
+    const buttons = list(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch'], 'button,a[href],summary,input');
+    const clickable = list(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'checkbox', 'radio', 'switch', 'treeitem', 'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton', 'slider'],
+      'button,a[href],input,select,textarea,label,summary,option,[onclick],[tabindex="0"]');
+
+    // 넓은 영역을 고르면 그 가운데에 있는 다른 버튼이 눌릴 수 있으므로 실제로 눌릴 곳에서 시작한다.
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const box = [...el.getClientRects()].find((r) => r.width && r.height);
+    const hit = box ? (el.getRootNode() as Document | ShadowRoot).elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) : null;
+    const start: Element = hit && el.contains(hit) ? hit : el;
+    const near = start.closest(clickable);
+    const inside = !!near && el.contains(near);
+    const control: Element = near && (inside || near.matches(buttons)) ? near : el;
+    // 버튼이 아닌 바깥 영역은 글자 대신 그 영역에 직접 붙인 이름만 본다.
+    const area = near && control !== near ? near : null;
+
+    const attrs = (x: Element, names: string[]) => names.map((n) => x.getAttribute(n) ?? '');
+    const names = (x: Element) => [
+      ...attrs(x, ['aria-label', 'title', 'alt', 'placeholder']),
+      ...(x.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map((id) => (x.getRootNode() as Document | ShadowRoot).getElementById?.(id)?.textContent ?? ''),
+      ...Array.from((x as HTMLInputElement).labels ?? []).map((l) => l.innerText),
+      ...(x.tagName === 'SELECT' || x.tagName === 'TEXTAREA' ? [] : [(x as HTMLElement).innerText ?? '']), ...(pushInput(x) ? [(x as HTMLInputElement).value] : []),
+      ...[...x.querySelectorAll('[aria-label],[title],[alt]')].flatMap((c) => attrs(c, ['aria-label', 'title', 'alt'])),
+      ...[...x.querySelectorAll('title')].map((t) => t.textContent ?? ''),
+    ].join(' ').slice(0, 2000);
     return {
       select: tag === 'SELECT',
       field: tag === 'TEXTAREA' || (tag === 'INPUT' && !/^(button|checkbox|file|hidden|image|radio|reset|submit)$/.test(type)) || el.isContentEditable,
-      button: pushInput || near(['button', 'link', 'tab', 'menuitem'], 'button,a[href]'),
-      clickable: near(['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'checkbox', 'radio', 'switch', 'treeitem', 'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton', 'slider'],
-        'button,a[href],input,select,textarea,label,summary,option,[onclick],[tabindex="0"]') || getComputedStyle(el).cursor === 'pointer',
-      words: [el.innerText, el.getAttribute('aria-label'), el.getAttribute('title'), pushInput ? el.value : ''].join(' ').slice(0, 2000),
+      button: pushInput(el) || !!el.closest(list(['button', 'link', 'tab', 'menuitem'], 'button,a[href]')),
+      clickable: !!el.closest(clickable) || getComputedStyle(el).cursor === 'pointer',
+      // 스냅샷의 어느 줄이 control의 이름인지
+      line: control === el ? 'own' as const : control.contains(el) ? 'outer' as const : 'none' as const,
+      name: `${names(control)} ${area ? attrs(area, ['aria-label', 'title']).join(' ') : ''}`,
+      own: names(el),
+      icon: /^(svg|img|i)$/i.test(control.tagName) || !!control.querySelector('svg,img,i,canvas'),
     };
   });
   // "비밀번호 찾기" 같은 버튼은 입력란이 아니다.
@@ -89,8 +146,12 @@ export async function elementProblem(element: Locator, step: CachedStep, line: s
   const fits = step.action === 'fill' ? e.field : step.action === 'select' ? e.select : step.action === 'press' && wasField ? e.field : e.clickable;
   if (!fits) return `AI가 고른 요소는 이 동작(${ACTION_LABEL[step.action] ?? step.action})을 할 수 없습니다.`;
   if (step.action !== 'fill' && step.action !== 'select') {
+    const lines = ariaLines(screen, marker);
+    const name = `${e.name} ${e.line === 'none' ? '' : (parseAria(lines[e.line])?.name ?? '')}`;
+    if (!isName(name, e.icon)) return `${UNNAMED} ${FORCE_AI}`;
     const meant = `${step.intent} ${describeLocator(old)}`;
-    if (RISKY.some((r) => r.test(`${e.words} ${line}`) && !r.test(meant))) return '원래 스텝에 없던 결제·삭제·탈퇴·발송 요소라 쓰지 않았습니다.';
+    const words = `${name} ${e.own} ${lines.own}`;
+    if (RISKY.some((r) => r.test(words) && !r.test(meant))) return '원래 스텝에 없던 결제·삭제·탈퇴·발송 요소라 쓰지 않았습니다.';
   }
   return null;
 }
