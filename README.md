@@ -31,7 +31,7 @@ npm run dev        # 개발 모드 (HMR)
 | --- | --- |
 | `npm run typecheck` | core·desktop 타입 검사 |
 | `npm test` | core와 desktop DB 자동 테스트 (로컬 픽스처와 모의 HTTP 서버만 사용) |
-| `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식), 테마 6종, 스텝 캐시, 자가복구, 회귀 비교, 대시보드·리포트 필터, 오류 판정 기준과 예상 오류, 로그인 세션 암호화, 커스텀 환경과 세션 프로필, 인증 헤더 확인. 화면은 `.artifacts/screenshots/`에 저장(Git 제외). 창이 잠깐 뜹니다 |
+| `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식), 테마 6종, 스텝 캐시, 자가복구, 회귀 비교, 대시보드·리포트 필터, 오류 판정 기준과 예상 오류, 로그인 세션 암호화, 커스텀 환경과 세션 프로필, 인증 헤더, Playwright 내보내기 확인. 화면은 `.artifacts/screenshots/`에 저장(Git 제외). 창이 잠깐 뜹니다 |
 | `npm run verify:cli -- gemini` | 설치된 실제 CLI로 연결·초안·실행·도구 차단 확인. 계정 사용량이 듭니다(6~9회 호출) |
 | `npm run verify:cache -- gemini` | 설치된 실제 CLI로 케이스 4개를 실행해 캐시를 만들고 LLM 없이 재실행. 계정 사용량이 듭니다(7회 이상 호출) |
 | `npm run verify:heal -- gemini` | 설치된 실제 CLI로 문구가 바뀐 버튼의 복구와, 맞는 요소가 없을 때의 거부 확인. 계정 사용량이 듭니다(2회 호출) |
@@ -56,10 +56,11 @@ packages/core      순수 Node.js 엔진 (Electron 의존성 없음)
   errorCollector.ts  콘솔·예외·4xx/5xx·지연 API 수집과 오류 판정, API 요청 수
   expectedErrors.ts  케이스별 예상 오류 규칙의 검사·일치 확인·qa-spec.md 표기
   compare.ts         이전 실행과의 비교(상태 변화, 오류 정규화, API 급증, 스텝 맞추기)
+  exportPlaywright.ts playwrightHelpers.ts 캐시 → Playwright .spec.ts (스텝과 비밀 값 검사, 파일에 함께 넣는 헬퍼)
   storageState.ts    로그인 상태의 구조 검사
   authHeaders.ts     인증 헤더의 검사, 등록한 사이트의 요청에만 붙이기, 값 가리기
 packages/desktop   electron-vite + React + Tailwind + Zustand
-  src/main           IPC 검증, 암호화된 키(secrets.ts)와 로그인 세션(sessions.ts)과 인증 헤더(headers.ts), 두 파일의 암호화와 읽기·쓰기(sealed.ts), 환경·프로필의 키와 이름 검사(keys.ts, labels.ts), 실행 관리
+  src/main           IPC 검증, 암호화된 키(secrets.ts)와 로그인 세션(sessions.ts)과 인증 헤더(headers.ts), 두 파일의 암호화와 읽기·쓰기(sealed.ts), 환경·프로필의 키와 이름 검사(keys.ts, labels.ts), Playwright 내보내기(playwrightExport.ts), 실행 관리
   src/main/db        SQLite. index.ts의 Store만 밖에서 쓴다 (schema, client, cache, dashboard, sites, runs)
   src/preload        허용된 메서드만 노출
   src/renderer       5개 화면
@@ -154,6 +155,24 @@ AI 실행이 통과하면 실제로 한 조작과 통과 근거를 스텝으로 
 - **이름 없는 버튼은 복구하지 않습니다.** 클릭하거나 키를 누를 요소에 글자, `aria-label`, `title`, 이미지 `alt`, 연결된 라벨이 없거나 `+`, `×` 같은 기호·아이콘뿐이면 누르지 않고 실패합니다. 화면이 의도적으로 바뀐 것이면 **AI로 강제 재실행**하세요. 일반 AI 실행과 캐시 재실행은 이런 버튼도 그대로 누릅니다.
 - 복구한 뒤 실패하면 이력만 남기고 제안하지 않습니다. 케이스나 예상 오류를 고치거나 캐시를 초기화·교체하면 제안도 지웁니다.
 
+### Playwright 코드로 내보내기
+
+저장된 캐시를 `@playwright/test`로 바로 실행할 수 있는 `.spec.ts` 파일로 바꿉니다. AI를 부르지 않습니다. 케이스 하나는 캐시 배지를 누른 뒤 **.spec.ts 보기 / 내보내기**로, 사이트 전체는 워크스페이스 아래의 **Playwright .spec.ts 내보내기**로 엽니다. 코드를 미리 보고 **클립보드 복사**나 **.spec.ts 파일 저장**을 누릅니다.
+
+- 지금 고른 환경의 주소, 케이스마다 정한 세션, 지금의 오류 판정 기준과 타임아웃, 예상 오류를 넣습니다. 체크하지 않은 케이스도 쓸 수 있는 캐시가 있으면 넣고, PC와 모바일 캐시가 모두 있으면 테스트를 둘 다 만듭니다.
+- 넣지 못한 케이스는 이유와 함께 창에 나옵니다: 캐시가 없거나 케이스 내용이 바뀜, 캐시나 예상 오류가 손상됨, 세션이 삭제됐거나 로그인도 헤더도 없음, 비밀 값이 들어 있음.
+- 미리 본 뒤에 캐시, 환경, 세션, 설정이 바뀌면 복사하거나 저장하지 않고 새 코드를 다시 보여 줍니다.
+- **쿠키와 인증 헤더 값은 코드에 넣지 않습니다.** 필요한 환경 변수의 이름을 코드 맨 위에 적습니다. `QA_STORAGE_STATE_…`에는 직접 만든 storageState 파일의 경로를(예: `npx playwright codegen --save-storage=state.json <주소>`), `QA_HEADER_…`에는 헤더 값을 넣으세요. 없으면 비로그인으로 넘어가지 않고 그 테스트가 실패합니다.
+- 내보낼 때 이 사이트의 모든 환경과 세션에 등록된 헤더 값과 API Key를 코드에서 다시 찾습니다. 등록된 헤더 파일을 읽을 수 없으면 확인할 수 없으므로 내보내지 않습니다.
+- 실행하려면 `@playwright/test` 1.51 이상과 Chrome 또는 Chromium이 필요합니다. 다른 주소에서 돌리려면 `BASE_URL`을 정합니다. 이때 인증 헤더도 그 주소로 갑니다.
+
+앱의 캐시 실행과 다른 점:
+
+- 자가복구가 없습니다. `검증 불가`는 실패로 나옵니다.
+- 인증 헤더는 등록한 사이트로 가는 요청에만 붙고 외부로 리다이렉트되면 붙지 않습니다. 다만 외부 iframe이 출처를 숨기고(`no-referrer`) 등록한 사이트로 보내는 요청은 앱과 달리 구분하지 못해 붙습니다. 이 기능은 Chromium 계열에서만 동작합니다.
+- Playwright의 `trace`를 켜면 쿠키와 헤더 값이 trace 파일에 남을 수 있습니다. 공유하기 전에 확인하세요.
+- 프로젝트의 Playwright 설정에서 화면 크기, 언어, 재시도처럼 결과를 바꾸는 것은 파일 안에서 다시 정하지만, 프록시나 User-Agent 같은 나머지는 그대로 적용됩니다.
+
 ### 대시보드와 리포트
 
 배지는 모양으로 구분합니다. 둥근 채움은 판정 결과(`통과`, `실패`), 각진 테두리는 실행 방식(`캐시 0토큰`, `AI 실행`, `자가복구`, `캐시 + AI 복구 시도`), 왼쪽에 굵은 선이 있는 사각은 직전 대비 변화(`신규 실패`, `통과 전환`)입니다.
@@ -238,6 +257,7 @@ AI 실행이 통과하면 실제로 한 조작과 통과 근거를 스텝으로 
 - **인증 헤더의 한계**
   - 화면에 그려진 값은 스크린샷에서 가리지 못합니다. 6자보다 짧은 값은 흔한 글자까지 가리게 되므로 기록에서 가리지 않으며, 저장할 때 알려 줍니다.
   - WebSocket과 SharedWorker의 요청에는 붙지 않습니다.
+  - 6자보다 짧은 값은 Playwright로 내보낼 때도 입력값 전체가 같을 때만 찾아냅니다. 이런 값이 있으면 창에서 알려 줍니다.
   - 외부 페이지나 외부 iframe이 등록한 사이트로 보내는 요청에는 붙이지 않습니다. 다만 외부 iframe이 출처를 숨기고(`no-referrer`) 창 전체를 등록한 사이트로 옮기는 GET 요청은 구분하지 못해 붙습니다.
   - 등록한 사이트의 서버가 받은 값을 다른 곳에 전달하는 것은 막을 수 없습니다.
 - Google 등 일부 로그인은 자동화 브라우저를 거부할 수 있습니다.
