@@ -11,7 +11,7 @@ const CURRENT = '현재 선택된 세션';
 const formatSession = (s: SessionChoice): string => (s.kind === 'current' ? CURRENT : s.kind === 'guest' ? GUEST : JSON.stringify(s.name));
 function readSession(text: string): SessionChoice {
   if (/^(비로그인|guest|none)$/i.test(text)) return { kind: 'guest' };
-  if (/^(현재 ?(선택된 ?)?세션|current)$/i.test(text)) return { kind: 'current' };
+  if (/^(현재 ?(선택된 ?)?세션( ?사용)?|current)$/i.test(text)) return { kind: 'current' };
   let name = text;
   if (text.startsWith('"')) { try { name = JSON.parse(text) as string; } catch { name = ''; } }
   if (typeof name !== 'string' || !name.trim()) throw new Error(`세션은 "세션 이름", ${GUEST}, ${CURRENT} 가운데 한 형식으로 적어 주세요.`);

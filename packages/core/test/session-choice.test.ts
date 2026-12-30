@@ -20,6 +20,10 @@ describe('qa-spec.md의 세션 줄', () => {
     expect(read('  - 세션: 판매자').suites[0]!.cases[0]!.session).toEqual({ kind: 'profile', name: '판매자' });
     expect(read('  - session: guest').suites[0]!.cases[0]!.session).toEqual({ kind: 'guest' });
   });
+  it.each(['현재 선택된 세션', '현재 선택된 세션 사용', '현재 세션 사용', 'current'])('화면의 말로 적어도 고른 세션을 쓴다: %s', (text) => {
+    expect(read(`  - 세션: ${text}`).suites[0]!.cases[0]!.session).toEqual({ kind: 'current' });
+    expect(read(`  - 세션: "${text}"`).suites[0]!.cases[0]!.session).toEqual({ kind: 'profile', name: text });
+  });
   it.each([['  - 세션:', /한 형식으로/], ['  - 세션: "끝이 없음', /한 형식으로/], ['  - 세션: 판매자\n  - 세션: 관리자', /하나만/]])('읽을 수 없으면 이유를 남긴다: %s', (line, why) => {
     expect(read(line).problems).toEqual([expect.stringMatching(why)]);
   });
