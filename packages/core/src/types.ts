@@ -27,7 +27,11 @@ export interface QaCase {
   enabled: boolean;
   /** 없으면 규칙이 적혀 있지 않은 것이라 가져올 때 기존 규칙을 그대로 둔다. 빈 배열은 규칙이 없다고 적은 것이다. */
   expectedErrors?: ExpectedErrorRule[];
+  /** 이 케이스를 실행할 로그인 세션. 없으면 적혀 있지 않은 것이라 가져올 때 기존 지정을 그대로 둔다. */
+  session?: SessionChoice;
 }
+/** current: 실행할 때 고른 세션, guest: 항상 비로그인, profile: 이름으로 가리킨 세션 */
+export type SessionChoice = { kind: 'current' } | { kind: 'guest' } | { kind: 'profile'; name: string };
 export interface QaSuite {
   name: string;
   cases: QaCase[];

@@ -54,6 +54,18 @@ export function maskSecrets(text: string): string {
     .replace(OPAQUE, MASK);
 }
 
+const SECRET_WORD = '비밀 ?번호|비번|암호|패스 ?워드|토큰|인증 ?번호|시크릿|pass ?word|passwd|passcode|pwd|pw|secret|(?:access |refresh )?token|api[ _-]?key|otp|authorization';
+/** 값까지 적은 표기만 본다. `비밀번호: abc`, `pw=abc`는 물론 `비밀번호 qwer1234`처럼 숫자가 섞인 값이 바로 이어진 것도 막는다. */
+const SECRET_NOTE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${SECRET_WORD})(?:\\s*[:=]\\s*\\S|(?:은|는|이|가)?\\s+(?=[\\x21-\\x7e]*\\d)[\\x21-\\x7e]{4,}(?![^\\s]))`, 'iu');
+/**
+ * 사람이 적은 이름이나 메모에 토큰이나 비밀번호로 보이는 값이 있는지. `비밀번호 변경 테스트` 같은 문장은 막지 않는다.
+ * 명백한 표기만 찾는다. 다른 말 없이 적은 짧은 비밀번호까지 알아내지는 못한다.
+ */
+export function hasSecretNote(input: string): boolean {
+  const text = input.normalize('NFKC');
+  return SECRET_NOTE.test(text) || redactText(text) !== text || text.search(OPAQUE) >= 0 || hasSecretQuery(text) || /:\/\/[^\s/@]+:[^\s/@]+@/.test(text);
+}
+
 export function redactUrl(url: string): string {
   try {
     const u = new URL(url);

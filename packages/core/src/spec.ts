@@ -1,9 +1,22 @@
 import { formatRule, parseExpectedErrors, readRule } from './expectedErrors.js';
-import type { QaCase, QaSpec, QaSuite } from './types.js';
+import type { QaCase, QaSpec, QaSuite, SessionChoice } from './types.js';
 
 const enc = (s: string) => s.trim().replace(/<br>/g, '\\<br>').replace(/\r?\n/g, '<br>');
 const dec = (s: string) => s.trim().replace(/(?<!\\)<br>/g, '\n').replace(/\\<br>/g, '<br>');
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+const GUEST = '비로그인';
+const CURRENT = '현재 선택된 세션';
+/** 이름은 항상 따옴표로 감싼다. 이름이 `비로그인`과 같거나 줄바꿈처럼 보이는 글자가 있어도 뜻이 바뀌지 않는다. */
+const formatSession = (s: SessionChoice): string => (s.kind === 'current' ? CURRENT : s.kind === 'guest' ? GUEST : JSON.stringify(s.name));
+function readSession(text: string): SessionChoice {
+  if (/^(비로그인|guest|none)$/i.test(text)) return { kind: 'guest' };
+  if (/^(현재 ?(선택된 ?)?세션|current)$/i.test(text)) return { kind: 'current' };
+  let name = text;
+  if (text.startsWith('"')) { try { name = JSON.parse(text) as string; } catch { name = ''; } }
+  if (typeof name !== 'string' || !name.trim()) throw new Error(`세션은 "세션 이름", ${GUEST}, ${CURRENT} 가운데 한 형식으로 적어 주세요.`);
+  return { kind: 'profile', name };
+}
 
 export const formatCode = (n: number) => `TC-${String(n).padStart(2, '0')}`;
 
@@ -16,6 +29,7 @@ export function serializeQaSpec(spec: QaSpec): string {
       if (c.path) out.push(`  - 경로: ${oneLine(c.path)}`);
       if (c.steps.trim()) out.push(`  - 절차: ${enc(c.steps)}`);
       if (c.expected.trim()) out.push(`  - 기대: ${enc(c.expected)}`);
+      if (c.session) out.push(`  - 세션: ${formatSession(c.session)}`);
       for (const rule of c.expectedErrors?.map(formatRule) ?? []) out.push(`  - 예상 오류: ${rule}`);
       if (c.expectedErrors?.length === 0) out.push('  - 예상 오류: 없음');
     }
@@ -49,6 +63,10 @@ export function parseQaSpec(markdown: string): QaSpec {
       rules.set(current, list);
       if (/^(없음|none)$/i.test(text)) list.push({ line: i + 1, raw: null });
       else try { list.push({ line: i + 1, raw: readRule(text) }); } catch (e) { problems.push(`${i + 1}번째 줄: ${(e as Error).message}`); }
+    } else if ((m = /^\s+[-*]\s+(?:세션|session)\s*:\s*(.*)$/i.exec(line))) {
+      if (!current) problems.push(`${i + 1}번째 줄: 어느 케이스의 세션인지 알 수 없습니다.`);
+      else if (current.session) problems.push(`${i + 1}번째 줄: 한 케이스에는 세션을 하나만 적을 수 있습니다.`);
+      else try { current.session = readSession(m[1]!.trim()); } catch (e) { problems.push(`${i + 1}번째 줄: ${(e as Error).message}`); }
     } else if (current && (m = /^\s{2,}[-*]\s+(경로|절차|기대|path|steps|expected)\s*:\s*(.*)$/i.exec(line))) {
       const key = m[1]!.toLowerCase();
       if (key === '경로' || key === 'path') current.path = m[2]!.trim();
