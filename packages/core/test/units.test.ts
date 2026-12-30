@@ -5,7 +5,7 @@ import {
   QA_TOOLS, redactBody, redactUrl, serializeQaSpec, toUrlPattern, UrlDeduper, type LlmRequest, type QaSpec,
 } from '../src/index.js';
 import { cachedActionOf, toolNameOf } from '../src/actions.js';
-import { hardErrorsOf } from '../src/errorCollector.js';
+import { evaluateDiagnostics } from '../src/errorCollector.js';
 import { parseHealAnswer } from '../src/healer.js';
 import { hasSecretQuery } from '../src/redact.js';
 import { validateToolCall } from '../src/tools.js';
@@ -193,7 +193,7 @@ describe('공용 판정', () => {
   it('확정 오류는 설정을 껐을 때만 없는 것으로 본다', () => {
     const d = (extra: object) => ({ kind: 'http' as const, stepIndex: 1, message: '', status: 500, firstParty: true, ...extra });
     const list = [d({}), d({ status: 404 }), d({ firstParty: false }), d({ kind: 'pageerror', status: undefined }), d({ kind: 'console' })];
-    expect([true, undefined, false].map((on) => hardErrorsOf(list, on))).toEqual([[list[0], list[3]], [list[0], list[3]], []]);
+    expect([true, undefined, false].map((on) => evaluateDiagnostics(list, { ...(on === undefined ? {} : { failOnHardErrors: on }), failOn4xx: false }).unexpectedFailures)).toEqual([[list[0], list[3]], [list[0], list[3]], []]);
   });
   it('도구와 캐시 동작의 이름이 서로 맞고, 캐시하지 않는 도구는 이름이 없다', () => {
     const cached = QA_TOOLS.map((t) => [t.name, cachedActionOf(t.name as Parameters<typeof cachedActionOf>[0])] as const);

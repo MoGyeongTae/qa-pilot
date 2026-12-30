@@ -1,4 +1,4 @@
-import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, redactText } from '@qa-pilot/core';
+import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, parseExpectedErrors, redactText } from '@qa-pilot/core';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { API_METHODS, CONNECTIONS, DRAFT_MODES, ENV_KINDS, OPENAI_APIS, PROVIDERS, VIEWPORT_KINDS, type Api, type Envelope, type ProviderKind, type Settings } from '../shared/api';
 import { THEME_IDS } from '../shared/themes';
@@ -54,6 +54,8 @@ function settings(v: unknown): Settings {
     timeoutSec: int(o.timeoutSec, 10, 1800, '타임아웃'),
     slowApiMs: int(o.slowApiMs, 100, 60_000, '지연 API 기준'),
     failOnHardErrors: bool(o.failOnHardErrors),
+    failOn4xx: bool(o.failOn4xx),
+    failOnConsoleError: bool(o.failOnConsoleError),
     selfHealingEnabled: bool(o.selfHealingEnabled),
     defaultViewport: oneOf(o.defaultViewport, VIEWPORT_KINDS),
     headed: bool(o.headed),
@@ -92,9 +94,10 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       const o = obj(a);
       const path = text(o.path, 300, '시작 경로');
       if (path && !/^\/(?!\/)/.test(path)) throw new Error('시작 경로는 /로 시작해야 합니다.');
-      store.updateCase(id(o.caseId), { title: text(o.title, 300, '케이스 내용', true).replace(/\s+/g, ' '), steps: text(o.steps, 2000, '절차'), expected: text(o.expected, 1000, '기대 결과'), path });
+      store.updateCase(id(o.caseId), { title: text(o.title, 300, '케이스 내용', true).replace(/\s+/g, ' '), steps: text(o.steps, 2000, '절차'), expected: text(o.expected, 1000, '기대 결과'), path, ...(o.expectedErrors === undefined ? {} : { expectedErrors: parseExpectedErrors(o.expectedErrors) }) });
       changed(win);
     },
+    addExpectedError: (a) => { const o = obj(a); return service.addExpectedError(id(o.resultId), int(o.index, 0, 100_000, '오류 위치')); },
     setCasesEnabled: (a, win) => { const o = obj(a); store.setCasesEnabled(list(o.caseIds, 2000, id), bool(o.enabled)); changed(win); },
     deleteCase: (a, win) => { store.deleteCase(id(obj(a).caseId)); changed(win); },
     getCache: (a) => store.previewCache(id(obj(a).caseId)),

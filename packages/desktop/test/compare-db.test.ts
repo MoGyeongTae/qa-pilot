@@ -251,21 +251,21 @@ describe('마이그레이션', () => {
   const columns = () => raw((d) => (d.pragma('table_info(run_results)') as { name: string }[]).map((c) => c.name));
   const reopen = () => { store.close(); store = new Store(file, () => null); };
 
-  it('v3 → v4를 여러 번 적용해도 데이터와 열이 그대로다', () => {
+  it('v3부터 다시 여러 번 적용해도 데이터와 열이 그대로다', () => {
     const s = site();
     const { ids } = play(s, [[0, 'passed', 'pc', { apiCount: 7 }]]);
     const before = columns();
     for (let i = 0; i < 2; i++) {
       raw((d) => d.pragma('user_version = 3'));
       reopen();
-      expect([version(), columns(), store.getResult(ids[0]!).apiCount]).toEqual([4, before, 7]);
+      expect([version(), columns(), store.getResult(ids[0]!).apiCount]).toEqual([5, before, 7]);
     }
   });
-  it.each([1, 2, 3])('v%d DB를 열면 과거 결과가 남고 횟수는 기록 없음이다', (v) => {
+  it.each([1, 2, 3, 4])('v%d DB를 열면 과거 결과가 남고 횟수는 기록 없음이다', (v) => {
     store.close();
     rmSync(file);
     raw((d) => {
-      for (const f of ['v0.1-schema.sql', 'v0.2-a1-schema.sql', 'v0.2-a2-schema.sql'].slice(0, v)) d.exec(readFileSync(join(fixtures, f), 'utf8'));
+      for (const f of ['v0.1-schema.sql', 'v0.2-a1-schema.sql', 'v0.2-a2-schema.sql', 'v0.2-a3-schema.sql'].slice(0, v)) d.exec(readFileSync(join(fixtures, f), 'utf8'));
       d.exec(`INSERT INTO sites (id, name, created_at) VALUES (1, 'a', 1); INSERT INTO test_suites VALUES (1, 1, 's', 1);
         INSERT INTO site_environments VALUES (1, 1, 'local', 'http://a/', 'a');
         INSERT INTO test_cases (id, suite_id, code, title, sort) VALUES (1, 1, 'TC-01', '첫 케이스', 1);
@@ -274,7 +274,9 @@ describe('마이그레이션', () => {
       expect(d.pragma('user_version', { simple: true })).toBe(v);
     });
     store = new Store(file, () => null);
-    expect(version()).toBe(4);
+    expect(version()).toBe(5);
+    expect(store.getSite(1).suites[0]!.cases[0]).toMatchObject({ expectedErrors: [], rulesDamaged: false });
+    expect(store.getResult(2)).toMatchObject({ errorVerdict: null, registered: [] });
     expect(store.getResult(2)).toMatchObject({ apiCount: null, status: 'failed', damaged: false });
     expect(auto(2)).toMatchObject({ changes: { 2: 'new_failure' }, baseline: { resultId: 1, api: { baseline: null, current: null, surge: false } } });
     expect(store.getSite(1).suites[0]!.cases[0]!.latest?.change?.kind).toBe('new_failure');

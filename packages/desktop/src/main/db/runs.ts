@@ -1,7 +1,7 @@
-import { compareResults, initialStep, matchStep, specHash, statusChange, type CaseCache, type CaseRunResult, type Comparable, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
+import { compareResults, initialStep, matchesRule, matchStep, specHash, statusChange, type CaseCache, type CaseRunResult, type Comparable, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
 import type { BaselineRun, ComparisonView, ResultDetail, ResultRow, ResultStatus, RunView } from '../../shared/api';
 import { healViews, type CacheStore } from './cache';
-import { readDiagnostics, readSteps, type DbClient } from './client';
+import { readDiagnostics, readRules, readSteps, readVerdict, type DbClient } from './client';
 import { AUTO_BASELINE, CHOSEN_BASELINE, COMPLETED, type CaseRow, type EnvRow, type ResultRecord, type RunCaseRow, type RunRow } from './schema';
 
 /** recordResult에 넘기는 값 */
@@ -22,8 +22,8 @@ export class RunStore {
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.db.exec('UPDATE test_runs SET status = ?, finished_at = ? WHERE id = ?', status, Date.now(), runId); }
   startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode): number {
-    return this.db.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
-      runId, c.id, c.code, c.title, viewport, mode, specHash(c), Date.now());
+    return this.db.exec(`INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, execution_mode, spec_hash, expected_errors_json, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+      runId, c.id, c.code, c.title, viewport, mode, specHash(c), c.expected_errors_json, Date.now());
   }
   /**
    * 한 케이스의 결과와 거기서 나온 캐시·복구 제안·모델을 함께 저장한다. 도중에 실패하면 아무것도 남지 않는다.
@@ -40,8 +40,8 @@ export class RunStore {
     })();
   }
   private finishResult(id: number, r: CaseRunResult, cacheNote: string | null) {
-    this.db.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ?, execution_mode = ?, cache_note = ?, heals_json = ?, api_count = ? WHERE id = ?`,
-      r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, r.executionMode, cacheNote, r.heals ? JSON.stringify(r.heals) : null, r.apiCount ?? null, id);
+    this.db.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ?, execution_mode = ?, cache_note = ?, heals_json = ?, api_count = ?, error_verdict_json = ? WHERE id = ?`,
+      r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, r.executionMode, cacheNote, r.heals ? JSON.stringify(r.heals) : null, r.apiCount ?? null, r.errorVerdict ? JSON.stringify(r.errorVerdict) : null, id);
   }
   private setRunModel(runId: number, model: string) { this.db.exec('UPDATE test_runs SET model = ? WHERE id = ?', model, runId); }
 
@@ -66,10 +66,12 @@ export class RunStore {
     const { items: heals, damaged: healsDamaged } = healViews(r.heals_json, steps.items);
     const healPending = !!c && this.cache.proposedBy(c, r.viewport) === id && heals.some((h) => h.afterText);
     const diagnostics = readDiagnostics(r.diagnostics_json);
+    const rules = c ? readRules(c.expected_errors_json).rules : [];
     return {
       ...toRow(r, healPending), caseId: r.case_id, heals, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: steps.items, diagnostics: diagnostics.items, damaged: steps.damaged || diagnostics.damaged || healsDamaged,
       initialStep: initialStep(r.status, steps.items, healPending ? heals.find((h) => h.afterText)?.stepIndex : undefined), apiCount: r.api_count,
-      inputTokens: r.input_tokens, outputTokens: r.output_tokens, startedAt: r.started_at, cacheNote: r.cache_note,
+      inputTokens: r.input_tokens, outputTokens: r.output_tokens, startedAt: r.started_at, cacheNote: r.cache_note, errorVerdict: readVerdict(r.error_verdict_json),
+      registered: diagnostics.items.flatMap((d, i) => (rules.some((rule) => matchesRule(rule, d)) ? [i] : [])),
     };
   }
 

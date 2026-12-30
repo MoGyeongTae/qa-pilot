@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { CLI_PRESETS, DEFAULT_MODELS, type EnvKind, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
+import { CLI_PRESETS, DEFAULT_ERROR_POLICY, DEFAULT_MODELS, type EnvKind, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
 import { CONNECTIONS, DRAFT_MODES, OPENAI_APIS, PROVIDERS, VIEWPORT_KINDS, type ResultStatus, type RunView, type Settings } from '../../shared/api';
 import type { DbClient } from './client';
 
@@ -76,6 +76,16 @@ const MIGRATIONS: (string | ((db: Database.Database) => void))[] = [
     const columns = db.pragma('table_info(run_results)') as { name: string }[];
     if (!columns.some((c) => c.name === 'api_count')) db.exec('ALTER TABLE run_results ADD COLUMN api_count INTEGER');
   },
+  // v0.2 B-5: 케이스의 예상 오류 규칙, 실행을 시작할 때의 규칙, 오류 기준으로 실패한 이유. 과거 결과는 NULL이다. 여러 번 실행해도 결과가 같다.
+  (db) => {
+    const add = (table: string, column: string, type: string) => {
+      const columns = db.pragma(`table_info(${table})`) as { name: string }[];
+      if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    };
+    add('test_cases', 'expected_errors_json', "TEXT NOT NULL DEFAULT '[]'");
+    add('run_results', 'expected_errors_json', 'TEXT');
+    add('run_results', 'error_verdict_json', 'TEXT');
+  },
 ];
 
 export function migrate({ raw: db }: DbClient) {
@@ -98,7 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
     openai: { run: DEFAULT_MODELS.openai.run, draft: DEFAULT_MODELS.openai.draft },
   },
   draftMode: 'auto', openaiBaseUrl: '', openaiApi: 'auto', maxSteps: 15, timeoutSec: 180, slowApiMs: 3000,
-  failOnHardErrors: true, selfHealingEnabled: true, defaultViewport: 'pc', headed: true, crawlDepth: 2, crawlPages: 20,
+  ...DEFAULT_ERROR_POLICY, selfHealingEnabled: true, defaultViewport: 'pc', headed: true, crawlDepth: 2, crawlPages: 20,
 };
 /** 정해진 값만 쓸 수 있는 설정. 항목의 위치는 Settings와 같다. */
 export const SETTING_CHOICES: Choices = {
@@ -108,7 +118,7 @@ export interface Choices { readonly [key: string]: readonly string[] | Choices }
 
 export interface EnvRow { id: number; site_id: number; kind: EnvKind; base_url: string; host: string }
 /** 저장된 케이스 가운데 실행과 캐시에 필요한 열 */
-export interface RunCaseRow { id: number; code: string; title: string; steps: string; expected: string; path: string }
+export interface RunCaseRow { id: number; code: string; title: string; steps: string; expected: string; path: string; expected_errors_json: string }
 export interface CaseRow extends RunCaseRow { suite_id: number; enabled: number; sort: number }
 export interface RunRow {
   id: number; site_id: number; env_kind: EnvKind; base_url: string; headed: number; model: string; status: RunView['status']; started_at: number; finished_at: number | null;
@@ -117,9 +127,12 @@ export interface ResultRecord {
   id: number; run_id: number; case_id: number | null; case_code: string; case_title: string; viewport: ViewportKind; status: ResultStatus; summary: string; ai_verdict: string | null;
   steps_json: string; diagnostics_json: string; duration_ms: number; input_tokens: number; output_tokens: number; llm_calls: number; started_at: number;
   execution_mode: ExecutionMode; spec_hash: string | null; cache_note: string | null; heals_json: string | null; api_count: number | null;
+  /** 실행을 시작할 때의 규칙. 이 기능 전의 결과는 NULL */
+  expected_errors_json: string | null; error_verdict_json: string | null;
 }
 export interface CacheRow { case_id: number; viewport: ViewportKind; format_version: number; spec_hash: string; steps_json: string; updated_at: number }
-export interface HealRow { result_id: number; format_version: number; spec_hash: string; base_steps_json: string; steps_json: string; created_at: number }
+/** run_rules는 이 제안을 만든 실행이 쓴 예상 오류 규칙이다. */
+export interface HealRow { run_rules: string | null; result_id: number; format_version: number; spec_hash: string; base_steps_json: string; steps_json: string; created_at: number }
 
 export const ENV_ORDER = `CASE kind WHEN 'prod' THEN 0 WHEN 'staging' THEN 1 ELSE 2 END`;
 /** 취소되었거나 실행 중인 기록은 비교 기준이 되지 않는다. */

@@ -212,3 +212,64 @@ describe('손상이 아닌 설정', () => {
     expect(await service.saveSettings(openai())).toEqual({ keyClearReason: null });
   });
 });
+
+describe('예상 오류', () => {
+  const rule = { kind: 'http', status: 403, pattern: '/api/admin', required: true } as const;
+  const denied = { kind: 'http', stepIndex: 1, message: '[403] GET http://a/api/admin', url: 'http://a/api/admin', method: 'GET', status: 403, firstParty: true } as const;
+  const rules = (siteId: number) => service.store.getSite(siteId).suites[0]!.cases.map((c) => c.expectedErrors);
+  const text = { title: '1번', steps: '', expected: '', path: '' };
+  const caseId = (siteId: number) => service.store.casesForRun(siteId, null)[0]!.id;
+
+  it('캐시 실행과 AI 실행에 시작할 때의 규칙과 설정을 똑같이 넘긴다', async () => {
+    const s = site(1, 1);
+    service.store.updateCase(caseId(s.id), { ...text, expectedErrors: [rule] });
+    await service.saveSettings({ ...defaults, failOn4xx: false, failOnConsoleError: true });
+    for (const forceAi of [false, true]) await finished((await s.run(forceAi)).runId);
+    expect(vi.mocked(runCase).mock.calls.map(([o]) => [!!o.cache, o.failOnHardErrors, o.failOn4xx, o.failOnConsoleError, o.expectedErrors])).toEqual([true, false].map((cached) => [cached, true, false, true, [rule]]));
+  });
+  it('실행 중에 규칙이나 설정을 바꿔도 이미 시작한 실행은 시작할 때의 것을 쓴다', async () => {
+    const s = site(2, 2);
+    const ids = service.store.casesForRun(s.id, null).map((c) => c.id);
+    vi.mocked(runCase).mockImplementationOnce(async () => {
+      service.store.updateCase(ids[1]!, { ...text, expectedErrors: [rule] });
+      await service.saveSettings({ ...defaults, failOn4xx: false });
+      return passed;
+    });
+    await finished((await s.run()).runId);
+    expect(vi.mocked(runCase).mock.calls.map(([o]) => [o.failOn4xx, o.expectedErrors])).toEqual([[true, []], [true, []]]);
+  });
+  it('규칙이 손상된 케이스는 실행하지 않고 오류로 끝내며, 나머지는 실행한다', async () => {
+    const s = site(2, 2);
+    const db = new Database(join(dir, 'qa-pilot.sqlite'));
+    try { db.prepare("UPDATE test_cases SET expected_errors_json = '{깨짐' WHERE id = ?").run(caseId(s.id)); } finally { db.close(); }
+    await service.saveSettings({ ...defaults, selfHealingEnabled: false });
+    const { runId } = await s.run();
+    await finished(runId);
+    const { results } = service.store.getRun(runId);
+    expect(results.map((r) => r.status)).toEqual(['error', 'passed']);
+    expect(service.store.getResult(results[0]!.id).summary).toMatch(/예상 오류 규칙이 손상되어 실행하지 않았습니다/);
+    expect(runCase).toHaveBeenCalledOnce();
+    expectNoAi();
+  });
+  it('실행 중에는 리포트에서 추가할 수 없고, 끝난 뒤에는 추가된다', async () => {
+    const s = site(1, 1);
+    let during: unknown;
+    vi.mocked(runCase).mockImplementationOnce(async () => {
+      try { service.addExpectedError(1, 0); } catch (e) { during = (e as Error).message; }
+      return { ...passed, status: 'failed', diagnostics: [denied] };
+    });
+    const { runId } = await s.run();
+    await finished(runId);
+    expect(during).toMatch(/실행 중에는/);
+    const id = service.store.getRun(runId).results[0]!.id;
+    await vi.waitFor(() => service.addExpectedError(id, 0));
+    expect(rules(s.id)).toEqual([[{ kind: 'http', status: 403, pattern: '/api/admin' }]]);
+  });
+  it('읽지 못한 예상 오류 줄이 있으면 이유를 알리고 아무것도 가져오지 않는다', async () => {
+    const s = site(1);
+    const file = join(dir, 'qa-spec.md');
+    writeFileSync(file, '## 새 그룹\n- TC-90: 새 케이스\n  - 예상 오류: HTTP 200 /x\n');
+    await expect(service.importSpec(s.id, file)).rejects.toThrow(/예상 오류를 읽지 못해 가져오지 않았습니다/);
+    expect(service.store.getSite(s.id).suites).toHaveLength(1);
+  });
+});

@@ -1,9 +1,10 @@
 import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
-import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
+import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, STATUS } from '../components/Badges';
 import { ago, ENV_LABEL, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
+import { ExpectedErrorsEditor } from '../components/ExpectedErrors';
 import { SiteForm } from '../components/SiteForm';
 
 function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) {
@@ -16,6 +17,7 @@ function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) 
         <Field label="시작 경로"><input className="input w-full font-mono" value={v.path} onChange={(e) => setV({ ...v, path: e.target.value })} placeholder="/ (비우면 기본 주소)" /></Field>
         <Field label="절차 (선택)"><textarea className="input w-full" rows={4} value={v.steps} onChange={(e) => setV({ ...v, steps: e.target.value })} /></Field>
         <Field label="기대 결과 (선택)"><textarea className="input w-full" rows={2} value={v.expected} onChange={(e) => setV({ ...v, expected: e.target.value })} /></Field>
+        <ExpectedErrorsEditor value={item.expectedErrors} damaged={item.rulesDamaged} onChange={(expectedErrors) => setV((old) => ({ ...old, expectedErrors }))} />
         <div className="flex justify-between">
           <button type="button" className="btn btn-sm btn-danger" onClick={() => void attempt(async () => { await api.deleteCase({ caseId: item.id }); onClose(); })}>삭제</button>
           <span className="flex gap-2"><button type="button" className="btn btn-sm" onClick={onClose}>취소</button><button className="btn btn-primary btn-sm">저장</button></span>
@@ -143,6 +145,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
                 </label>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <button className="px-1 text-[11px] text-dim hover:text-fg" aria-label={`${c.code} 편집`} onClick={() => setEditing(c)}>편집</button>
+                  {c.rulesDamaged ? <RuleTag damaged title="다시 등록할 때까지 이 케이스는 실행하지 않습니다." aria-label={`${c.code} 예상 오류 손상`} onClick={() => setEditing(c)}>예상 오류 손상</RuleTag>
+                    : c.expectedErrors.length > 0 && <RuleTag title={`예상 오류 규칙 ${c.expectedErrors.length}개 (필수 ${c.expectedErrors.filter((r) => r.required).length}개)`}>예상 오류 {c.expectedErrors.length}</RuleTag>}
                   {c.caches.some((x) => x.heal) && <ReviewTag aria-label={`${c.code} 복구 검토 필요`} title="AI가 다시 찾은 요소를 확인하고 수락하거나 거절해 주세요." onClick={() => setOpenCache(c.id)} />}
                   <CacheTag item={c} viewports={viewports} open={openCache === c.id} onClick={() => setOpenCache(openCache === c.id ? null : c.id)} />
                   {c.latest?.change && (

@@ -1,3 +1,4 @@
+import { formatRule, parseExpectedErrors, readRule } from './expectedErrors.js';
 import type { QaCase, QaSpec, QaSuite } from './types.js';
 
 const enc = (s: string) => s.trim().replace(/<br>/g, '\\<br>').replace(/\r?\n/g, '<br>');
@@ -15,6 +16,8 @@ export function serializeQaSpec(spec: QaSpec): string {
       if (c.path) out.push(`  - 경로: ${oneLine(c.path)}`);
       if (c.steps.trim()) out.push(`  - 절차: ${enc(c.steps)}`);
       if (c.expected.trim()) out.push(`  - 기대: ${enc(c.expected)}`);
+      for (const rule of c.expectedErrors?.map(formatRule) ?? []) out.push(`  - 예상 오류: ${rule}`);
+      if (c.expectedErrors?.length === 0) out.push('  - 예상 오류: 없음');
     }
     out.push('');
   }
@@ -27,7 +30,9 @@ export function parseQaSpec(markdown: string): QaSpec {
   let suite: QaSuite | null = null;
   let current: QaCase | null = null;
   const used = new Set<string>();
-  for (const line of markdown.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+  const problems: string[] = [];
+  const rules = new Map<QaCase, { line: number; raw: unknown }[]>();
+  for (const [i, line] of markdown.replace(/^\uFEFF/, '').split(/\r?\n/).entries()) {
     let m: RegExpExecArray | null;
     if ((m = /^#\s+(?:QA Spec:\s*)?(.+)$/i.exec(line))) {
       spec.title ||= m[1]!.trim();
@@ -37,6 +42,13 @@ export function parseQaSpec(markdown: string): QaSpec {
       current = null;
     } else if (!suite && (m = /^[-*]\s+URL:\s*(\S+)\s*$/i.exec(line))) {
       spec.url = m[1]!;
+    } else if ((m = /^\s+[-*]\s+(?:예상 ?오류|expected errors?)\s*:\s*(.*)$/i.exec(line))) {
+      const text = m[1]!.trim();
+      if (!current) { problems.push(`${i + 1}번째 줄: 어느 케이스의 예상 오류인지 알 수 없습니다.`); continue; }
+      const list = rules.get(current) ?? [];
+      rules.set(current, list);
+      if (/^(없음|none)$/i.test(text)) list.push({ line: i + 1, raw: null });
+      else try { list.push({ line: i + 1, raw: readRule(text) }); } catch (e) { problems.push(`${i + 1}번째 줄: ${(e as Error).message}`); }
     } else if (current && (m = /^\s{2,}[-*]\s+(경로|절차|기대|path|steps|expected)\s*:\s*(.*)$/i.exec(line))) {
       const key = m[1]!.toLowerCase();
       if (key === '경로' || key === 'path') current.path = m[2]!.trim();
@@ -61,6 +73,17 @@ export function parseQaSpec(markdown: string): QaSpec {
     c.code = formatCode(n);
     used.add(c.code);
   }
+  for (const [c, list] of rules) {
+    if (!list.length) continue; // 줄마다 이미 이유를 남겼다
+    const line = list[0]!.line;
+    if (list.some((r) => r.raw === null)) {
+      if (list.length > 1) problems.push(`${line}번째 줄: "없음"은 다른 예상 오류와 함께 쓸 수 없습니다.`);
+      else c.expectedErrors = [];
+      continue;
+    }
+    try { c.expectedErrors = parseExpectedErrors(list.map((r) => r.raw)); } catch (e) { problems.push(`${line}번째 줄부터 (${c.code}): ${(e as Error).message}`); }
+  }
+  if (problems.length) spec.problems = problems;
   spec.suites = spec.suites.filter((s) => s.cases.length > 0);
   return spec;
 }

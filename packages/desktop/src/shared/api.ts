@@ -1,7 +1,7 @@
-import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ErrorPolicy, ErrorVerdict, ExecutionMode, ExpectedErrorRule, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
 import type { ThemeId } from './themes';
 
-export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
+export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ErrorVerdict, ExecutionMode, ExpectedErrorRule, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
 /** 가능한 값 전부. VIEWPORT_KINDS의 순서는 화면에 보이는 순서이기도 하다. */
 export const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
 export const VIEWPORT_KINDS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
@@ -124,6 +124,9 @@ export interface CaseView {
   expected: string;
   path: string;
   enabled: boolean;
+  expectedErrors: ExpectedErrorRule[];
+  /** 저장된 규칙을 읽을 수 없는지. 다시 등록할 때까지 이 케이스는 실행하지 않는다. */
+  rulesDamaged: boolean;
   latest: LatestResult | null;
   caches: CacheView[];
 }
@@ -198,6 +201,10 @@ export interface ResultDetail extends ResultRow {
   startedAt: number;
   /** AI 실행이 통과했지만 캐시하지 않은 이유 */
   cacheNote: string | null;
+  /** 통과를 오류 기준으로 실패로 바꾼 이유. 다른 이유로 끝났거나 과거 결과면 null */
+  errorVerdict: ErrorVerdict | null;
+  /** 케이스의 지금 규칙에 맞는 오류의 diagnostics 배열 위치. 실행할 때 맞았는지는 diagnostics의 expected에 있다. */
+  registered: number[];
 }
 /** 비교 기준으로 고를 수 있는 과거 실행 */
 export interface BaselineRun {
@@ -245,7 +252,7 @@ export interface CliSettings {
   /** custom 전용. 한 항목이 인자 하나다. */
   customArgs: string[];
 }
-export interface Settings {
+export interface Settings extends ErrorPolicy {
   /** api: 등록한 API Key로 호출. cli: 이 PC에 설치된 AI CLI로 호출 */
   connection: 'api' | 'cli';
   cli: CliSettings;
@@ -258,7 +265,6 @@ export interface Settings {
   maxSteps: number;
   timeoutSec: number;
   slowApiMs: number;
-  failOnHardErrors: boolean;
   /** 캐시 실행이 요소를 못 찾으면 AI로 다시 찾는다. 결과는 수락해야 캐시에 반영된다. */
   selfHealingEnabled: boolean;
   defaultViewport: ViewportKind;
@@ -310,6 +316,8 @@ export interface CaseInput {
   steps: string;
   expected: string;
   path: string;
+  /** 없으면 저장된 규칙을 그대로 둔다. */
+  expectedErrors?: ExpectedErrorRule[];
 }
 
 /** 요청/응답 IPC. 채널 이름은 `qa:<키>`이고 인자는 객체 하나다. */
@@ -324,6 +332,8 @@ export interface Api {
   generateDraft(a: { siteId: number }): Promise<{ added: number }>;
   addCase(a: { siteId: number; suiteId: number | null; title: string }): Promise<void>;
   updateCase(a: { caseId: number } & CaseInput): Promise<void>;
+  /** 리포트의 오류를 그 케이스의 예상 오류로 등록한다. index는 ResultDetail.diagnostics의 위치다. */
+  addExpectedError(a: { resultId: number; index: number }): Promise<{ code: string; rule: string }>;
   setCasesEnabled(a: { caseIds: number[]; enabled: boolean }): Promise<void>;
   deleteCase(a: { caseId: number }): Promise<void>;
   /** 지금 쓸 수 있는 캐시의 스텝. */
@@ -358,7 +368,7 @@ export interface Api {
   openDataFolder(): Promise<void>;
 }
 export const API_METHODS = [
-  'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
+  'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'addExpectedError', 'setCasesEnabled',
   'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'startLogin', 'finishLogin',
   'clearSession', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];

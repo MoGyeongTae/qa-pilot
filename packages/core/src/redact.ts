@@ -42,6 +42,18 @@ export function redactText(text: string): string {
     .replace(/\b(ya29\.|gh[pousr]_|1\/\/)[\w.-]{10,}/g, MASK);
 }
 
+/** 이름과 값이 함께 적힌 비밀. 예: `password: abc`, `"token":"abc"`, `Authorization: Basic abc` */
+const NAMED_SECRET = new RegExp(`((?:[\\w.-]*(?:${SENSITIVE.source})[\\w.-]*|토큰|암호|인증번호)["']?\\s*[:=]\\s*["']?)(?:(?:Basic|Bearer|Digest)\\s+)?[^\\s"',;&)}]+`, 'gi');
+/** 글자와 숫자가 섞인 긴 값. UUID는 비밀이 아닌 id로 본다. */
+const OPAQUE = /(?<![\w-])(?![0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-]))(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}(?![\w-])/gi;
+/** 문구를 규칙이나 파일로 옮겨 저장하기 전에 가린다. 기록할 때보다 엄격해 주소의 쿼리와 해시는 통째로 가린다. */
+export function maskSecrets(text: string): string {
+  return redactText(text)
+    .replace(/((?:https?:\/\/|\/)[^\s?#"'<>()]*)[?#][^\s"'<>)]*/g, `$1${MASK}`)
+    .replace(NAMED_SECRET, `$1${MASK}`)
+    .replace(OPAQUE, MASK);
+}
+
 export function redactUrl(url: string): string {
   try {
     const u = new URL(url);

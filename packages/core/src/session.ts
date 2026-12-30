@@ -4,14 +4,16 @@ import { join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { AbortedError, abortReason, raceTimeout, sleep, withAbort } from './abort.js';
 import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
-import { ErrorCollector, hardErrorsOf } from './errorCollector.js';
+import { ErrorCollector, isHardError, type ErrorPolicy } from './errorCollector.js';
+import { describeRule } from './expectedErrors.js';
 import type { LlmProvider, LlmRequest, LlmResponse } from './llm/index.js';
 import { textVisible } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
-import type { CachedAction, CaseRunResult, Diagnostic, ExecutionMode, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
+import type { CachedAction, CaseRunResult, ErrorVerdict, ExecutionMode, ExpectedErrorRule, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
 import { hostKey, isAllowedUrl } from './url.js';
 
-export interface SessionOptions {
+/** 오류 판정 기준(failOn…)은 정하지 않으면 DEFAULT_ERROR_POLICY를 따른다. */
+export interface SessionOptions extends Partial<ErrorPolicy> {
   testCase: Pick<QaCase, 'code' | 'title' | 'steps' | 'expected' | 'path'>;
   baseUrl: string;
   /** baseUrl의 호스트는 항상 포함된다. */
@@ -25,8 +27,8 @@ export interface SessionOptions {
   artifactsDir: string;
   timeoutMs?: number;
   slowApiMs?: number;
-  /** 등록 사이트의 미처리 예외·5xx가 있으면 통과라고 해도 실패로 처리한다. 기본 true. */
-  failOnHardErrors?: boolean;
+  /** 이 케이스의 예상 오류 규칙. 캐시와 상관없이 실행할 때마다 지금 규칙을 넘긴다. */
+  expectedErrors?: readonly ExpectedErrorRule[];
   /** 저장된 키처럼 기록과 캐시에 남으면 안 되는 값. */
   secrets?: string[];
   signal?: AbortSignal;
@@ -40,6 +42,8 @@ export interface Operation { action: CachedAction; value?: string; url?: string;
 export const ACTION_TIMEOUT = 8_000;
 export const START_TIMEOUT = 30_000;
 const MAX_SNAPSHOT = 16_000;
+/** 통과한 뒤 아직 나지 않은 필수 오류를 기다리는 시간. 응답을 기다리는 API가 있으면 뒤의 것까지 기다린다. */
+const REQUIRED_WAIT = [500, 3_000] as const;
 
 /** 브라우저 준비, 도메인 제한, 스텝 기록, 오류 수집, 최종 판정. AI 실행과 캐시 실행이 함께 쓴다. */
 export abstract class CaseSession<O extends SessionOptions> {
@@ -67,7 +71,7 @@ export abstract class CaseSession<O extends SessionOptions> {
 
   constructor(protected o: O) {
     this.allowed = [...new Set([hostKey(o.baseUrl), ...(o.allowedHosts ?? [])])];
-    this.collector = new ErrorCollector({ allowedHosts: this.allowed, ...(o.slowApiMs ? { slowApiMs: o.slowApiMs } : {}) });
+    this.collector = new ErrorCollector({ allowedHosts: this.allowed, policy: o, ...(o.slowApiMs ? { slowApiMs: o.slowApiMs } : {}), ...(o.expectedErrors ? { expectedErrors: o.expectedErrors } : {}) });
     for (const s of o.secrets ?? []) if (s) this.secrets.add(s);
   }
 
@@ -98,6 +102,7 @@ export abstract class CaseSession<O extends SessionOptions> {
       }
       await this.open(browser);
       outcome = await this.drive();
+      if (outcome.status === 'passed') await this.awaitRequired();
     } catch (e) {
       const reason = this.signal.aborted ? abortReason(this.signal) : e;
       if (reason instanceof AbortedError) outcome = { status: reason.reason, summary: reason.message };
@@ -111,14 +116,32 @@ export abstract class CaseSession<O extends SessionOptions> {
     await this.context?.close().catch(() => {});
     if (!o.browser) await browser?.close().catch(() => {});
 
-    const hard = hardErrorsOf(diagnostics, o.failOnHardErrors);
-    if (outcome.status === 'passed' && hard.length) outcome = this.overturn(outcome, hard);
-    const result = this.finish({ ...outcome, steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, ...(apiCount !== undefined ? { apiCount } : {}), executionMode: this.mode });
+    // 오류 기준은 통과를 실패로 바꿀 때만 쓴다. 취소, 시간 초과, 검증 불가, 이미 난 실패의 이유는 덮지 않는다.
+    const errorVerdict = outcome.status === 'passed' ? this.errorVerdict() : null;
+    if (errorVerdict) outcome = this.overturn(outcome, errorVerdict);
+    const result = this.finish({ ...outcome, ...(errorVerdict ? { errorVerdict } : {}), steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, ...(apiCount !== undefined ? { apiCount } : {}), executionMode: this.mode });
     return { ...result, summary: this.scrub(result.summary) };
   }
 
-  private overturn(outcome: Outcome, hard: Diagnostic[]): Outcome {
-    return { ...outcome, status: 'failed', summary: `${this.passedBy} 확정 에러 ${hard.length}건이 감지되어 실패로 처리했습니다. (${truncate(hard[0]!.message, 160)}) ${this.mode === 'ai' ? 'AI ' : ''}요약: ${outcome.summary}` };
+  /** 저장한 기록이 아니라 수집기가 받은 모든 오류로 판정한다. 기록은 한도에서 잘릴 수 있다. */
+  private errorVerdict(): ErrorVerdict | null {
+    const { unexpectedCount, unexpectedFailures, missingRequired } = this.collector.judge;
+    if (!unexpectedCount && !missingRequired.length) return null;
+    const reasons = [...new Set(unexpectedFailures.map((d) => this.scrub(truncate(`${d.kind === 'console' ? 'console.error: ' : ''}${d.message}`, 160))))];
+    return { unexpected: unexpectedCount, reasons: reasons.slice(0, 3), missing: missingRequired.map((r) => this.scrub(describeRule(r))) };
+  }
+  private overturn(outcome: Outcome, { unexpected, reasons, missing }: ErrorVerdict): Outcome {
+    const why = [
+      ...(unexpected ? [`확정 에러 ${unexpected}건이 감지되어 실패로 처리했습니다. (${reasons.join(' / ')})`] : []),
+      ...(missing.length ? [`${unexpected ? '' : '꼭 나야 하는 오류가 나지 않아 실패로 처리했습니다. '}필수 예상 오류 미발생: ${missing.join(', ')}.`] : []),
+    ];
+    return { ...outcome, status: 'failed', summary: `${this.passedBy} ${why.join(' ')} ${this.mode === 'ai' ? 'AI ' : ''}요약: ${outcome.summary}` };
+  }
+  /** 마지막 검증이 끝난 직후에는 필수 오류의 응답이나 그 뒤의 콘솔 문구가 아직 오지 않았을 수 있다. */
+  private async awaitRequired(): Promise<void> {
+    const at = Date.now();
+    const waited = (ms: number) => Date.now() - at >= ms;
+    while (this.collector.judge.missingRequired.length && (!waited(REQUIRED_WAIT[0]) || (this.collector.apiPending && !waited(REQUIRED_WAIT[1])))) await sleep(100, this.signal);
   }
 
   private async open(browser: Browser): Promise<void> {
@@ -158,7 +181,7 @@ export abstract class CaseSession<O extends SessionOptions> {
   }
   private scrubAll<T extends object>(value: T): T {
     if (!this.secrets.size) return value;
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' && !['kind', 'type', 'status', 'source', 'screenshot'].includes(k) ? this.scrub(v) : v])) as T;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' && !['kind', 'type', 'status', 'source', 'screenshot', 'exempt'].includes(k) ? this.scrub(v) : v])) as T;
   }
 
   protected async operate(op: Operation, target: Locator | null): Promise<void> {
@@ -201,11 +224,12 @@ export abstract class CaseSession<O extends SessionOptions> {
     }
   }
 
-  /** 통과를 실패로 뒤집을 오류가 이미 났는지. */
-  protected get hasHardError(): boolean {
-    return hardErrorsOf(this.collector.entries, this.o.failOnHardErrors).length > 0;
+  /** 끝까지 가도 통과를 실패로 바꿀 오류가 이미 났는지. hard는 5xx나 미처리 예외, soft는 4xx나 console.error다. */
+  protected get failingError(): 'hard' | 'soft' | null {
+    const { unexpectedCount, unexpectedFailures } = this.collector.judge;
+    return !unexpectedCount ? null : unexpectedFailures.some(isHardError) ? 'hard' : 'soft';
   }
-  /** 이 스텝부터 시작한 등록 사이트 API 요청이 실패했는지. */
+  /** 이 스텝부터 시작한 등록 사이트 API 요청이 예상과 달리 실패했는지. */
   protected apiFailedSince(stepIndex: number): boolean {
     return this.collector.failedApiSteps.some((s) => s >= stepIndex);
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keyClearNotice } from '../src/renderer/src/util';
+import { keyClearNotice, keyToSave } from '../src/renderer/src/util';
 import { isFreeCacheResult } from '../src/shared/api';
 
 describe('OpenAI 키를 지웠다는 안내', () => {
@@ -21,4 +21,10 @@ it('AI를 부르지 않은 캐시 실행만 0토큰이다', () => {
   expect(isFreeCacheResult({ executionMode: 'cached', llmCalls: 1 })).toBe(false);
   expect(isFreeCacheResult({ executionMode: 'self-healed', llmCalls: 1 })).toBe(false);
   expect(isFreeCacheResult({ executionMode: 'ai', llmCalls: 0 })).toBe(false);
+});
+
+it('API 방식에서 적은 키만 저장한다. 로컬 CLI로 바꾸어 숨은 입력값은 저장하지 않는다', () => {
+  expect(keyToSave('api', ' sk-1 ')).toBe('sk-1');
+  expect(keyToSave('api', '  ')).toBe('');
+  expect(keyToSave('cli', 'sk-1')).toBe('');
 });

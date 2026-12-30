@@ -63,6 +63,7 @@
   .t-cache { @apply border-info text-info; }
   .t-heal { @apply border-heal text-heal; }
   .t-review { @apply border-dashed border-heal bg-heal-soft text-heal; }
+  .t-ok { @apply border-ok text-ok; }
   .t-warn { @apply border-warn text-warn; }
   /* 직전 대비 변화: 왼쪽에 굵은 선이 있는 사각 배지. 신규 실패와 새 오류만 색을 가득 채워 가장 눈에 띈다. */
   .delta { @apply inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border-l-[3px] border-current px-1.5 py-0.5 text-[11px] font-bold; }

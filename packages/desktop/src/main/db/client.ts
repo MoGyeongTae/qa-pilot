@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
-import type { Diagnostic, HealRecord, StepRecord } from '@qa-pilot/core';
+import { parseExpectedErrors, type Diagnostic, type ErrorVerdict, type ExpectedErrorRule, type HealRecord, type StepRecord } from '@qa-pilot/core';
 
 /** 모든 저장소 모듈이 같은 연결을 함께 쓴다. 그래야 여러 모듈에 걸친 저장도 하나의 트랜잭션이 된다. */
 export class DbClient {
@@ -44,6 +44,21 @@ export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/** 케이스의 예상 오류 규칙. 하나라도 틀리면 읽지 않고 damaged로 알린다. 필수 규칙이 빠진 채 실행하면 잘못 통과할 수 있기 때문이다. */
+export function readRules(json: string): { rules: ExpectedErrorRule[]; damaged: boolean } {
+  try {
+    return { rules: parseExpectedErrors(JSON.parse(json)), damaged: false };
+  } catch {
+    return { rules: [], damaged: true };
+  }
+}
+/** 오류 기준으로 실패한 이유. 없거나 읽을 수 없으면 null이고, 이때도 요약에는 이유가 남아 있다. */
+export function readVerdict(json: string | null): ErrorVerdict | null {
+  const v = parseJson<unknown>(json, null);
+  const texts = (x: unknown): x is string[] => Array.isArray(x) && x.every((t) => typeof t === 'string');
+  return isRecord(v) && Number.isInteger(v.unexpected) && texts(v.reasons) && texts(v.missing) ? { unexpected: v.unexpected as number, reasons: v.reasons, missing: v.missing } : null;
 }
 
 /** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */

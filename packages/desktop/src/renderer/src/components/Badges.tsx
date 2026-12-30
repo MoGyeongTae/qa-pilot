@@ -28,6 +28,10 @@ const modeOf = (mode: ExecutionMode, usedAi: boolean) => MODE[mode === 'cached' 
 export const modeLabel = (r: { executionMode: ExecutionMode; llmCalls: number }) => modeOf(r.executionMode, r.llmCalls > 0).label;
 export const ModeTag = ({ mode, usedAi, children, ...p }: Props & { mode: ExecutionMode; usedAi: boolean }) => { const m = modeOf(mode, usedAi); return make(`tag ${m.cls}`, { ...p, children: children ?? m.label }); };
 export const PlainTag = (p: Props) => make('tag', p);
+/** 케이스에 등록한 예상 오류 규칙 */
+export const RuleTag = ({ damaged, ...p }: Props & { damaged?: boolean }) => make(`tag ${damaged ? 't-warn' : ''}`, p);
+/** 리포트의 오류가 실행할 때의 예상 오류 규칙에 맞았다는 표시. met은 필수 규칙을 채운 것이다. */
+export const ExpectedTag = ({ met }: { met: boolean }) => make(`tag ${met ? 't-ok' : ''}`, { children: met ? '✓ 필수 충족' : '예상 오류' });
 /** 사람이 수락하거나 거절해야 하는 복구 제안. 끝난 자가복구와 달리 점선이고 배경이 있다. */
 export const ReviewTag = ({ children = '복구 검토 필요', ...p }: Props) => make('tag t-review', { ...p, children });
 

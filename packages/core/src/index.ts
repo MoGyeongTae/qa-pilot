@@ -7,6 +7,7 @@ export * from './runner.js';
 export { CACHE_VERSION, fromRelativePath, isAssertion, isFirstScreenOnly, matchesUrl, parseCaseCache, specHash, toRelativePath, usableCache } from './cache.js';
 export { describeLocator } from './locatorText.js';
 export * from './errorCollector.js';
+export { canExpect, describeRule, formatRule, matchesRule, MAX_ERROR_PATTERN, MAX_EXPECTED_ERRORS, parseExpectedErrors, ruleFromDiagnostic } from './expectedErrors.js';
 export * from './compare.js';
 export * from './llm/index.js';
 export { AbortedError, raceTimeout } from './abort.js';

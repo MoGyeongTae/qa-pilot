@@ -64,7 +64,7 @@ await e2e({ name: 'cache', done: '스텝 캐시 E2E 통과' }, async (t) => {
   await page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor();
   const old = await qa(() => window.qa.getResult({ resultId: 1 }));
   assert.deepEqual([old.summary, old.executionMode, old.status], ['예전 요약', 'ai', 'passed']);
-  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 4);
+  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 5);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
   await nav(/최근 실행 리포트/);
   await lane.getByText('AI 실행', { exact: true }).waitFor();
