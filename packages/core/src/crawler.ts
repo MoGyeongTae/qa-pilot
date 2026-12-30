@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from 'playwright';
 import { withAbort } from './abort.js';
-import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
+import { contextOptions, guardNavigation, launchBrowser, newContext, settle } from './browser.js';
+import type { StorageState } from './storageState.js';
 import type { ViewportKind } from './types.js';
 import { hostKey, isAllowedUrl, normalizeUrl, passesPathFilter, toUrlPattern, UrlDeduper } from './url.js';
 
@@ -11,6 +12,8 @@ export interface CrawlOptions {
   include?: string[];
   exclude?: string[];
   viewport?: ViewportKind;
+  /** 메모리의 로그인 상태. 있으면 storageStatePath보다 먼저 쓴다. */
+  storageState?: StorageState;
   storageStatePath?: string;
   signal?: AbortSignal;
   onProgress?: (p: { visited: number; queued: number; maxPages: number; path: string }) => void;
@@ -129,7 +132,7 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawlResult> {
   const close = () => void browser.close().catch(() => {});
   signal?.addEventListener('abort', close, { once: true });
   try {
-    const context = await browser.newContext(contextOptions(options.viewport ?? 'pc', options.storageStatePath));
+    const context = await newContext(browser, contextOptions(options.viewport ?? 'pc', options.storageState ?? options.storageStatePath));
     await guardNavigation(context, allowed);
     const apis = new Set<string>();
     context.on('request', (r) => {

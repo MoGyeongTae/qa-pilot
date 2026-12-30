@@ -1,5 +1,6 @@
 import { mostNotable, statusChange, type EnvKind, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SiteSummary } from '../../shared/api';
+import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type EnvView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SiteSummary } from '../../shared/api';
+import type { SessionKey, SessionView } from '../sessions';
 import type { CacheStore } from './cache';
 import type { DbClient } from './client';
 import { AUTO_BASELINE, COMPLETED, ENV_ORDER, type EnvRow } from './schema';
@@ -13,9 +14,13 @@ interface DoneRun { id: number; site_id: number; env_kind: EnvKind; started_at: 
 /** 대시보드의 추이에 보여 줄 완료 실행 수 */
 const TREND = 5;
 
+/** 저장한 세션이 없으면 null */
+export type SessionLookup = (key: SessionKey) => SessionView | null;
+const sessionOf = (s: SessionView | null): Pick<EnvView, 'sessionAt' | 'sessionStatus' | 'sessionNote'> => ({ sessionAt: s?.at ?? null, sessionStatus: s?.status ?? 'none', sessionNote: s?.note ?? null });
+
 /** 사이트 카드와 대시보드의 집계 */
 export class Dashboard {
-  constructor(private db: DbClient, private cache: CacheStore, private sessionAt: (siteId: number, kind: EnvKind) => number | null) {}
+  constructor(private db: DbClient, private cache: CacheStore, private session: SessionLookup) {}
 
   /** 대시보드에 필요한 집계. 사이트가 많아도 쿼리 수는 같고, 결과의 스텝·진단 JSON은 읽지 않는다. */
   dashboard(): DashboardView {
@@ -51,7 +56,7 @@ export class Dashboard {
       }));
       return {
         ...s, changes,
-        envs: (envs.get(s.id) ?? []).map((e) => ({ id: e.id, kind: e.kind, url: e.base_url, sessionAt: this.sessionAt(s.id, e.kind) })),
+        envs: (envs.get(s.id) ?? []).map((e) => ({ id: e.id, kind: e.kind, url: e.base_url, ...sessionOf(this.session({ siteId: s.id, kind: e.kind })) })),
         caseCount: cases.get(s.id)?.[0]!.n ?? 0, executed: mine.length, passed: mine.filter(({ rows }) => isPassed(rows)).length, free: mine.filter(({ rows }) => isFree(rows)).length, lastRunAt: last.get(s.id)?.[0]!.at ?? null,
         reviews: heals.filter((h) => h.siteId === s.id).length,
         runs: points, reportId: points.at(-1)?.resultId ?? lastResult(mine.flatMap(({ rows }) => rows)),

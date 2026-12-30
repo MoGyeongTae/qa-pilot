@@ -167,6 +167,8 @@ export const useStore = create<UiState>((set, get) => ({
     moveSeq++;
     autoSeq++;
     set({ screen });
+    // 앱을 켜 둔 채 세션 파일이 바뀌었을 수 있다. 사이트를 열 때는 openSite가 새로 읽는다.
+    if (screen === 'dashboard') void get().refresh();
   },
   async openSite(siteId) {
     const seq = ++moveSeq;
@@ -267,7 +269,7 @@ export async function init() {
   });
   api.on('changed', ({ login }) => {
     void get().refresh();
-    if (login) get().notify(login.saved ? 'ok' : 'err', login.saved ? '로그인 세션을 저장했습니다.' : '로그인 세션을 저장하지 않았습니다.');
+    if (login) get().notify(login.saved ? 'ok' : 'err', login.saved ? '로그인 세션을 저장했습니다.' : (login.error ?? '로그인 세션을 저장하지 않았습니다.'));
   });
   await get().refresh();
 }

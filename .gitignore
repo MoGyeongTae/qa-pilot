@@ -4,6 +4,7 @@ out/
 *.log
 *.sqlite*
 storageState*.json
+storageState*.enc
 .env*
 .tmp/
 *.db

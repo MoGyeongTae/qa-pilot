@@ -45,7 +45,7 @@ export function SettingsScreen() {
 
   return (
     <>
-      <Header title="설정" sub="API 키와 로그인 세션은 내 PC에만 저장됩니다. 키는 OS 암호화로 보관하며 화면에 다시 표시하지 않습니다.">
+      <Header title="설정" sub="API 키와 로그인 세션은 내 PC에만 저장됩니다. 둘 다 OS 암호화로 보관하며 화면에 다시 표시하지 않습니다.">
         <button type="button" className="btn btn-sm" disabled={testing} onClick={() => void test()}>{testing ? '확인 중...' : '저장 후 연결 테스트'}</button>
         <button form="settings-form" className="btn btn-primary btn-sm">저장</button>
       </Header>

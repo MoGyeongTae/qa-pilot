@@ -54,6 +54,7 @@ else {
       return app.exit(1);
     }
     const current = service;
+    void current.migrateSessions();
     // 실행 스크린샷만 읽을 수 있는 전용 프로토콜. 정수 id와 고정된 파일명 형식만 받는다.
     protocol.handle('qa-shot', async (req) => {
       const m = /^qa-shot:\/\/shot\/(\d{1,15})\/(\d{1,15})\/((?:step|heal)-\d{2,3}\.jpg)$/.exec(req.url);

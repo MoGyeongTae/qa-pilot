@@ -83,11 +83,7 @@ await e2e({ name: 'main', done: 'E2E 통과' }, async (t) => {
   await page.waitForTimeout(2500);
   await page.getByRole('button', { name: '로그인 완료 · 저장' }).click();
   await page.getByText('🔐 로그인 세션 저장됨').waitFor();
-  const stateFile = join(dataDir, 'sessions/1/local/storageState.json');
-  // 사람의 로그인을 대신해 쿠키를 넣어 재사용 여부를 확인한다.
-  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-  state.cookies.push({ name: 'auth', value: '1', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' });
-  writeFileSync(stateFile, JSON.stringify(state));
+  await t.addCookie(join(dataDir, 'sessions/1/local/storageState.enc'), { name: 'auth', value: '1', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' });
   ok('로그인 창 열기 → 세션 저장');
 
   // 3→4. 실행

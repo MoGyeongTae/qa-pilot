@@ -32,7 +32,7 @@ function RunBanner() {
 function Toast() {
   const toast = useStore((s) => s.toast);
   if (!toast) return null;
-  return <div role="alert" className={`fixed bottom-5 left-1/2 z-30 max-w-xl -translate-x-1/2 rounded-lg border border-l-4 border-line bg-surface px-4 py-2.5 text-xs font-medium shadow-lg select-text ${toast.kind === 'ok' ? 'border-l-ok' : 'border-l-err'}`}>{toast.text}</div>;
+  return <div role="alert" className={`fixed bottom-5 left-1/2 z-30 max-w-xl -translate-x-1/2 rounded-lg border border-l-4 border-line bg-surface px-4 py-2.5 text-xs font-medium shadow-lg whitespace-pre-line select-text ${toast.kind === 'ok' ? 'border-l-ok' : 'border-l-err'}`}>{toast.text}</div>;
 }
 
 export function App() {

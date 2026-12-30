@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import type { EnvKind, KeyClearReason, ProviderKind, Settings, SiteSummary, ViewportKind } from '../../shared/api';
+import type { KeyClearReason, ProviderKind, Settings, SiteSummary, ViewportKind } from '../../shared/api';
 
-export const ENV_LABEL: Record<EnvKind, string> = { local: 'Local', staging: 'Staging', prod: 'Prod' };
+export { ENV_LABEL } from '../../shared/api';
 export const VIEWPORT_LABEL: Record<ViewportKind, string> = { pc: 'PC (1440×900)', mobile: '모바일 (390×844)' };
 export const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 /** 비율(%). 반올림 때문에 전부가 아닌데 100이 되거나, 하나라도 있는데 0이 되지 않게 한다. */

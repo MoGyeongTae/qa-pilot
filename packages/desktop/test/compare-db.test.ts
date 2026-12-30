@@ -152,7 +152,7 @@ describe('비교 내용', () => {
     const s = site();
     play(s, [[0, 'passed']]);
     const now = play(s, [[0, 'failed']]);
-    store.updateSite(s.id, 'a', [{ kind: 'prod', url: 'http://a.com/' }]);
+    store.updateSite(s.id, 'a', [{ kind: 'prod', url: 'http://a.com/' }], () => {});
     expect(auto(now.ids[0]!).changes).toEqual({ [now.ids[0]!]: 'new_failure' });
     store.deleteCase(s.cases[0]!.id);
     expect(store.getResult(now.ids[0]!).caseId).toBeNull();
