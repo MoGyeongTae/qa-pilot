@@ -15,6 +15,7 @@ const API_LABEL: Record<ProviderKind, string> = { anthropic: 'Claude', gemini: '
 interface Job { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean; forceAi: boolean }
 /** 필요할 때 한 번만 만든다. 만들지 못하면 이유를 담는다. */
 type Ai = () => Promise<{ provider: LlmProvider } | { problem: string }>;
+const SETTINGS_DAMAGED = '저장된 설정이 손상되어 AI를 호출하지 않았습니다. 설정에서 AI 연결을 확인하고 다시 저장해 주세요.';
 const CACHE_ONLY = '캐시 (AI 호출 없음)';
 
 export class Service {
@@ -49,7 +50,8 @@ export class Service {
   }
 
   private llmStatus(): AppState['llm'] {
-    const s = this.store.getSettings();
+    const { settings: s, damaged } = this.store.readSettings();
+    if (damaged) return { label: 'AI 연결', problem: '설정 확인 필요' };
     if (s.connection === 'api') {
       const ready = this.secrets.has(s.provider) || (s.provider === 'openai' && !!s.openaiBaseUrl);
       return { label: `API (${API_LABEL[s.provider]})`, problem: ready ? null : 'API Key 필요' };
@@ -63,8 +65,11 @@ export class Service {
     return { label: `로컬 CLI (${s.cli.preset === 'custom' ? '사용자 지정' : s.cli.preset})`, problem };
   }
 
+  /** AI를 부르는 모든 기능이 여기서 연결을 얻는다. */
   private async provider(purpose: 'run' | 'draft'): Promise<LlmProvider> {
-    const s = this.store.getSettings();
+    const { settings: s, damaged } = this.store.readSettings();
+    // 기본값으로 바뀐 연결을 쓰면 키가 다른 서버로 가거나 고르지 않은 유료 API를 부를 수 있다. 키를 읽기 전에 멈춘다.
+    if (damaged) throw new Error(SETTINGS_DAMAGED);
     if (s.connection === 'cli') {
       const { preset, paths, models: cliModels, customArgs } = s.cli;
       return new LocalCliProvider({ preset, path: paths[preset], model: cliModels[preset], customArgs });
@@ -321,10 +326,12 @@ export class Service {
   // ── 설정 ──
   theme(): ThemeId { return this.store.getTheme() ?? this.fallbackTheme; }
   async saveSettings(next: Settings): Promise<{ keyCleared: boolean }> {
-    const prev = this.store.getSettings();
+    const { settings: prev, damaged } = this.store.readSettings();
     const host = (u: string) => (u ? new URL(u).host : 'api.openai.com');
-    // 저장된 키가 새 서버로 전송되지 않도록, API 서버가 바뀌면 키를 지우고 다시 입력받는다.
-    const keyCleared = host(prev.openaiBaseUrl) !== host(next.openaiBaseUrl) && this.secrets.has('openai');
+    // 설정이 손상되었거나 주소로 읽을 수 없으면 이전 서버를 알 수 없다.
+    const prevHost = damaged || (prev.openaiBaseUrl && !URL.canParse(prev.openaiBaseUrl)) ? null : host(prev.openaiBaseUrl);
+    // 저장된 키가 새 서버로 전송되지 않도록, API 서버가 바뀌었거나 이전 서버를 모르면 키를 지우고 다시 입력받는다.
+    const keyCleared = prevHost !== host(next.openaiBaseUrl) && this.secrets.has('openai');
     if (keyCleared) await this.secrets.set('openai', '');
     this.store.saveSettings(next);
     this.emit('changed', {});
