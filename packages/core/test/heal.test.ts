@@ -50,12 +50,14 @@ describe.concurrent('요소를 다시 찾아 이어서 실행한다', () => {
     const page = (n: number) => `<div id="d"><button onclick="go(${n})">새 버튼 ${n}</button></div>`;
     const html = `${page(1)}<p id="r"></p><script>const go = (n) => { r.textContent = '단계 ' + n; d.innerHTML = '<button onclick="go(' + (n + 1) + ')">새 버튼 ' + (n + 1) + '</button>'; };</script>`;
     const next = () => new Healer((s) => ({ status: 'found', ref: refOf(s, 'button "새 버튼') }));
-    const two = next();
-    const ok = await healRun(html, two, cacheOf(click('일'), click('이'), see('단계 2')));
+    const [two, three] = [next(), next()];
+    // 8초 대기가 모두 5번이라, 차례로 돌리면 부하가 없어도 시간 제한에 닿는다.
+    const [ok, r] = await Promise.all([
+      healRun(html, two, cacheOf(click('일'), click('이'), see('단계 2'))),
+      healRun(html, three, cacheOf(click('일'), click('이'), click('삼'), see('단계 3'))),
+    ]);
     expect(ok).toMatchObject({ status: 'passed', executionMode: 'self-healed', usage: { llmCalls: 2 } });
     expect(ok.heals!.map((h) => [h.stepIndex, h.afterText])).toEqual([[2, 'button "새 버튼 1"'], [3, 'button "새 버튼 2"']]);
-    const three = next();
-    const r = await healRun(html, three, cacheOf(click('일'), click('이'), click('삼'), see('단계 3')));
     expect(r).toMatchObject({ status: 'failed', failedStep: 4, executionMode: 'cached', usage: { llmCalls: 2 } });
     expect(r.summary).toMatch(/2스텝까지만.*AI로 강제 재실행/);
     expect(r.proposedCache).toBeUndefined();
