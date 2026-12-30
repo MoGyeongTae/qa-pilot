@@ -22,7 +22,9 @@ function Shot({ heal, runId, resultId, mobile }: { heal: HealView; runId: number
 
 /** 자가복구 기록의 변경 전·후와 이유. 아직 검토하지 않은 제안이면 수락·거절 버튼을 함께 보여 준다. steps는 onShow로 볼 수 있는 스텝이다. */
 export function HealReview({ caseId, viewport, heal, pending = true, steps = [], onShow }: { caseId: number | null; viewport: ViewportKind; heal: PendingHealView; pending?: boolean; steps?: number[]; onShow?: (stepIndex: number) => void }) {
-  const { attempt, notify, run } = useStore();
+  const attempt = useStore((s) => s.attempt);
+  const notify = useStore((s) => s.notify);
+  const running = useStore((s) => s.run !== null);
   const [busy, setBusy] = useState(false);
   const tried = heal.items.some((h) => h.afterText) ? null : `자가복구 시도 ${heal.items.length}스텝`;
   const decide = async (accept: boolean) => {
@@ -43,8 +45,8 @@ export function HealReview({ caseId, viewport, heal, pending = true, steps = [],
         </span>
         {pending && (
           <span className="flex gap-1.5">
-            <button className="btn btn-sm" disabled={busy || !!run} onClick={() => void decide(false)}>거절 · 기존 유지</button>
-            <button className="btn btn-sm btn-primary" disabled={busy || !!run} onClick={() => void decide(true)}>변경 수락</button>
+            <button className="btn btn-sm" disabled={busy || running} onClick={() => void decide(false)}>거절 · 기존 유지</button>
+            <button className="btn btn-sm btn-primary" disabled={busy || running} onClick={() => void decide(true)}>변경 수락</button>
           </span>
         )}
       </div>

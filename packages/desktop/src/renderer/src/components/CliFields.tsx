@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { CliPreset, CliSettings, CliStatus } from '../../../shared/api';
 import { api, useStore } from '../store';
 import { Field } from '../util';
+import { Pill } from './Badges';
 
 const PRESETS: Record<CliPreset, string> = { gemini: 'Gemini CLI (gemini)', agy: 'Antigravity CLI (agy)', claude: 'Claude Code (claude)', codex: 'Codex CLI (codex)', custom: '사용자 지정' };
 
@@ -37,7 +38,7 @@ export function CliFields({ value, onChange }: { value: CliSettings; onChange: (
       <div role="status" className="mb-2.5 rounded-[7px] border border-line bg-canvas px-2.5 py-2 text-[11px]">
         {!status ? <span className="text-dim">설치 상태 확인 중...</span> : (
           <>
-            <span className={`badge ${status.path && !status.error ? 'b-ok' : 'b-warn'}`}>{!status.path ? '찾지 못함' : status.error ? '확인 필요' : '설치됨'}{status.version && ` · v${status.version}`}</span>
+            <Pill tone={status.path && !status.error ? 'ok' : 'warn'}>{!status.path ? '찾지 못함' : status.error ? '확인 필요' : '설치됨'}{status.version && ` · v${status.version}`}</Pill>
             <span className="mt-1 block break-all font-mono text-dim select-text">{status.path ?? status.error}</span>
             {status.path && status.error && <span className="mt-1 block text-dim">{status.error}</span>}
           </>

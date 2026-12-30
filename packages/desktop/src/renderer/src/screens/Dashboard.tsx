@@ -2,7 +2,7 @@ import { useState, type ReactNode, type SyntheticEvent } from 'react';
 import type { FailureView, Overview, PendingHealItem, RunPoint, SiteSummary } from '../../../shared/api';
 import { ChangeTag, Delta, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag } from '../components/Badges';
 import { api, useStore } from '../store';
-import { ago, ENV_LABEL, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
+import { ago, ENV_LABEL, formatDateTime, Header, hostOf, Modal, percent, Progress, SiteIcon, VIEWPORT_SHORT } from '../util';
 
 const BASIS = '케이스마다 가장 최근에 완료한 결과를 센 값입니다. 화면 크기가 여럿이면 모두 만족해야 셉니다.';
 
@@ -46,7 +46,7 @@ function Trend({ site }: { site: SiteSummary }) {
       <ol aria-label={`${site.name} 최근 완료 실행 추이, 오래된 것부터`} className="flex" onMouseOver={place} onFocus={place}>
         {site.runs.map((r) => {
           const { text, cls, shape } = POINT[r.state];
-          const detail = `${new Date(r.startedAt).toLocaleString('ko-KR')} · ${ENV_LABEL[r.envKind]} · ${r.passed}/${r.total} 통과`;
+          const detail = `${formatDateTime(r.startedAt)} · ${ENV_LABEL[r.envKind]} · ${r.passed}/${r.total} 통과`;
           return (
             <li key={r.runId}>
               <button data-state={r.state} aria-label={`${detail} · ${text}, 리포트 열기`} className={`peer block scroll-my-16 rounded-[3px] p-[3px] hover:inset-ring hover:inset-ring-current ${cls}`} onClick={() => void openResult(r.resultId)}><svg aria-hidden width="12" height="12" viewBox="0 0 12 12">{shape}</svg></button>
@@ -75,7 +75,9 @@ function CacheRate({ site: { free, executed } }: { site: SiteSummary }) {
 }
 
 function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) {
-  const { openSite, openResult, run } = useStore();
+  const openSite = useStore((s) => s.openSite);
+  const openResult = useStore((s) => s.openResult);
+  const running = useStore((s) => s.run !== null);
   const url = s.envs[0]?.url;
   const { reportId } = s;
   const { new_failure: fresh, still_failing: still, now_passing: passing, first } = s.changes;
@@ -106,7 +108,7 @@ function SiteCard({ site: s, onRun }: { site: SiteSummary; onRun: () => void }) 
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-line pt-2">
         <span>{ago(s.lastRunAt)}</span>
         <span className="flex items-center gap-2.5">
-          <button className="link disabled:opacity-40" disabled={!!run || s.caseCount === 0} onClick={onRun}>▶ 바로 실행</button>
+          <button className="link disabled:opacity-40" disabled={running || s.caseCount === 0} onClick={onRun}>▶ 바로 실행</button>
           {reportId !== null && <button className="link" onClick={() => void openResult(reportId)}>리포트</button>}
           <button className="link" onClick={() => void openSite(s.id)}>열기 →</button>
         </span>
@@ -155,7 +157,10 @@ function HealItem({ item: h }: { item: PendingHealItem }) {
 }
 
 export function Dashboard() {
-  const { app, go, attempt, run } = useStore();
+  const app = useStore((s) => s.app);
+  const go = useStore((s) => s.go);
+  const attempt = useStore((s) => s.attempt);
+  const running = useStore((s) => s.run !== null);
   const [confirming, setConfirming] = useState(false);
   if (!app) return null;
   const total = app.sites.reduce((n, s) => n + s.caseCount, 0);
@@ -177,7 +182,7 @@ export function Dashboard() {
     <>
       <Header title="통합 QA 대시보드" sub={`등록된 ${app.sites.length}개 사이트의 최근 자동 검증 현황`}>
         <button className="btn btn-sm" onClick={() => go('zero')}>+ 새 사이트</button>
-        <button className="btn btn-primary btn-sm" disabled={!!run || total === 0} onClick={() => setConfirming(true)}>▶ 전체 사이트 일괄 QA</button>
+        <button className="btn btn-primary btn-sm" disabled={running || total === 0} onClick={() => setConfirming(true)}>▶ 전체 사이트 일괄 QA</button>
       </Header>
 
       <div className="mb-4 grid grid-cols-2 gap-2.5 min-[1100px]:grid-cols-4">

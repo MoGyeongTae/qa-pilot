@@ -8,7 +8,9 @@ import { ThemePicker } from '../components/ThemePicker';
 const PROVIDERS: Record<ProviderKind, string> = { anthropic: 'Anthropic (Claude)', gemini: 'Google (Gemini)', openai: 'OpenAI / OpenAI 호환 (Ollama 등)' };
 
 export function SettingsScreen() {
-  const { app, attempt, notify } = useStore();
+  const app = useStore((s) => s.app);
+  const attempt = useStore((s) => s.attempt);
+  const notify = useStore((s) => s.notify);
   const [s, setS] = useState<Settings>(app!.settings);
   const [key, setKey] = useState('');
   const [testing, setTesting] = useState(false);

@@ -2,12 +2,12 @@ import { Fragment, useState } from 'react';
 import type { CaseInput, CaseView, SiteDetail, ViewportKind } from '../../../shared/api';
 import { api, useStore } from '../store';
 import { CHANGE, ChangeSummary, ChangeTag, InfoBadge, ModeTag, Pill, PlainTag, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
-import { ago, ENV_LABEL, Field, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
+import { ago, ENV_LABEL, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
 import { CachePanel, isCached } from '../components/CachePanel';
 import { SiteForm } from '../components/SiteForm';
 
 function CaseEditor({ item, onClose }: { item: CaseView; onClose: () => void }) {
-  const { attempt } = useStore();
+  const attempt = useStore((s) => s.attempt);
   const [v, setV] = useState<CaseInput>({ title: item.title, steps: item.steps, expected: item.expected, path: item.path });
   return (
     <Modal title={`${item.code} 편집`} onClose={onClose}>
@@ -37,7 +37,14 @@ function CacheTag({ item, viewports, open, onClick }: { item: CaseView; viewport
 }
 
 export function Workspace({ site }: { site: SiteDetail }) {
-  const { app, envId, setEnv, run, attempt, notify, openResult, openSite } = useStore();
+  const app = useStore((s) => s.app);
+  const envId = useStore((s) => s.envId);
+  const running = useStore((s) => s.run !== null);
+  const setEnv = useStore((s) => s.setEnv);
+  const attempt = useStore((s) => s.attempt);
+  const notify = useStore((s) => s.notify);
+  const openResult = useStore((s) => s.openResult);
+  const openSite = useStore((s) => s.openSite);
   const [viewport, setViewport] = useState<ViewportKind | 'both'>(app!.settings.defaultViewport);
   const [headed, setHeaded] = useState(app!.settings.headed);
   const [title, setTitle] = useState('');
@@ -70,8 +77,8 @@ export function Workspace({ site }: { site: SiteDetail }) {
     <>
       <Header title={<><SiteIcon site={site} size={20} />{site.name}<button className="text-xs font-normal text-dim hover:text-fg" aria-label="사이트 설정" onClick={() => setSiteForm(true)}>✎</button></>}
         sub={<>{env?.url} · {site.lastRunAt ? `최근 실행 ${ago(site.lastRunAt)}` : '아직 실행하지 않음'}{site.scan && ` · 스캔 ${site.scan.pages}페이지`}</>}>
-        <button className="btn btn-sm" disabled={!!busy || !!run} onClick={() => void rescan()}>🔍 {busy === 'scan' ? '스캔 중...' : 'URL 재스캔'}</button>
-        <button className="btn btn-primary btn-sm" disabled={!!run || !env || !selected.length} onClick={() => void start()}>▶ 선택 실행 ({selected.length})</button>
+        <button className="btn btn-sm" disabled={!!busy || running} onClick={() => void rescan()}>🔍 {busy === 'scan' ? '스캔 중...' : 'URL 재스캔'}</button>
+        <button className="btn btn-primary btn-sm" disabled={running || !env || !selected.length} onClick={() => void start()}>▶ 선택 실행 ({selected.length})</button>
       </Header>
 
       <div className="card mb-3.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
@@ -83,7 +90,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
             <option value="pc">{VIEWPORT_LABEL.pc}</option><option value="mobile">{VIEWPORT_LABEL.mobile}</option><option value="both">PC + 모바일 모두</option>
           </select>
           {env?.sessionAt
-            ? <InfoBadge title={new Date(env.sessionAt).toLocaleString('ko-KR')}>🔐 로그인 세션 저장됨 <button aria-label="세션 삭제" onClick={() => void attempt(() => api.clearSession({ envId: env.id }))}>✕</button></InfoBadge>
+            ? <InfoBadge title={formatDateTime(env.sessionAt)}>🔐 로그인 세션 저장됨 <button aria-label="세션 삭제" onClick={() => void attempt(() => api.clearSession({ envId: env.id }))}>✕</button></InfoBadge>
             : <InfoBadge>🔓 비로그인</InfoBadge>}
           {env?.kind === 'prod' && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
         </div>
@@ -91,7 +98,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 text-[11px]">
             <input type="checkbox" checked={headed} onChange={(e) => setHeaded(e.target.checked)} />브라우저 보며 실행 (Headed)
           </label>
-          <button className="btn btn-sm" disabled={!env || !!login || !!run} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionAt ? '세션 갱신' : '로그인 세션 저장'}</button>
+          <button className="btn btn-sm" disabled={!env || !!login || running} onClick={() => void attempt(() => api.startLogin({ envId: env!.id }))}>{env?.sessionAt ? '세션 갱신' : '로그인 세션 저장'}</button>
         </div>
       </div>
 
@@ -140,7 +147,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
                   <CacheTag item={c} viewports={viewports} open={openCache === c.id} onClick={() => setOpenCache(openCache === c.id ? null : c.id)} />
                   {c.latest?.change && (
                     <ChangeTag change={c.latest.change.kind} aria-label={`${c.code} ${CHANGE[c.latest.change.kind].label}`} onClick={() => void openResult(c.latest!.change!.resultId)}
-                      title={`${ENV_LABEL[c.latest.change.envKind]} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${new Date(c.latest.change.baselineAt).toLocaleString('ko-KR')} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`} />
+                      title={`${ENV_LABEL[c.latest.change.envKind]} · ${VIEWPORT_LABEL[c.latest.change.viewport]} · ${c.latest.change.baselineAt ? `${formatDateTime(c.latest.change.baselineAt)} 결과와 비교` : CHANGE[c.latest.change.kind].hint}`} />
                   )}
                   {c.latest
                     ? <ResultBadge status={c.latest.status} title={ago(c.latest.startedAt)} onClick={() => void openResult(c.latest!.id)}>{STATUS[c.latest.status].label} · 보기</ResultBadge>

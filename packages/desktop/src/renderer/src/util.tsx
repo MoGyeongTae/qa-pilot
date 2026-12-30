@@ -14,6 +14,8 @@ export function percent(n: number, total: number, digits = 1): number {
 export const VIEWPORT_SHORT: Record<ViewportKind, string> = { pc: 'PC', mobile: '모바일' };
 export const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 
+export const formatDateTime = (ms: number) => new Date(ms).toLocaleString('ko-KR');
+
 export function ago(ms: number | null): string {
   if (!ms) return '실행 기록 없음';
   const min = Math.floor((Date.now() - ms) / 60_000);

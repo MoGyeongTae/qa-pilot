@@ -11,7 +11,12 @@ const STEPS = [
 const globs = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 
 export function Zero() {
-  const { scan, app, attempt, notify, openSite, go } = useStore();
+  const scan = useStore((s) => s.scan);
+  const app = useStore((s) => s.app);
+  const attempt = useStore((s) => s.attempt);
+  const notify = useStore((s) => s.notify);
+  const openSite = useStore((s) => s.openSite);
+  const go = useStore((s) => s.go);
   const [url, setUrl] = useState('');
   const [include, setInclude] = useState('');
   const [exclude, setExclude] = useState('');
