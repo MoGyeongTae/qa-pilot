@@ -3,7 +3,7 @@ import type { Locator } from 'playwright';
 import { AbortedError, abortReason } from './abort.js';
 import { fromRelativePath, isAssertion, isMutation, matchesUrl } from './cache.js';
 import { storeProblem } from './compiler.js';
-import { buildHealRequest, elementProblem, parseHealAnswer } from './healer.js';
+import { buildHealRequest, elementProblem, FORCE_AI, parseHealAnswer } from './healer.js';
 import type { LlmProvider } from './llm/index.js';
 import { captureLocator, describeLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
 import { redactText, redactUrl, truncate } from './redact.js';
@@ -139,7 +139,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
     if (this.hasHardError) return '이미 5xx 응답이나 미처리 예외가 있어 자가복구하지 않았습니다.';
     const last = this.cache.steps.slice(0, index).findLastIndex((s, i) => i > 0 && isMutation(s.action));
     if (last > 0 && this.apiFailedSince(last + 1)) return '앞선 조작 뒤에 API 요청이 실패해 자가복구하지 않았습니다.';
-    if (this.heals.length >= MAX_HEALS) return `자가복구는 한 번 실행할 때 ${MAX_HEALS}스텝까지만 시도합니다. 화면이 의도적으로 바뀐 것이면 "AI로 강제 재실행"으로 캐시를 새로 만드세요.`;
+    if (this.heals.length >= MAX_HEALS) return `자가복구는 한 번 실행할 때 ${MAX_HEALS}스텝까지만 시도합니다. ${FORCE_AI}`;
     return isAllowedUrl(this.page.url(), this.allowed) ? null : '등록된 사이트 밖의 화면이라 자가복구하지 않았습니다.';
   }
 
@@ -168,11 +168,11 @@ export class CachedRunner extends CaseSession<HealOptions> {
         heal.error = '기존 요소가 늦게 나타나 바꾸지 않았습니다.';
         return late;
       }
-      if (!answer.ref) throw new Error('AI가 대신할 요소를 찾지 못했습니다.');
+      if (!answer.ref) throw new Error(`AI가 대신할 요소를 찾지 못했습니다. ${FORCE_AI}`);
       const marker = `[ref=${answer.ref}]`;
       const element = page.getByRef(answer.ref);
       if (!screen.includes(marker) || (await element.count()) !== 1) throw new Error('AI가 화면에 없는 요소를 골랐습니다.');
-      const problem = await elementProblem(element, step, screen.split('\n').findLast((l) => l.includes(marker)) ?? '');
+      const problem = await elementProblem(element, step, screen, marker);
       if (problem) throw new Error(problem);
       const after = await captureLocator(page, element, marker);
       if (!after) throw new Error('새 요소를 다시 찾을 수 있는 방법이 없습니다.');
