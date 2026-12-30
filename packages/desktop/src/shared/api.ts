@@ -1,7 +1,7 @@
-import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, HealRecord, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
 import type { ThemeId } from './themes';
 
-export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StepRecord, ViewportKind };
+export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, EnvKind, ExecutionMode, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
 export type ResultStatus = CaseStatus | 'running';
 
 export interface EnvView {
@@ -26,6 +26,8 @@ export interface LatestResult {
   id: number;
   status: ResultStatus;
   startedAt: number;
+  /** 가장 최근 실행에서 직전 완료 결과와 달라진 것. 뷰포트가 여럿이면 가장 중요한 것 하나다. */
+  change: { kind: StatusChange; resultId: number; viewport: ViewportKind; envKind: EnvKind; baselineAt: number | null } | null;
 }
 /** 자가복구 기록. 로케이터는 사람이 읽는 문구로만 넘긴다. */
 export interface HealView extends Omit<HealRecord, 'beforeLocator' | 'afterLocator'> {
@@ -121,6 +123,12 @@ export interface ResultRow {
   executionMode: ExecutionMode;
 }
 export interface ResultDetail extends ResultRow {
+  /** 처음 보여 줄 스텝의 배열 위치 */
+  initialStep: number;
+  /** 등록 사이트로 보낸 fetch/xhr 수. 세지 않은 과거 결과는 null */
+  apiCount: number | null;
+  /** 저장된 스텝이나 진단을 읽을 수 없어 일부를 뺐는지 */
+  damaged: boolean;
   /** 케이스가 삭제되었으면 null */
   caseId: number | null;
   heals: HealView[];
@@ -137,6 +145,43 @@ export interface ResultDetail extends ResultRow {
   startedAt: number;
   /** AI 실행이 통과했지만 캐시하지 않은 이유 */
   cacheNote: string | null;
+}
+/** 비교 기준으로 고를 수 있는 과거 실행 */
+export interface BaselineRun {
+  runId: number;
+  startedAt: number;
+  passed: number;
+  total: number;
+  /** 보고 있는 케이스와 뷰포트의 완료 결과가 있는지 */
+  hasCase: boolean;
+}
+export interface BaselineStep {
+  match: StepMatch;
+  index: number;
+  title: string;
+  url: string;
+  screenshot: string | null;
+}
+export interface ComparisonView {
+  /** 직접 고른 실행. null이면 케이스·뷰포트별 직전 완료 결과와 비교한다. */
+  selectedRunId: number | null;
+  runs: BaselineRun[];
+  /** 이 실행에 속한 결과들의 상태 변화. 표시할 것이 없는 결과는 빠진다. */
+  changes: Record<number, StatusChange>;
+  /** 보고 있는 결과의 비교 대상. 없으면 null */
+  baseline: (ResultComparison & {
+    resultId: number;
+    runId: number;
+    status: ResultStatus;
+    startedAt: number;
+    /** 기준 결과는 완료됐지만 그 실행은 도중에 취소됐는지. 자동 기준에서만 나오고, 직접 고르는 목록에는 없는 실행이다. */
+    runCancelled: boolean;
+    stepCount: number;
+    executionMode: ExecutionMode;
+    llmCalls: number;
+    /** 현재 스텝과 같은 순서. 기준에 기록된 스텝이 없으면 null */
+    steps: (BaselineStep | null)[];
+  }) | null;
 }
 export interface CliSettings {
   preset: CliPreset;
@@ -244,6 +289,8 @@ export interface Api {
   listRuns(): Promise<RunView[]>;
   getRun(a: { runId: number }): Promise<RunView>;
   getResult(a: { resultId: number }): Promise<ResultDetail>;
+  /** baselineRunId가 null이면 자동 기준. 같은 사이트·환경의 과거 완료 실행이 아니면 거부한다. */
+  getComparison(a: { resultId: number; baselineRunId: number | null }): Promise<ComparisonView>;
   startLogin(a: { envId: number }): Promise<void>;
   finishLogin(a: { save: boolean }): Promise<void>;
   clearSession(a: { envId: number }): Promise<void>;
@@ -259,7 +306,7 @@ export interface Api {
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'setCasesEnabled',
-  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'startLogin', 'finishLogin',
+  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'startRun', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'startLogin', 'finishLogin',
   'clearSession', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 

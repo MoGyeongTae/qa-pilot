@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
-import { DEFAULT_MODELS, describeLocator, formatCode, hostKey, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type CaseRunResult, type CrawlResult, type EnvKind, type ExecutionMode, type HealRecord, type QaSpec, type QaSuite, type ViewportKind } from '@qa-pilot/core';
-import type { CachePreview, CacheView, CaseInput, FailureView, HealView, PendingHealView, PendingHealItem, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
+import { compareResults, DEFAULT_MODELS, describeLocator, formatCode, hostKey, initialStep, isFirstScreenOnly, matchStep, mostNotable, parseCaseCache, specHash, statusChange, usableCache, type CaseCache, type CaseRunResult, type Comparable, type CrawlResult, type Diagnostic, type EnvKind, type ExecutionMode, type HealRecord, type QaSpec, type QaSuite, type StatusChange, type StepRecord, type ViewportKind } from '@qa-pilot/core';
+import type { BaselineRun, CachePreview, CacheView, CaseInput, ComparisonView, FailureView, HealView, LatestResult, PendingHealView, PendingHealItem, ResultDetail, ResultRow, RunView, Settings, SiteDetail, SiteSummary, SuiteView } from '../shared/api';
 import { isThemeId, type ThemeId } from '../shared/themes';
 
 /** 스키마 변경은 배열 끝에 추가한다. 적용된 개수를 user_version으로 관리한다. */
@@ -73,6 +73,11 @@ const MIGRATIONS: (string | ((db: Database.Database) => void))[] = [
     const columns = db.pragma('table_info(run_results)') as { name: string }[];
     if (!columns.some((c) => c.name === 'heals_json')) db.exec('ALTER TABLE run_results ADD COLUMN heals_json TEXT');
   },
+  // v0.2 A-3: 실행 중 API 요청 수. 과거 결과는 세지 않았으므로 0이 아니라 NULL로 남긴다. 여러 번 실행해도 결과가 같다.
+  (db) => {
+    const columns = db.pragma('table_info(run_results)') as { name: string }[];
+    if (!columns.some((c) => c.name === 'api_count')) db.exec('ALTER TABLE run_results ADD COLUMN api_count INTEGER');
+  },
 ];
 
 const VIEWPORTS: ViewportKind[] = ['pc', 'mobile'];
@@ -101,6 +106,20 @@ const LATEST = `
     FROM run_results r JOIN test_cases c ON c.id = r.case_id JOIN test_suites t ON t.id = c.suite_id JOIN sites s ON s.id = t.site_id
     WHERE r.status NOT IN ('running', 'cancelled')
   ) WHERE rn = 1`;
+
+/** 취소되었거나 실행 중인 기록은 비교 기준이 되지 않는다. */
+const COMPLETED = `b.status NOT IN ('running', 'cancelled')`;
+/**
+ * 결과 r(실행 cur)의 자동 비교 기준. 리포트와 워크스페이스가 같은 기준을 쓰도록 여기서만 정한다.
+ * 실행 중인 실행은 아직 이전 실행이 아니므로 빼고, 취소된 실행이라도 그 안에서 완료한 결과는 쓴다.
+ */
+const AUTO_BASELINE = `(
+  SELECT b.id FROM run_results b JOIN test_runs t ON t.id = b.run_id
+  WHERE b.case_id = r.case_id AND b.viewport = r.viewport AND ${COMPLETED} AND b.run_id < r.run_id
+    AND t.site_id = cur.site_id AND t.env_kind = cur.env_kind AND t.status <> 'running' ORDER BY b.id DESC LIMIT 1)`;
+/** 직접 고른 실행의 같은 케이스·뷰포트. 고를 수 있는 실행인지는 먼저 확인한다. */
+const CHOSEN_BASELINE = `(
+  SELECT b.id FROM run_results b WHERE b.run_id = :chosen AND b.case_id = r.case_id AND b.viewport = r.viewport AND ${COMPLETED} ORDER BY b.id DESC LIMIT 1)`;
 
 export class Store {
   private db: Database.Database;
@@ -186,20 +205,40 @@ export class Store {
   getSite(id: number): SiteDetail {
     const summary = this.summary(id);
     const row = this.one<{ last_env_id: number | null; scan_json: string | null; scanned_at: number | null }>('SELECT last_env_id, scan_json, scanned_at FROM sites WHERE id = ?', id)!;
-    const latest = new Map(this.all<{ case_id: number; id: number; status: ResultRow['status']; started_at: number }>(`SELECT * FROM (${LATEST}) WHERE sid = ?`, id).map((r) => [r.case_id, r]));
+    const latest = this.latestResults(id);
     const suites: SuiteView[] = this.all<{ id: number; name: string }>('SELECT id, name FROM test_suites WHERE site_id = ? ORDER BY sort, id', id).map((s) => ({
       ...s,
       cases: this.all<any>('SELECT * FROM test_cases WHERE suite_id = ? ORDER BY sort, id', s.id).map((c) => {
-        const l = latest.get(c.id);
         return {
           id: c.id, suiteId: s.id, code: c.code, title: c.title, steps: c.steps, expected: c.expected, path: c.path, enabled: !!c.enabled,
-          latest: l ? { id: l.id, status: l.status, startedAt: l.started_at } : null,
+          latest: latest.get(c.id) ?? null,
           caches: VIEWPORTS.map((v) => this.cacheView(c, v)),
         };
       }),
     }));
     const scan = row.scan_json ? (JSON.parse(row.scan_json) as Pick<CrawlResult, 'map' | 'stats'>) : null;
     return { ...summary, lastEnvId: this.defaultEnv(id)?.id ?? null, scan: scan ? { at: row.scanned_at!, ...scan.stats } : null, suites };
+  }
+  /** 케이스별 최근 결과와 상태 변화. 케이스가 많아도 쿼리는 한 번이고, 기록 전체에서는 JSON 뒤에 저장된 열을 읽지 않는다. 최근 결과를 고르는 순서는 LATEST와 같다. */
+  private latestResults(siteId: number): Map<number, LatestResult> {
+    const rows = this.all<{ id: number; case_id: number; viewport: ViewportKind; status: ResultRow['status']; started_at: number; env_kind: EnvKind; prev_status: ResultRow['status'] | null; prev_at: number | null }>(`
+      SELECT x.*, p.status prev_status, p.started_at prev_at FROM (
+        SELECT r.id, r.case_id, r.viewport, r.status, r.started_at, cur.env_kind, ${AUTO_BASELINE} prev_id
+        FROM (
+          SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
+          WHERE t.site_id = ? AND b.case_id IS NOT NULL AND ${COMPLETED}
+        ) l JOIN run_results r ON r.id = l.id JOIN test_runs cur ON cur.id = r.run_id WHERE l.run_id = l.last_run
+      ) x LEFT JOIN run_results p ON p.id = x.prev_id ORDER BY (x.status = 'passed'), x.id DESC`, siteId);
+    const byCase = new Map<number, typeof rows>();
+    for (const r of rows) byCase.set(r.case_id, [...(byCase.get(r.case_id) ?? []), r]);
+    return new Map([...byCase].map(([caseId, results]) => {
+      const { id, status, started_at } = results[0]!;
+      const top = mostNotable(results.map((r) => ({ ...r, change: statusChange(r.status, r.prev_status) })))!;
+      return [caseId, {
+        id, status, startedAt: started_at,
+        change: top.change && { kind: top.change, resultId: top.id, viewport: top.viewport, envKind: top.env_kind, baselineAt: top.prev_at },
+      }];
+    }));
   }
   getScanMap(siteId: number): CrawlResult['map'] | null {
     const row = this.one<{ scan_json: string | null }>('SELECT scan_json FROM sites WHERE id = ?', siteId);
@@ -417,7 +456,7 @@ export class Store {
     const row = this.healRow(c.id, viewport);
     if (!row || 'problem' in this.checkHeal(row, c, viewport)) return null;
     const r = this.one<{ run_id: number; steps_json: string; heals_json: string | null; env_kind: EnvKind }>('SELECT r.run_id, r.steps_json, r.heals_json, t.env_kind FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', row.result_id);
-    const items = r ? healViews(r.heals_json, r.steps_json).filter((h) => h.afterText) : [];
+    const items = r ? healViews(r.heals_json, r.steps_json).items.filter((h) => h.afterText) : [];
     return r && items.length ? { resultId: row.result_id, runId: r.run_id, envKind: r.env_kind, createdAt: row.created_at, items } : null;
   }
   pendingHeals(): PendingHealItem[] {
@@ -477,8 +516,8 @@ export class Store {
     })();
   }
   private finishResult(id: number, r: CaseRunResult, cacheNote: string | null) {
-    this.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ?, execution_mode = ?, cache_note = ?, heals_json = ? WHERE id = ?`,
-      r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, r.executionMode, cacheNote, r.heals ? JSON.stringify(r.heals) : null, id);
+    this.exec(`UPDATE run_results SET status = ?, summary = ?, ai_verdict = ?, steps_json = ?, diagnostics_json = ?, duration_ms = ?, input_tokens = ?, output_tokens = ?, llm_calls = ?, execution_mode = ?, cache_note = ?, heals_json = ?, api_count = ? WHERE id = ?`,
+      r.status, r.summary, r.aiVerdict ?? null, JSON.stringify(r.steps), JSON.stringify(r.diagnostics), r.durationMs, r.usage.inputTokens, r.usage.outputTokens, r.usage.llmCalls, r.executionMode, cacheNote, r.heals ? JSON.stringify(r.heals) : null, r.apiCount ?? null, id);
   }
   private setRunModel(runId: number, model: string) { this.exec('UPDATE test_runs SET model = ? WHERE id = ?', model, runId); }
 
@@ -498,9 +537,59 @@ export class Store {
     const r = this.one<any>('SELECT * FROM run_results WHERE id = ?', id);
     if (!r) throw new Error('결과를 찾을 수 없습니다.');
     const c = r.case_id === null ? undefined : this.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', r.case_id);
+    const { items: heals, damaged: healsDamaged } = healViews(r.heals_json, r.steps_json);
+    const healPending = !!c && this.pendingHeal(c, r.viewport)?.resultId === id;
+    const steps = readList(r.steps_json, isStep);
+    const diagnostics = readList(r.diagnostics_json, isDiagnostic);
     return {
-      ...toRow(r), caseId: r.case_id, heals: healViews(r.heals_json, r.steps_json), healPending: !!c && this.pendingHeal(c, r.viewport)?.resultId === id, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: JSON.parse(r.steps_json), diagnostics: JSON.parse(r.diagnostics_json),
+      ...toRow(r), caseId: r.case_id, heals, healPending, runId: r.run_id, summary: r.summary, aiVerdict: r.ai_verdict, steps: steps.items, diagnostics: diagnostics.items, damaged: steps.damaged || diagnostics.damaged || healsDamaged,
+      initialStep: initialStep(r.status, steps.items, healPending ? heals.find((h) => h.afterText)?.stepIndex : undefined), apiCount: r.api_count,
       inputTokens: r.input_tokens, outputTokens: r.output_tokens, llmCalls: r.llm_calls, startedAt: r.started_at, cacheNote: r.cache_note,
+    };
+  }
+
+  // ── 회귀 비교 ──
+  /** 같은 사이트·환경에서 이 실행보다 먼저 끝까지 실행한 것. (사이트, 환경 종류)는 유일하므로 환경 id와 같은 뜻이고, 환경을 지워도 남는다. */
+  private baselineRuns(run: { id: number; site_id: number; env_kind: EnvKind }, r: { case_id: number | null; viewport: ViewportKind }): BaselineRun[] {
+    return this.all<{ runId: number; startedAt: number; passed: number; total: number; hasCase: number }>(`
+      SELECT t.id runId, t.started_at startedAt, SUM(b.status = 'passed') passed, COUNT(*) total,
+        MAX(b.case_id IS ? AND b.case_id IS NOT NULL AND b.viewport = ? AND ${COMPLETED}) hasCase
+      FROM test_runs t JOIN run_results b ON b.run_id = t.id
+      WHERE t.site_id = ? AND t.env_kind = ? AND t.id < ? AND t.status = 'done' GROUP BY t.id ORDER BY t.id DESC`, r.case_id, r.viewport, run.site_id, run.env_kind, run.id)
+      .map((x) => ({ ...x, hasCase: !!x.hasCase }));
+  }
+  /** baselineRunId가 null이면 케이스·뷰포트별 직전 완료 결과, 아니면 그 실행의 결과와 비교한다. */
+  getComparison(resultId: number, baselineRunId: number | null): ComparisonView {
+    const current = this.one<any>('SELECT * FROM run_results WHERE id = ?', resultId);
+    if (!current) throw new Error('결과를 찾을 수 없습니다.');
+    const run = this.one<{ id: number; site_id: number; env_kind: EnvKind; base_url: string }>('SELECT * FROM test_runs WHERE id = ?', current.run_id)!;
+    const runs = this.baselineRuns(run, current);
+    if (baselineRunId !== null && !runs.some((x) => x.runId === baselineRunId)) throw new Error('비교 기준으로 쓸 수 없는 실행입니다. 같은 사이트·환경에서 이 실행보다 먼저 완료한 실행만 고를 수 있습니다.');
+    const pairs = this.all<{ id: number; case_id: number | null; status: ResultRow['status']; base_id: number | null; base_status: ResultRow['status'] | null }>(`
+      SELECT p.id, p.case_id, p.status, p.base_id, x.status base_status FROM (
+        SELECT r.id, r.case_id, r.status, ${baselineRunId === null ? AUTO_BASELINE : CHOSEN_BASELINE} base_id
+        FROM run_results r JOIN test_runs cur ON cur.id = r.run_id WHERE r.run_id = :run) p LEFT JOIN run_results x ON x.id = p.base_id`,
+      { run: run.id, ...(baselineRunId === null ? {} : { chosen: baselineRunId }) });
+    const changes: Record<number, StatusChange> = {};
+    for (const p of pairs) {
+      // 삭제된 케이스는 어느 과거 결과가 같은 케이스인지 알 수 없으므로 신규라고 하지 않는다.
+      const change = statusChange(p.status, p.base_status ?? (baselineRunId === null && p.case_id !== null ? null : 'none'));
+      if (change) changes[p.id] = change;
+    }
+    const baseId = pairs.find((p) => p.id === resultId)?.base_id;
+    const base = baseId && current.status !== 'running' ? this.one<any>('SELECT r.*, t.base_url, t.status run_status FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', baseId) : undefined;
+    if (!base) return { selectedRunId: baselineRunId, runs, changes, baseline: null };
+    const now = toComparable({ ...current, base_url: run.base_url });
+    const before = toComparable(base);
+    return {
+      selectedRunId: baselineRunId, runs, changes,
+      baseline: {
+        ...compareResults(now, before), resultId: base.id, runId: base.run_id, status: base.status, startedAt: base.started_at, stepCount: before.steps.length, executionMode: base.execution_mode, llmCalls: base.llm_calls, runCancelled: base.run_status === 'cancelled',
+        steps: now.steps.map((s) => {
+          const m = matchStep(s, before.steps);
+          return m && { match: m.match, index: m.step.index, title: m.step.title, url: m.step.url, screenshot: m.step.screenshot ?? null };
+        }),
+      },
     };
   }
   latestResultId(): number | null {
@@ -518,16 +607,37 @@ function toRow(r: any): ResultRow {
   return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode };
 }
 
+/** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */
+function readList<T>(json: string, valid: (v: any) => v is T): { items: T[]; damaged: boolean } {
+  try {
+    const all: unknown = JSON.parse(json);
+    if (!Array.isArray(all)) return { items: [], damaged: true };
+    const items = all.filter((v) => !!v && valid(v));
+    return { items, damaged: items.length !== all.length };
+  } catch {
+    return { items: [], damaged: true };
+  }
+}
+const isStep = (v: any): v is StepRecord => Number.isInteger(v.index) && typeof v.title === 'string' && typeof v.action?.type === 'string'
+  && Number.isFinite(v.durationMs) && typeof v.url === 'string' && (v.status === 'ok' || v.status === 'error');
+const isHeal = (v: any): v is HealRecord => Number.isInteger(v.stepIndex) && typeof v.intent === 'string' && typeof v.beforeText === 'string';
+const isDiagnostic = (v: any): v is Diagnostic => typeof v.kind === 'string' && typeof v.message === 'string' && Number.isInteger(v.stepIndex);
+
+function toComparable(r: any): Comparable {
+  const diagnostics = readList(r.diagnostics_json, isDiagnostic);
+  return {
+    status: r.status, steps: readList(r.steps_json, isStep).items, diagnostics: diagnostics.damaged ? null : diagnostics.items, durationMs: r.duration_ms, apiCount: r.api_count,
+    executionMode: r.execution_mode, llmCalls: r.llm_calls, specHash: r.spec_hash, baseUrl: r.base_url,
+  };
+}
+
 interface HealRow { result_id: number; format_version: number; spec_hash: string; base_steps_json: string; steps_json: string; created_at: number }
 
-/** 복구 기록에 그 스텝이 끝난 뒤의 스크린샷을 붙인다. 읽을 수 없으면 빈 배열. */
-function healViews(healsJson: string | null, stepsJson: string): HealView[] {
-  try {
-    const steps = JSON.parse(stepsJson) as { index: number; screenshot?: string }[];
-    return (JSON.parse(healsJson ?? '[]') as HealRecord[]).map(({ beforeLocator: _b, afterLocator: _a, ...h }) => ({ ...h, stepShot: steps.find((s) => s.index === h.stepIndex)?.screenshot ?? null }));
-  } catch {
-    return [];
-  }
+/** 복구 기록에 그 스텝이 끝난 뒤의 스크린샷을 붙인다. 읽을 수 없는 항목은 빼고 damaged로 알린다. NULL은 복구를 시도하지 않은 것이라 손상이 아니다. */
+function healViews(healsJson: string | null, stepsJson: string): { items: HealView[]; damaged: boolean } {
+  const steps = readList(stepsJson, isStep).items;
+  const heals = readList(healsJson ?? '[]', isHeal);
+  return { damaged: heals.damaged, items: heals.items.map(({ beforeLocator: _b, afterLocator: _a, ...h }) => ({ ...h, stepShot: steps.find((s) => s.index === h.stepIndex)?.screenshot ?? null })) };
 }
 
 /** steps_json이 깨져 있으면 그대로 넘겨 검증에서 걸러지게 한다. */

@@ -129,6 +129,7 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     listRuns: () => store.listRuns(),
     getRun: (a) => store.getRun(id(obj(a).runId)),
     getResult: (a) => store.getResult(id(obj(a).resultId)),
+    getComparison: (a) => { const o = obj(a); return store.getComparison(id(o.resultId), o.baselineRunId === null ? null : id(o.baselineRunId)); },
     startLogin: (a) => service.startLogin(id(obj(a).envId)),
     finishLogin: (a) => service.finishLogin(bool(obj(a).save)),
     clearSession: (a) => service.clearSession(id(obj(a).envId)),
