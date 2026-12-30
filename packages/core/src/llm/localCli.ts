@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CliFormatError, parseStructured, toolCallSchema, unescapeAt } from './cliParse.js';
+import { CliFormatError, parseStructured, unescapeAt } from './cliParse.js';
 import { checkCliModel, CLI_CALLS, findCli, type CliPreset, type CliUsage } from './cliPresets.js';
 import { checkExecutable, killAllCli, runCli, safeDetail } from './cliProcess.js';
+import { toolCallSchema } from './structured.js';
 import { LlmError, type ChatMessage, type JsonSchema, type LlmProvider, type LlmRequest, type LlmResponse } from './types.js';
 
 export interface LocalCliConfig {

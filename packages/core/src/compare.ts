@@ -11,7 +11,7 @@ type Status = CaseStatus | 'running';
 export type StatusChange = 'new_failure' | 'now_passing' | 'still_failing' | 'first' | 'no_target';
 
 /** 끝까지 판정이 난 결과인지. 취소되었거나 실행 중인 기록은 비교하지 않는다. */
-export const isCompleted = (status: Status): boolean => status !== 'running' && status !== 'cancelled';
+const isCompleted = (status: Status): boolean => status !== 'running' && status !== 'cancelled';
 
 /** baseline이 null이면 과거 완료 기록이 없는 것, 'none'이면 비교 대상이 없는 것이다. 표시할 변화가 없으면 null. */
 export function statusChange(current: Status, baseline: Status | 'none' | null): StatusChange | null {

@@ -1,4 +1,5 @@
 import type { BrowserContext, Page, Request } from 'playwright';
+import { raceTimeout } from './abort.js';
 import { redactBody, redactText, redactUrl, truncate } from './redact.js';
 import type { Diagnostic } from './types.js';
 import { isAllowedUrl } from './url.js';
@@ -157,7 +158,7 @@ export class ErrorCollector {
   async drain(timeoutMs = 1000): Promise<Diagnostic[]> {
     for (const [request, start] of this.started) this.slow(request, start, true);
     this.started.clear();
-    await Promise.race([Promise.allSettled([...this.pending]), new Promise((r) => setTimeout(r, timeoutMs))]);
+    await raceTimeout(Promise.allSettled([...this.pending]), timeoutMs, undefined);
     return this.entries;
   }
 }
@@ -165,4 +166,8 @@ export class ErrorCollector {
 /** AI가 통과라고 해도 실패로 봐야 하는 오류: 등록 사이트의 미처리 예외와 5xx. */
 export function isHardError(d: Diagnostic): boolean {
   return d.firstParty && (d.kind === 'pageerror' || (d.kind === 'http' && (d.status ?? 0) >= 500));
+}
+/** 통과를 실패로 뒤집을 오류. 설정에서 끄면(false) 없고, 정하지 않으면 켠 것으로 본다. */
+export function hardErrorsOf(diagnostics: readonly Diagnostic[], failOnHardErrors: boolean | undefined): Diagnostic[] {
+  return (failOnHardErrors ?? true) ? diagnostics.filter(isHardError) : [];
 }

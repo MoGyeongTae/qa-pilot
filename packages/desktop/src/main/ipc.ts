@@ -1,6 +1,6 @@
-import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS } from '@qa-pilot/core';
+import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, redactText } from '@qa-pilot/core';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { API_METHODS, type Api, type Envelope, type EnvKind, type ProviderKind, type Settings, type ViewportKind } from '../shared/api';
+import { API_METHODS, ENV_KINDS, PROVIDERS, VIEWPORT_KINDS, type Api, type Envelope, type ProviderKind, type Settings } from '../shared/api';
 import { THEME_IDS } from '../shared/themes';
 import type { Service } from './service';
 import { applyTheme } from './theme';
@@ -24,11 +24,8 @@ const text = (v: unknown, max: number, label: string, required = false): string 
 const bool = (v: unknown): boolean => (typeof v === 'boolean' ? v : bad('boolean'));
 const oneOf = <T extends string>(v: unknown, values: readonly T[]): T => (values.includes(v as T) ? (v as T) : bad(String(v)));
 const list = <T>(v: unknown, max: number, f: (x: unknown) => T): T[] => (Array.isArray(v) && v.length <= max ? v.map(f) : bad('목록'));
-const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
-const VIEWPORTS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
-const KINDS = ['local', 'staging', 'prod'] as const satisfies readonly EnvKind[];
 const cliPath = (v: unknown) => { const p = text(v, 1000, 'CLI 경로'); return p ? checkExecutable(p) : ''; };
-const envs = (v: unknown) => list(v, 3, (e) => { const o = obj(e); return { kind: oneOf(o.kind, KINDS), url: text(o.url, 2000, 'URL', true) }; });
+const envs = (v: unknown) => list(v, 3, (e) => { const o = obj(e); return { kind: oneOf(o.kind, ENV_KINDS), url: text(o.url, 2000, 'URL', true) }; });
 
 function settings(v: unknown): Settings {
   const o = obj(v);
@@ -58,7 +55,7 @@ function settings(v: unknown): Settings {
     slowApiMs: int(o.slowApiMs, 100, 60_000, '지연 API 기준'),
     failOnHardErrors: bool(o.failOnHardErrors),
     selfHealingEnabled: bool(o.selfHealingEnabled),
-    defaultViewport: oneOf(o.defaultViewport, VIEWPORTS),
+    defaultViewport: oneOf(o.defaultViewport, VIEWPORT_KINDS),
     headed: bool(o.headed),
     crawlDepth: int(o.crawlDepth, 0, 5, '스캔 깊이'),
     crawlPages: int(o.crawlPages, 1, 100, '스캔 페이지 수'),
@@ -70,7 +67,7 @@ type Handlers = { [K in keyof Api]: (arg: unknown, win: BrowserWindow) => Return
 export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (url: string) => boolean) {
   const { store } = service;
   const changed = (win: BrowserWindow) => win.webContents.send('qa-event:changed', {});
-  const heal = (a: unknown) => { const o = obj(a); return [id(o.caseId), oneOf(o.viewport, VIEWPORTS), o.resultId === undefined ? undefined : id(o.resultId)] as const; };
+  const heal = (a: unknown) => { const o = obj(a); return [id(o.caseId), oneOf(o.viewport, VIEWPORT_KINDS), o.resultId === undefined ? undefined : id(o.resultId)] as const; };
   const siteId = (a: unknown) => id(obj(a).siteId);
 
   const handlers: Handlers = {
@@ -120,7 +117,7 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
     },
     startRun: (a) => {
       const o = obj(a);
-      const viewports = [...new Set(list(o.viewports, 2, (v) => oneOf(v, VIEWPORTS)))];
+      const viewports = [...new Set(list(o.viewports, 2, (v) => oneOf(v, VIEWPORT_KINDS)))];
       if (!viewports.length) bad('뷰포트');
       return service.startRun(id(o.siteId), id(o.envId), list(o.caseIds, 2000, id), viewports, bool(o.headed), o.forceAi === undefined ? false : bool(o.forceAi));
     },
@@ -158,7 +155,7 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       try {
         return { ok: true, value: await handlers[method](arg, win) };
       } catch (e) {
-        if (!app.isPackaged) console.error(`[ipc] ${method}: ${(e as Error).message}`);
+        if (!app.isPackaged) console.error(redactText(`[ipc] ${method}: ${(e as Error).message}`));
         return { ok: false, error: (e as Error).message };
       }
     });

@@ -1,6 +1,9 @@
 import type { ToolDef } from './llm/index.js';
 import type { StepActionType } from './types.js';
 
+/** 스냅샷의 요소 ref. 예: e12, iframe 안이면 f1e12 */
+export const REF_PATTERN = /^(f\d+)*e\d+$/;
+
 const intent = { type: 'string', description: '이 스텝에서 하려는 일을 나타내는 짧은 한국어 문구. 예: 지출 추가 버튼 클릭' };
 const ref = { type: 'string', description: '최신 페이지 스냅샷의 요소 ref. 예: e12' };
 
@@ -60,6 +63,6 @@ export function validateToolCall(name: string, args: ToolArgs): string | null {
     if ((Array.isArray(value) ? 'array' : typeof value) !== prop.type) return `${key}는 ${prop.type}이어야 합니다.`;
     if (prop.enum && !prop.enum.includes(value as string)) return `${key}는 ${prop.enum.join(', ')} 중 하나여야 합니다.`;
   }
-  if (typeof args.ref === 'string' && !/^(f\d+)*e\d+$/.test(args.ref)) return 'ref는 스냅샷에 표시된 값(예: e12)이어야 합니다.';
+  if (typeof args.ref === 'string' && !REF_PATTERN.test(args.ref)) return 'ref는 스냅샷에 표시된 값(예: e12)이어야 합니다.';
   return null;
 }

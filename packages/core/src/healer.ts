@@ -1,8 +1,10 @@
 import type { Locator } from 'playwright';
-import { parseStructured } from './llm/cliParse.js';
 import type { LlmRequest } from './llm/index.js';
-import { describeLocator, isSensitiveField, parseAria } from './locator.js';
+import { matchStructured } from './llm/structured.js';
+import { isSensitiveField } from './locator.js';
+import { describeLocator, parseAria } from './locatorText.js';
 import { truncate } from './redact.js';
+import { REF_PATTERN } from './tools.js';
 import type { CachedAction, CachedStep, QaCase } from './types.js';
 
 const ANSWER = {
@@ -47,15 +49,14 @@ export function buildHealRequest(c: Pick<QaCase, 'title' | 'steps' | 'expected'>
 
 /** 형식이 틀리면 던진다. ref가 null이면 맞는 요소가 없다는 뜻이다. */
 export function parseHealAnswer(text: string): { ref: string | null; reason: string } {
-  let a: { status: string; ref: string; reason: string };
-  try {
-    a = parseStructured(text, ANSWER) as typeof a;
-  } catch {
-    throw new Error('AI 응답이 정해진 형식이 아닙니다.');
-  }
-  if (a.status === 'not_found') return { ref: null, reason: a.reason };
-  if (!/^(f\d+)*e\d+$/.test(a.ref)) throw new Error('AI가 요소를 올바르게 지정하지 않았습니다.');
-  return { ref: a.ref, reason: a.reason };
+  const match = matchStructured(text, ANSWER);
+  if (!('value' in match)) throw new Error('AI 응답이 정해진 형식이 아닙니다.');
+  const a = match.value as { status: string; ref: string; reason: string };
+  // 로컬 CLI에는 골뱅이를 \u0040으로 바꿔 보낸다.
+  const reason = a.reason.replaceAll('\\u0040', '@');
+  if (a.status === 'not_found') return { ref: null, reason };
+  if (!REF_PATTERN.test(a.ref)) throw new Error('AI가 요소를 올바르게 지정하지 않았습니다.');
+  return { ref: a.ref, reason };
 }
 
 /** 되돌리기 어려운 일을 하는 요소의 이름. 묶음마다 뜻이 같은 말을 모았다. */

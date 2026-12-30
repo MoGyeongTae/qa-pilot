@@ -128,7 +128,7 @@ export class UrlDeduper {
 }
 
 /** `*`는 한 구간, `**`는 여러 구간. `/admin/**`은 `/admin`에도 맞는다. */
-export function matchPath(pathname: string, glob: string): boolean {
+function matchPath(pathname: string, glob: string): boolean {
   let g = glob.trim();
   if (!g) return false;
   if (!g.startsWith('/')) g = '/' + g;

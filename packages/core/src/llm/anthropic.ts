@@ -3,7 +3,7 @@ import { abortReason } from '../abort.js';
 import { checkBaseUrl, explainStatus } from './http.js';
 import { LlmError, type ChatMessage, type LlmConfig, type LlmProvider, type LlmRequest, type LlmResponse } from './types.js';
 
-export function toAnthropicMessages(messages: ChatMessage[]): Anthropic.MessageParam[] {
+function toAnthropicMessages(messages: ChatMessage[]): Anthropic.MessageParam[] {
   return messages.map((m): Anthropic.MessageParam => {
     if (m.role === 'user') return { role: 'user', content: m.text };
     if (m.role === 'assistant') return { role: 'assistant', content: m.raw as Anthropic.ContentBlockParam[] };

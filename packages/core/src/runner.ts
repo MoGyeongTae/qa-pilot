@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright';
 import { withAbort } from './abort.js';
+import { cachedActionOf } from './actions.js';
 import { isAssertion, matchesUrl, usableCache } from './cache.js';
 import { CachedRunner, type HealOptions } from './cachedRunner.js';
 import { StepCompiler } from './compiler.js';
@@ -52,12 +53,6 @@ export async function runCase(options: RunCaseOptions): Promise<CaseRunResult> {
   if (!provider) throw new Error('AI 연결이 없고 쓸 수 있는 캐시도 없어 실행할 수 없습니다.');
   return new AiRunner({ ...options, provider }).run();
 }
-
-/** 브라우저 도구 이름과 저장하는 동작 이름. 없는 도구는 캐시에 남기지 않는다. */
-const CACHED_ACTION: Partial<Record<StepActionType, CachedAction>> = {
-  navigate: 'goto', click: 'click', fill: 'fill', select_option: 'select', press_key: 'press', reload: 'reload', go_back: 'go_back', scroll: 'scroll', wait: 'wait', set_dialog_policy: 'set_dialog',
-  assert_text_visible: 'assert_text_visible', assert_text_hidden: 'assert_text_hidden', assert_visible: 'assert_visible', assert_url: 'assert_url',
-};
 
 class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   protected readonly mode = 'ai';
@@ -176,7 +171,7 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
     const a = call.args;
     const type = call.name as StepActionType;
     const action: StepAction = { type };
-    const cached = CACHED_ACTION[type];
+    const cached = cachedActionOf(type);
     const title = truncate(typeof a.intent === 'string' && a.intent.trim() ? a.intent.trim() : type, 120);
     const { page, compiler } = this;
     if (cached) compiler.attempt(cached);
