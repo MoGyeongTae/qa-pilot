@@ -1,7 +1,7 @@
 // E2E가 함께 쓰는 틀. 앱 실행과 정리, 자주 쓰는 조작, 캡처를 맡는다. 무엇을 확인하는지는 각 E2E에 둔다.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -30,6 +30,13 @@ export async function poll(f, what, ms = 60_000, every = 100) {
     if (value) return value;
     assert.ok(Date.now() < end, what);
   }
+}
+
+/** dir 아래에서 값이 하나라도 들어 있는 파일. UTF-8, UTF-16, base64(시작 위치 3가지)로 찾는다. 앱을 닫은 뒤에 부른다. 읽지 못한 파일이 있으면 던진다. */
+export function plainFiles(dir, values) {
+  const base64 = (v) => [0, 1, 2].map((n) => Buffer.from(Buffer.concat([Buffer.alloc(n), v]).toString('base64').slice(n ? 4 : 0, -4)));
+  const forms = values.flatMap((s) => [Buffer.from(s), Buffer.from(s, 'utf16le')].flatMap((v) => [v, ...base64(v)]));
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && forms.some((x) => readFileSync(join(f.parentPath, f.name)).includes(x))).map((f) => f.name);
 }
 
 /** fixtures에 있는 과거 버전의 표를 만든다. */
@@ -92,6 +99,14 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
     },
     /** renderer에서 실행한다. 앱의 기능은 window.qa로 부른다. */
     qa: (f, arg) => page.evaluate(f, arg),
+    /** 사람의 로그인을 대신해, 앱이 암호화한 세션 파일에 쿠키를 넣는다. */
+    addCookie: (file, cookie) => app.evaluate(async ({ safeStorage }, [path, c]) => {
+      const fs = process.getBuiltinModule('node:fs');
+      const saved = JSON.parse(fs.readFileSync(path, 'utf8'));
+      const state = JSON.parse((await safeStorage.decryptStringAsync(Buffer.from(saved.data, 'base64'))).result);
+      state.cookies.push(c);
+      fs.writeFileSync(path, JSON.stringify({ ...saved, data: (await safeStorage.encryptStringAsync(JSON.stringify(state))).toString('base64') }));
+    }, [file, cookie]),
     /** 왼쪽 메뉴를 누른다. */
     nav: (item) => page.getByRole('navigation').getByRole('button', { name: item }).click(),
     /** 실행이 끝나고 화면의 진행 표시까지 사라질 때를 기다린다. */
