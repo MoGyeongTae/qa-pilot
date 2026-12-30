@@ -37,6 +37,20 @@ describe.concurrent('거짓 실패와 거짓 통과', () => {
       expect((await byCache(`<link rel="icon" href="/s/404/icon.png">${page('1')}`, { browser })).status).toBe('failed');
     } finally { await browser.close(); }
   });
+  const xhr = (path: string) => `const x = new XMLHttpRequest();x.open('GET','${path}');x.send()`;
+  it.each<[string, string, number]>([
+    ['fetch, 쿼리, 4xx', get('/api/check?status=404&path=/favicon.ico?v=2'), 404], ['fetch, 쿼리, 5xx', get('/api/check?status=503&path=/favicon.ico?v=2'), 503],
+    ['xhr, 쿼리, 4xx', xhr('/api/check?status=404&path=/favicon.ico?v=2'), 404], ['xhr, 쿼리, 5xx', xhr('/api/check?status=503&path=/favicon.ico?v=2'), 503],
+    ['fetch, 해시', get('/api/check?status=404#/favicon.ico?v=2'), 404], ['앱이 직접 fetch한 /favicon.ico', get('/favicon.ico?v=2'), 404], ['앱이 직접 xhr로 부른 /favicon.ico', xhr('/favicon.ico?v=2'), 404],
+    ['이미지, 쿼리', "new Image().src='/api/check?status=404&path=/favicon.ico?v=2'", 404],
+  ])('주소에 /favicon.ico가 들어 있어도 앱이 보낸 요청은 판정한다: %s', async (_n, js, status) => {
+    const r = await byCache(page(js));
+    expect(r).toMatchObject({ status: 'failed', errorVerdict: { unexpected: 1 }, diagnostics: [{ kind: 'http', status, firstParty: true }] });
+    expect(r.diagnostics[0]).not.toHaveProperty('exempt');
+  });
+  it('한계: 주소가 /favicon.ico로 끝나는 요청은 Playwright가 알리지 않아 앱이 보냈어도 기록하지 못한다', async () => {
+    expect(await byCache(page(get('/api/check?status=404&path=/favicon.ico')))).toMatchObject({ status: 'passed', diagnostics: [] });
+  });
   it('기록이 한도에서 잘려도 뒤에 난 실패와 필수 오류를 놓치지 않고 증거를 남긴다', async () => {
     const flood = `for (let i = 0; i < ${MAX_DIAGNOSTICS + 50}; i++) console.error('소음 ' + i);`;
     const html = (js: string) => `<script>${flood}</script>${page(js)}`;
@@ -73,6 +87,15 @@ describe.concurrent('자가복구를 막는 오류', () => {
       expect([r.status, llm.calls]).toEqual(['failed', 0]);
       expect(r.summary).toContain('앞선 조작 뒤에 API 요청이 실패');
     }
+  });
+  it('주소에 /favicon.ico가 든 API가 실패해도 복구를 막고, 아이콘의 404는 막지 않는다', async () => {
+    for (const path of ['/api/check?status=404&path=/favicon.ico?v=2', '/api/check?status=503&path=/favicon.ico?v=2', '/favicon.ico?v=2']) {
+      const llm = banned();
+      const r = await heal(opened(get(path)), { failOn4xx: false, failOnHardErrors: false }, llm);
+      expect([r.status, llm.calls]).toEqual(['failed', 0]);
+      expect(r.summary).toContain('앞선 조작 뒤에 API 요청이 실패');
+    }
+    expect(await heal(`<link rel="icon" href="/favicon.ico?v=2">${opened('1')}`, {})).toMatchObject({ status: 'passed', executionMode: 'self-healed' });
   });
   it('어차피 실패할 오류가 이미 있으면 최종 판정과 같은 기준으로 AI를 부르지 않는다', async () => {
     const html = `<script>${get('/s/404/first')}</script>${buttons(['보관하기', '저장 완료'])}`;

@@ -82,6 +82,11 @@ export function evaluateDiagnostics(diagnostics: readonly Diagnostic[], policy?:
 
 // ── 수집 ──
 const isApi = (r: Request) => r.resourceType() === 'xhr' || r.resourceType() === 'fetch';
+/** 페이지에 적지 않아도 브라우저가 스스로 찾는 아이콘인지. 쿼리에 같은 글자가 있거나 앱이 직접 부른 요청은 아니다. */
+function isAutoRequest(r: Request): boolean {
+  if (isApi(r)) return false;
+  try { return new URL(r.url()).pathname.endsWith('/favicon.ico'); } catch { return false; }
+}
 
 /** AI 판단과 무관하게 브라우저 이벤트에서 확정된 오류만 모은다. */
 export class ErrorCollector {
@@ -127,11 +132,10 @@ export class ErrorCollector {
         status,
         ...(start ? { durationMs: Date.now() - start.at } : {}),
         firstParty: this.firstParty(request.url()),
-        // 페이지에 적지 않아도 브라우저가 스스로 찾는 주소다.
-        ...(/\/favicon\.ico($|[?#])/.test(request.url()) ? { exempt: 'auto_request' } : {}),
+        ...(isAutoRequest(request) ? { exempt: 'auto_request' } : {}),
       };
       const stored = this.add(entry);
-      if (!entry.expected) this.noteApiFailure(request, start?.step);
+      if (!entry.expected && !entry.exempt) this.noteApiFailure(request, start?.step);
       if (!stored || !isApi(request)) return;
       const post = request.postData();
       if (post) entry.requestBody = redactBody(post);

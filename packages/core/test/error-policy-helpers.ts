@@ -6,7 +6,7 @@ import { at, banned, passWith, text } from './cache-helpers.js';
 import { FakeLlm, refOf, type Move } from './helpers.js';
 import { cacheOf as cacheAt, click, pick, see, testCase as sample } from './heal-helpers.js';
 
-/** 테스트마다 다른 화면을 올리는 사이트와, 외부로 취급되는 다른 포트의 사이트. /s/<코드>/…는 그 코드로 답한다. */
+/** 테스트마다 다른 화면을 올리는 사이트와, 외부로 취급되는 다른 포트의 사이트. /s/<코드>/…와 ?status=<코드>는 그 코드로 답한다. */
 const pages: string[] = [];
 let base = '';
 export let outside = '';
@@ -14,6 +14,8 @@ const server = createServer((req, res) => {
   const code = Number(/^\/s\/(\d{3})/.exec(req.url!)?.[1]);
   const late = /[?&]late=(\d+)/.exec(req.url!)?.[1];
   if (code || req.url!.startsWith('/favicon.ico')) return void setTimeout(() => { res.writeHead(code || 404, { 'access-control-allow-origin': '*' }); res.end('{}'); }, Number(late ?? 0));
+  const asked = /[?&]status=(\d{3})/.exec(req.url!)?.[1];
+  if (asked) { res.writeHead(Number(asked)); return void res.end('{}'); }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(`<!doctype html><meta charset="utf-8"><title>t</title>${pages[Number(/^\/p(\d+)/.exec(req.url!)?.[1])] ?? ''}`);
 });
