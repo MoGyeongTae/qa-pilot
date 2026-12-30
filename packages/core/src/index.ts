@@ -7,6 +7,7 @@ export * from './runner.js';
 export { CACHE_VERSION, fromRelativePath, isAssertion, isFirstScreenOnly, matchesUrl, parseCaseCache, specHash, toRelativePath, usableCache } from './cache.js';
 export { describeLocator } from './locator.js';
 export * from './errorCollector.js';
+export * from './compare.js';
 export * from './llm/index.js';
 export { AbortedError } from './abort.js';
 export { launchBrowser, openLoginSession, type LoginSession } from './browser.js';

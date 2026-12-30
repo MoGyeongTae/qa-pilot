@@ -163,6 +163,8 @@ export interface CaseRunResult {
   diagnostics: Diagnostic[];
   durationMs: number;
   usage: { inputTokens: number; outputTokens: number; llmCalls: number };
+  /** 등록 사이트로 보낸 fetch/xhr 수. 브라우저를 열지 못해 세지 않았으면 없다. */
+  apiCount?: number;
   executionMode: ExecutionMode;
   /** 캐시 실행이 실패했을 때 멈춘 스텝 번호. */
   failedStep?: number;
