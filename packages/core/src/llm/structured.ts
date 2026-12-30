@@ -36,7 +36,7 @@ function matchingBrace(text: string, start: number): number {
 }
 
 /** 이 프로젝트의 스키마가 쓰는 범위만 지원하는 검사기. 문제가 없으면 null. */
-export function schemaError(value: unknown, schema: JsonSchema, at = '응답'): string | null {
+function schemaError(value: unknown, schema: JsonSchema, at = '응답'): string | null {
   const s = schema as { type?: string; enum?: unknown[]; required?: string[]; properties?: Record<string, JsonSchema>; additionalProperties?: boolean; items?: JsonSchema; minItems?: number; maxItems?: number };
   const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
   if (s.type && !(s.type === type || (s.type === 'integer' && Number.isInteger(value)))) return `${at}: ${s.type}이어야 합니다.`;
@@ -63,6 +63,15 @@ export function schemaError(value: unknown, schema: JsonSchema, at = '응답'): 
     }
   }
   return null;
+}
+
+/** 스키마에 맞는 JSON이 정확히 하나일 때만 value를 준다. 서로 다른 답이 여럿이면 many, 하나도 없으면 첫 오류다. */
+export function matchStructured(text: string, schema: JsonSchema): { value: unknown } | { problem: 'many' } | { problem: 'none'; detail: string } {
+  const found = extractJsonObjects(text);
+  const errors = found.map((v) => schemaError(v, schema));
+  const valid = new Map(found.filter((_, i) => errors[i] === null).map((v) => [JSON.stringify(v), v]));
+  if (valid.size === 1) return { value: [...valid.values()][0] };
+  return valid.size > 1 ? { problem: 'many' } : { problem: 'none', detail: errors[0] ?? 'JSON이 없습니다.' };
 }
 
 export function toolCallSchema(tools: ToolDef[]): JsonSchema {

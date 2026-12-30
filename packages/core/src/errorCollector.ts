@@ -166,3 +166,7 @@ export class ErrorCollector {
 export function isHardError(d: Diagnostic): boolean {
   return d.firstParty && (d.kind === 'pageerror' || (d.kind === 'http' && (d.status ?? 0) >= 500));
 }
+/** 통과를 실패로 뒤집을 오류. 설정에서 끄면(false) 없고, 정하지 않으면 켠 것으로 본다. */
+export function hardErrorsOf(diagnostics: readonly Diagnostic[], failOnHardErrors: boolean | undefined): Diagnostic[] {
+  return (failOnHardErrors ?? true) ? diagnostics.filter(isHardError) : [];
+}
