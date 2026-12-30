@@ -1,8 +1,8 @@
 import { mostNotable, statusChange, type EnvKind, type ExecutionMode, type StatusChange, type ViewportKind } from '@qa-pilot/core';
-import type { DashboardView, FailureView, LatestResult, Overview, PendingHealItem, ResultStatus, RunPoint, SiteSummary } from '../../shared/api';
+import { VIEWPORT_KINDS, type DashboardView, type FailureView, type LatestResult, type Overview, type PendingHealItem, type ResultStatus, type RunPoint, type SiteSummary } from '../../shared/api';
 import type { CacheStore } from './cache';
 import type { DbClient } from './client';
-import { AUTO_BASELINE, COMPLETED, ENV_ORDER, VIEWPORTS, type EnvRow } from './schema';
+import { AUTO_BASELINE, COMPLETED, ENV_ORDER, type EnvRow } from './schema';
 
 /** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
 interface LatestRow {
@@ -112,7 +112,7 @@ function failuresOf(latest: Map<number, LatestRow[]>): FailureView[] {
     const r = mostNotable(failed);
     return r ? [{
       resultId: r.id, siteId: r.site_id, siteName: r.site_name, caseCode: r.case_code, caseTitle: r.case_title, status: r.status, summary: r.summary, startedAt: r.started_at,
-      envKind: r.env_kind, viewports: VIEWPORTS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
+      envKind: r.env_kind, viewports: VIEWPORT_KINDS.filter((v) => failed.some((x) => x.viewport === v)), change: r.change, executionMode: r.execution_mode, llmCalls: r.llm_calls,
     }] : [];
   }).sort((a, b) => Number(b.change === 'new_failure') - Number(a.change === 'new_failure') || b.resultId - a.resultId);
 }

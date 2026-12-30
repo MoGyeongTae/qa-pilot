@@ -87,7 +87,6 @@ export function migrate({ raw: db }: DbClient) {
   })();
 }
 
-export const VIEWPORTS: ViewportKind[] = ['pc', 'mobile'];
 export const NO_CLI = { gemini: '', agy: '', claude: '', codex: '', custom: '' };
 export const DEFAULT_SETTINGS: Settings = {
   connection: 'api',
