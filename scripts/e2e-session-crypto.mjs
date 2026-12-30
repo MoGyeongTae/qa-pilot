@@ -6,18 +6,19 @@ import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
-import { e2e, KEY, plainFiles, poll } from './e2e-helpers.mjs';
+import { browserPids, e2e, KEY, plainFiles, poll } from './e2e-helpers.mjs';
 
 // 로그인 화면이 줄 때 말고는 요청의 쿠키 헤더에만 나타나는 값이다. 디스크에서 나오면 세션이 샌 것이다.
 const COOKIE = `ck-${randomBytes(12).toString('hex')}`;
 const TOKEN = `tk-${randomBytes(12).toString('hex')}`;
 const SECRETS = [COOKIE, TOKEN];
 /** 흐름마다 따로 만드는 사이트. login이 true인 동안 첫 화면을 열면 로그인된다. 사람의 로그인을 대신한다. */
-const newSite = () => ({ login: false, requests: [] });
-const shop = (site) => (req, res) => {
+const newSite = () => ({ login: false, requests: [], /** 끝날 때까지 응답을 미룬다 */ hold: null });
+const shop = (site) => async (req, res) => {
   const signed = (req.headers.cookie ?? '').includes(`sid=${COOKIE}`);
   site.requests.push(`${req.url} ${signed}`);
   const login = req.url === '/' && site.login;
+  await site.hold;
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...(login ? { 'set-cookie': `sid=${COOKIE}; Path=/; HttpOnly; Max-Age=86400` } : {}) });
   const page = (title, script) => `<!doctype html><html lang="ko"><title>${title}</title><link rel="icon" href="data:,"><h1>${title}</h1><script>${script}</script></html>`;
   if (login) return res.end(page('로그인됨', `localStorage.setItem('tok', '${TOKEN}')`));
@@ -30,9 +31,19 @@ const PLAIN = 'storageState.json';
 const DAMAGED = '저장된 로그인 세션을 복호화할 수 없습니다. 세션을 삭제하거나 다시 로그인해 주세요.';
 const put = (file, content, at) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content); if (at) utimesSync(file, at, at); };
 
-/** 사용자처럼 로그인 창을 닫는다. 앱의 임시 폴더를 tmp로 두어, 이 앱이 띄운 브라우저만 찾는다. */
-function closeLoginWindow(tmp) {
-  assert.equal(process.platform, 'win32', '창 닫기는 Windows에서만 흉내 낼 수 있다');
+/**
+ * 앱의 [로그인 완료 · 저장]을 누르지 않고 로그인 창을 끝낸다. 앱의 임시 폴더를 tmp로 두어, 이 앱이 띄운 브라우저만 찾는다.
+ * Windows에서는 사용자처럼 창을 닫는다. macOS와 Linux에서는 창 닫기가 아니라 SIGTERM으로 브라우저를 종료한다. 둘 다 저장하지 않아야 한다.
+ */
+function endLogin(tmp) {
+  if (process.platform !== 'win32') {
+    const ps = spawnSync('ps', ['-e', '-ww', '-o', 'pid=', '-o', 'args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(ps.status, 0, `프로세스 목록을 읽지 못했다: ${ps.error?.message ?? ps.stderr}`);
+    const pids = browserPids(ps.stdout, tmp);
+    assert.equal(pids.length, 1, `로그인 브라우저 하나를 찾아야 한다: ${pids.length}개`);
+    process.kill(pids[0], 'SIGTERM');
+    return;
+  }
   const script = `$n = 0; Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:QA_TMP) -and $_.CommandLine.Contains('playwright_chromiumdev_profile') -and $_.CommandLine -notmatch '--type=' -and $_.Name -in 'chrome.exe','msedge.exe' } | ForEach-Object { if ((Get-Process -Id $_.ProcessId).CloseMainWindow()) { $n++ } }; $n`;
   const r = spawnSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', env: { ...process.env, QA_TMP: tmp } });
   assert.equal(r.stdout.trim(), '1', `로그인 창 하나를 닫아야 한다: ${r.stdout}${r.stderr}`);
@@ -88,6 +99,9 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
   const noToast = () => page.getByRole('alert').waitFor({ state: 'detached' });
   await openSite();
   await page.getByLabel('환경', { exact: true }).selectOption(String(envId));
+  const clear = () => page.getByRole('button', { name: '세션 삭제' });
+  /** 배지의 ✕가 눌리지 않고, 흐려져서 그렇게 보이는지 */
+  const clearOff = async (why) => { assert.ok(await clear().isDisabled(), `${why}에는 세션을 지울 수 없어야 한다`); assert.ok(Number(await clear().evaluate((e) => getComputedStyle(e).opacity)) < 1, `${why}에는 ✕가 비활성으로 보여야 한다`); };
   /** 화면의 버튼으로 로그인 창을 열고 저장한다. */
   const login = async (button) => {
     await openSite(); // 통과하지 못한 실행이 끝나면 리포트로 옮겨진다
@@ -105,7 +119,22 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
   assert.equal(await run(), 'blocked', '저장한 세션이 없는 환경은 비로그인으로 실행한다');
   await login('로그인 세션 저장');
   assert.deepEqual(files(), [ENC]);
-  assert.equal(await run(), 'passed');
+  assert.ok(await clear().isEnabled());
+  let release;
+  site.hold = new Promise((r) => { release = r; });
+  const running = run();
+  running.catch(() => {}); // 아래에서 먼저 실패해도 정리를 마치게 한다
+  try {
+    await page.getByRole('button', { name: /선택 실행/, disabled: true }).waitFor();
+    await clearOff('실행 중');
+    await shot('10i-session-ready-running');
+    await t.themes('session-running');
+  } finally {
+    site.hold = null;
+    release();
+  }
+  assert.equal(await running, 'passed');
+  await poll(() => clear().isEnabled(), '실행이 끝나면 다시 지울 수 있어야 한다');
   const { sessionAt } = await envOf('local');
   const seen = await qa(async () => JSON.stringify([await window.qa.getState(), await window.qa.getSite({ siteId: 1 }), await window.qa.listRuns()]));
   for (const s of [...SECRETS, '"sid"', '"tok"']) assert.ok(!seen.includes(s), 'renderer로 세션 내용이 가면 안 된다');
@@ -168,7 +197,7 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
     await poll(() => site.requests.length > visits, '로그인 창이 사이트를 열지 않았다');
     await page.waitForTimeout(500);
     await during?.();
-    closeLoginWindow(t.tmp);
+    endLogin(t.tmp);
     await page.getByText('로그인 창이 열려 있습니다.').waitFor({ state: 'detached' });
     assert.ok(readFileSync(join(session(), ENC)).equals(before), '창만 닫았는데 세션 파일이 바뀌었다');
     await page.getByText('로그인 창이 닫혀 저장하지 않았습니다.').waitFor();
@@ -186,6 +215,7 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
   await card.getByText('⚠ 세션 확인 불가').waitFor();
   await openSite();
   await page.getByText('⚠ 세션 확인 불가').waitFor();
+  assert.equal(await clear().count(), 0, '정상일 수 있는 세션을 바로 지우는 버튼이 없어야 한다');
   await blocked('확인할 수 없는 세션', envId, url, '저장된 세션은 지우지 않았습니다.');
   assert.equal(readFileSync(join(session(), ENC), 'utf8'), later);
   await noToast();
@@ -214,13 +244,17 @@ flows.push(e2e({ name: 'session-crypto', label: '로그인' }, async (t) => {
   await page.getByRole('button', { name: '세션 갱신' }).click();
   await page.getByText('로그인 창이 열려 있습니다.').waitFor();
   await page.waitForTimeout(500);
+  await clearOff('로그인 중');
+  await shot('10j-session-ready-login');
+  await t.themes('session-login');
   await page.getByRole('button', { name: '취소' }).click();
   await page.getByText('로그인 세션을 저장하지 않았습니다.').waitFor();
   assert.deepEqual(readFileSync(join(session(), ENC)), kept);
   await t.close();
   ok('로그인을 취소하면 기존 세션 그대로');
 
-  // 4. 다른 PC: 암호화 키(Local State)는 없고 DB와 세션만 있다
+  // 4. 다른 PC: 암호화 키(Local State)는 없고 DB와 세션만 있다. macOS와 Linux의 키는 userData가 아니라 OS의 키체인·키링에 있어 폴더를 옮기는 것으로는 흉내 낼 수 없다.
+  if (process.platform !== 'win32') return console.log('  - [로그인] 다른 PC로 옮긴 세션: Windows에서만 확인하므로 건너뜀');
   await t.open({ dataDir: movedTo('other-pc', (dir) => put(join(session('local', dir), ENC), kept)) });
   page = t.page;
   await openSite();

@@ -1,7 +1,7 @@
 // E2E가 함께 쓰는 틀. 앱 실행과 정리, 자주 쓰는 조작, 캡처를 맡는다. 무엇을 확인하는지는 각 E2E에 둔다.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -39,6 +39,19 @@ export function plainFiles(dir, values) {
   return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && forms.some((x) => readFileSync(join(f.parentPath, f.name)).includes(x))).map((f) => f.name);
 }
 
+/**
+ * E2E마다 쓰는 임시 폴더. 앱과 브라우저의 임시 폴더도 이곳이다.
+ * Chromium은 임시 폴더 안에 소켓을 만드는데 소켓 경로는 macOS 104바이트, Linux 108바이트를 넘을 수 없다. macOS의 기본 임시 폴더는 길어서 넘을 수 있으므로 Windows가 아니면 /tmp에 짧게 만든다.
+ * macOS의 /tmp는 링크라서, 프로세스의 인자와 비교할 수 있게 실제 경로로 바꾼다.
+ */
+const makeTmp = (name) => (process.platform === 'win32' ? mkdtempSync(join(tmpdir(), `qa-pilot-e2e-${name}-`)) : realpathSync(mkdtempSync('/tmp/qa-')));
+
+/** `ps -o pid= -o args=`의 출력에서, 임시 폴더가 tmp인 앱이 띄운 브라우저의 메인 프로세스만 고른다. 자식은 --type=이 있고, 오류 수집기는 --user-data-dir이 없다. */
+export const browserPids = (ps, tmp) => ps.split('\n').flatMap((line) => {
+  const [, pid, args] = /^\s*(\d+)\s+(.*)$/.exec(line) ?? [];
+  return pid && args.includes(`--user-data-dir=${tmp}/playwright_chromiumdev_profile-`) && !args.includes('--type=') ? [Number(pid)] : [];
+});
+
 /** fixtures에 있는 과거 버전의 표를 만든다. */
 export const loadSchema = (d, ...names) => { for (const n of names) d.exec(readFileSync(join(root, 'fixtures', `${n}-schema.sql`), 'utf8')); };
 
@@ -53,7 +66,7 @@ export const loadSchema = (d, ...names) => { for (const n of names) d.exec(readF
  */
 export async function e2e({ name, label = '', done, timeout = 20_000, calm = false, missingShots = false }, body) {
   const prefix = label && `[${label}] `;
-  const tmp = mkdtempSync(join(tmpdir(), `qa-pilot-e2e-${name}-`));
+  const tmp = makeTmp(name);
   const cleanups = [];
   const problems = [];
   let app;
@@ -78,7 +91,7 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
     /** 앱을 (다시) 띄운다. env의 QA_E2E_OS를 undefined로 하면 이 PC의 실제 OS 값을 쓴다. watch가 false면 renderer 오류를 모으지 않는다. */
     async open({ dataDir = t.dataDir, env = {}, watch = true } = {}) {
       await t.close();
-      app = await _electron.launch({ executablePath, args: ['-r', hook, desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir, TEMP: tmp, TMP: tmp, ...env } });
+      app = await _electron.launch({ executablePath, args: ['-r', hook, desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir, TEMP: tmp, TMP: tmp, TMPDIR: tmp, ...env } });
       page = await app.firstWindow();
       page.setDefaultTimeout(timeout);
       if (watch) {
