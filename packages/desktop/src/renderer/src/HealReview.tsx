@@ -19,10 +19,11 @@ function Shot({ heal, runId, resultId, mobile }: { heal: HealView; runId: number
   );
 }
 
-/** 자가복구 기록의 변경 전·후와 이유. 아직 검토하지 않은 제안이면 수락·거절 버튼을 함께 보여 준다. */
-export function HealReview({ caseId, viewport, heal, pending = true, onShow }: { caseId: number | null; viewport: ViewportKind; heal: PendingHealView; pending?: boolean; onShow?: (stepIndex: number) => void }) {
-  const { attempt, notify } = useStore();
+/** 자가복구 기록의 변경 전·후와 이유. 아직 검토하지 않은 제안이면 수락·거절 버튼을 함께 보여 준다. steps는 onShow로 볼 수 있는 스텝이다. */
+export function HealReview({ caseId, viewport, heal, pending = true, steps = [], onShow }: { caseId: number | null; viewport: ViewportKind; heal: PendingHealView; pending?: boolean; steps?: number[]; onShow?: (stepIndex: number) => void }) {
+  const { attempt, notify, run } = useStore();
   const [busy, setBusy] = useState(false);
+  const tried = heal.items.some((h) => h.afterText) ? null : `자가복구 시도 ${heal.items.length}스텝`;
   const decide = async (accept: boolean) => {
     if (busy || caseId === null) return;
     setBusy(true);
@@ -33,16 +34,16 @@ export function HealReview({ caseId, viewport, heal, pending = true, onShow }: {
     setBusy(false);
   };
   return (
-    <section aria-label="복구 제안" className={`card my-2 border-l-[3px] p-3 text-xs ${pending ? 'border-l-warn' : ''}`}>
+    <section aria-label={tried ?? '복구 제안'} className={`card my-2 border-l-[3px] p-3 text-xs ${pending ? 'border-l-warn' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-2">
-          <strong>자가복구 {heal.items.length}스텝</strong>
+          <strong>{tried ?? `자가복구 ${heal.items.length}스텝`}</strong>
           {pending && <span className="badge b-warn">복구 검토 필요</span>}
         </span>
         {pending && (
           <span className="flex gap-1.5">
-            <button className="btn btn-sm" disabled={busy} onClick={() => void decide(false)}>거절 · 기존 유지</button>
-            <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void decide(true)}>변경 수락</button>
+            <button className="btn btn-sm" disabled={busy || !!run} onClick={() => void decide(false)}>거절 · 기존 유지</button>
+            <button className="btn btn-sm btn-primary" disabled={busy || !!run} onClick={() => void decide(true)}>변경 수락</button>
           </span>
         )}
       </div>
@@ -52,7 +53,7 @@ export function HealReview({ caseId, viewport, heal, pending = true, onShow }: {
           <li key={h.stepIndex} className="mt-2 border-t border-line pt-2 select-text">
             <div className="flex items-center justify-between gap-2">
               <b className="min-w-0 break-words">{h.stepIndex}번 스텝 · {h.intent}</b>
-              {onShow && <button className="btn btn-sm" onClick={() => onShow(h.stepIndex)}>스텝 화면 보기</button>}
+              {onShow && steps.includes(h.stepIndex) && <button className="btn btn-sm" onClick={() => onShow(h.stepIndex)}>스텝 화면 보기</button>}
             </div>
             <dl className="mt-1.5 grid grid-cols-[70px_minmax(0,1fr)] gap-x-2 gap-y-1">
               <dt>변경 전</dt><dd className="rounded bg-err-soft px-1.5 font-mono break-words text-err">{h.beforeText}</dd>

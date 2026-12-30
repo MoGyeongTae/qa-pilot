@@ -291,12 +291,10 @@ export class Service {
                 failOnHardErrors: s.failOnHardErrors, selfHealingEnabled: s.selfHealingEnabled,
                 onHeal: (i) => { base.healing = true; report(`${i}번 스텝의 요소를 AI가 다시 찾는 중`); }, onStep: (step) => report(`${step.index}. ${step.title}`),
               });
-              const saved = !!result.cache && this.store.saveCache(testCase.id, viewport, result.cache);
-              const proposed = !!cache && !!result.proposedCache && this.store.saveHeal(testCase.id, viewport, resultId, cache, result.proposedCache);
+              const { proposed } = this.store.recordResult({
+                runId, resultId, caseId: testCase.id, viewport, base: cache, result, model: cache && link.provider && result.usage.llmCalls ? link.provider.model : null,
+              });
               if (proposed) proposals++;
-              if (cache && link.provider && result.usage.llmCalls) this.store.setRunModel(runId, link.provider.model);
-              this.store.finishResult(resultId, result, result.cache && !saved ? '실행하는 동안 케이스가 수정되어 저장하지 않았습니다.'
-                : result.proposedCache && !proposed ? '실행하는 동안 케이스나 캐시가 바뀌어 복구 제안을 저장하지 않았습니다.' : (result.cacheSkipReason ?? null));
               if (!['passed', 'cancelled'].includes(result.status)) firstFailure ??= resultId;
               this.emit('changed', {});
             }

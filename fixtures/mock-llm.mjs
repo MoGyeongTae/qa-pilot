@@ -41,6 +41,8 @@ export function heal(prompt) {
 
 export async function startMockLlm({ delayMs = 150 } = {}) {
   const requests = [];
+  /** hold에 Promise를 넣으면 그것이 끝날 때까지 응답하지 않는다. */
+  const control = { hold: null };
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
@@ -57,10 +59,10 @@ export async function startMockLlm({ delayMs = 150 } = {}) {
       const turn = body.messages.filter((m) => m.role === 'assistant').length + 1;
       message = { role: 'assistant', content: null, tool_calls: decide(caseText, last, turn).map((c, i) => ({ id: `call_${turn}_${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })) };
     }
-    await new Promise((r) => setTimeout(r, delayMs));
+    await (control.hold ?? new Promise((r) => setTimeout(r, delayMs)));
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: Math.round(raw.length / 3), completion_tokens: 80 } }));
   });
   await listen(server);
-  return { url: `http://127.0.0.1:${server.address().port}/v1`, requests, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, requests, control, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }
