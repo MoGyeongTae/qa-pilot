@@ -25,7 +25,9 @@ const CASES = {
 const caseId = (site, n) => site * 10 + n;
 /** 실행 하나를 넣는다. 결과는 [케이스 번호, 상태, 실행 방식, LLM 호출 수, 뷰포트] */
 function addRun(d, id, site, env, status, hoursAgo, results) {
-  d.prepare("INSERT INTO test_runs VALUES (?, ?, ?, 'http://budget.test/', 0, 'mock-model', ?, ?, ?)").run(id, site, env, status, now - hoursAgo * HOUR, now - hoursAgo * HOUR + 9000);
+  // 앱이 DB를 옮긴 뒤(v0.2 B-7)에는 환경을 키와 이름으로 기록한다.
+  const moved = d.prepare("SELECT 1 FROM pragma_table_info('test_runs') WHERE name = 'env_name'").get();
+  d.prepare(`INSERT INTO test_runs (id, site_id, ${moved ? 'env_name, env_key' : 'env_kind'}, base_url, headed, model, status, started_at, finished_at) VALUES (?, ?, ${moved ? "'Staging', " : ''}?, 'http://budget.test/', 0, 'mock-model', ?, ?, ?)`).run(id, site, env, status, now - hoursAgo * HOUR, now - hoursAgo * HOUR + 9000);
   results.forEach(([n, state, mode = 'cached', calls = 0, viewport = 'pc'], i) => {
     const bad = state !== 'passed';
     d.prepare(`INSERT INTO run_results (id, run_id, case_id, case_code, case_title, viewport, status, summary, steps_json, diagnostics_json, duration_ms, llm_calls, started_at, execution_mode, heals_json)
@@ -346,7 +348,7 @@ await e2e({ name: 'dashboard', done: '대시보드 E2E 통과', timeout: 15_000,
   db((d) => {
     const add = d.prepare("INSERT INTO test_cases (id, suite_id, code, title, enabled, sort) VALUES (?, 4, ?, ?, 1, ?)");
     for (let n = 2; n <= 60; n++) { add.run(400 + n, `TC-${String(n).padStart(2, '0')}`, `아주 긴 제목이 있는 고객센터 케이스를 확인한다 ${n}번째`, n); }
-    d.prepare("INSERT INTO test_runs VALUES (100, 4, 'staging', 'http://help.test/', 0, 'm', 'done', ?, ?), (101, 4, 'staging', 'http://help.test/', 0, 'm', 'done', ?, ?)").run(now, now, now, now);
+    d.prepare("INSERT INTO test_runs (id, site_id, env_key, env_name, base_url, headed, model, status, started_at, finished_at) VALUES (100, 4, 'staging', 'Staging', 'http://help.test/', 0, 'm', 'done', ?, ?), (101, 4, 'staging', 'Staging', 'http://help.test/', 0, 'm', 'done', ?, ?)").run(now, now, now, now);
     const put = d.prepare("INSERT INTO run_results (run_id, case_id, case_code, case_title, viewport, status, summary, steps_json, duration_ms, started_at, execution_mode) VALUES (?, ?, ?, ?, 'pc', ?, '요약', ?, 1000, ?, 'cached')");
     for (let n = 2; n <= 60; n++) put.run(100, 400 + n, `TC-${String(n).padStart(2, '0')}`, `아주 긴 제목이 있는 고객센터 케이스를 확인한다 ${n}번째`, n === 55 ? 'failed' : P, recorded(n === 55), now);
     put.run(101, 41, 'TC-01', CASES[4][0], P, recorded(false), now);

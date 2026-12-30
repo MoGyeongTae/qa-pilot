@@ -64,7 +64,7 @@ await e2e({ name: 'cache', done: '스텝 캐시 E2E 통과' }, async (t) => {
   await page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor();
   const old = await qa(() => window.qa.getResult({ resultId: 1 }));
   assert.deepEqual([old.summary, old.executionMode, old.status], ['예전 요약', 'ai', 'passed']);
-  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 5);
+  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 6);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
   await nav(/최근 실행 리포트/);
   await lane.getByText('AI 실행', { exact: true }).waitFor();
@@ -99,7 +99,7 @@ await e2e({ name: 'cache', done: '스텝 캐시 E2E 통과' }, async (t) => {
   await qa(() => window.qa.setApiKey({ provider: 'openai', key: '' }));
   await qa(async () => { const { settings } = await window.qa.getState(); await window.qa.saveSettings({ ...settings, provider: 'anthropic' }); });
   await page.getByText('API (Claude) · API Key 필요').waitFor();
-  await page.getByLabel('환경').selectOption('2');
+  await page.getByLabel('환경', { exact: true }).selectOption('2');
   const second = await click(/선택 실행 \(1\)/);
   assert.deepEqual([second.results[0].status, second.results[0].executionMode, second.results[0].llmCalls, second.results[0].inputTokens, second.llmCalls], ['passed', 'cached', 0, 0, 0]);
   assert.equal(second.run.model, '캐시 (AI 호출 없음)');
