@@ -1,4 +1,5 @@
 import type { BrowserContext, Page, Request } from 'playwright';
+import { raceTimeout } from './abort.js';
 import { redactBody, redactText, redactUrl, truncate } from './redact.js';
 import type { Diagnostic } from './types.js';
 import { isAllowedUrl } from './url.js';
@@ -157,7 +158,7 @@ export class ErrorCollector {
   async drain(timeoutMs = 1000): Promise<Diagnostic[]> {
     for (const [request, start] of this.started) this.slow(request, start, true);
     this.started.clear();
-    await Promise.race([Promise.allSettled([...this.pending]), new Promise((r) => setTimeout(r, timeoutMs))]);
+    await raceTimeout(Promise.allSettled([...this.pending]), timeoutMs, undefined);
     return this.entries;
   }
 }

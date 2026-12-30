@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { AbortedError, abortReason, sleep, withAbort } from './abort.js';
+import { AbortedError, abortReason, raceTimeout, sleep, withAbort } from './abort.js';
 import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
 import { ErrorCollector, hardErrorsOf } from './errorCollector.js';
 import type { LlmProvider, LlmRequest, LlmResponse } from './llm/index.js';
@@ -229,7 +229,7 @@ export abstract class CaseSession<O extends SessionOptions> {
   protected async collectPasswords(): Promise<void> {
     const read = Promise.all(this.page.frames().map((f) => f.locator('input[type=password]').evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value)).catch(() => [] as string[])));
     // 열리지 않는 iframe 때문에 실행이 멈추지 않게 한다.
-    const values = await withAbort(Promise.race([read, sleep(3000, this.signal).then(() => [] as string[][])]), this.signal);
+    const values = await raceTimeout(read, 3000, [] as string[][], this.signal);
     for (const v of values.flat()) if (v) this.secrets.add(v);
   }
 
