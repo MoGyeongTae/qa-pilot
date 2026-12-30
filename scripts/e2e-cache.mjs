@@ -98,7 +98,7 @@ try {
   await page.getByText('등록된 1개 사이트의 최근 자동 검증 현황').waitFor();
   const old = await qa(() => window.qa.getResult({ resultId: 1 }));
   assert.deepEqual([old.summary, old.executionMode, old.status], ['예전 요약', 'ai', 'passed']);
-  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 3);
+  assert.equal(db((d) => d.prepare('PRAGMA user_version').get().user_version), 4);
   assert.equal(db((d) => d.prepare('SELECT COUNT(*) n FROM test_cases').get().n), 2);
   await nav(/최근 실행 리포트/).click();
   await page.getByText(/^AI 실행 \(0스텝/).waitFor();
