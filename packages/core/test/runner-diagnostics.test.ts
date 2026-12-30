@@ -26,8 +26,8 @@ describe('실행 루프: 판정과 에러 수집', () => {
     expect(r.diagnostics.some((d) => d.kind === 'console' && d.message.includes('저장 실패 응답'))).toBe(true);
     expect((await run(new FakeLlm(script), '/', { failOnHardErrors: false })).status).toBe('passed');
   });
-  it('4xx·지연·콘솔 오류를 스텝별로 수집하지만 판정은 뒤집지 않는다', async () => {
-    const r = await run(new FakeLlm((s, t) => (t === 1 ? [['click', { ref: refOf(s, '느린 API') }], ['click', { ref: refOf(s, '없는 API') }], ['click', { ref: refOf(s, '콘솔 에러') }], ['wait', { seconds: 0.5 }]] : pass)), '/errors', { slowApiMs: 500 });
+  it('4xx·지연·콘솔 오류를 스텝별로 수집하고, 4xx 기준을 껐으면 판정을 뒤집지 않는다', async () => {
+    const r = await run(new FakeLlm((s, t) => (t === 1 ? [['click', { ref: refOf(s, '느린 API') }], ['click', { ref: refOf(s, '없는 API') }], ['click', { ref: refOf(s, '콘솔 에러') }], ['wait', { seconds: 0.5 }]] : pass)), '/errors', { slowApiMs: 500, failOn4xx: false });
     expect(r.status).toBe('passed');
     expect(r.diagnostics.find((d) => d.kind === 'slow')).toMatchObject({ stepIndex: 2 });
     const missing = r.diagnostics.find((d) => d.status === 404)!;

@@ -6,6 +6,17 @@ export const VIEWPORTS: Record<ViewportKind, { width: number; height: number }> 
   mobile: { width: 390, height: 844 },
 };
 
+/** 케이스를 실행하는 동안 나도 되거나(허용) 꼭 나야 하는(필수) 오류. 등록 사이트에서 난 오류에만 적용한다. */
+export interface ExpectedErrorRule {
+  kind: 'http' | 'console' | 'pageerror';
+  /** kind가 http일 때만 쓴다. 400~599의 상태 코드나 범위. 없으면 모든 4xx·5xx */
+  status?: number | '4xx' | '5xx';
+  /** http는 주소, 나머지는 메시지에 들어 있는 문자열. 대소문자를 무시한다. 없으면 전부 */
+  pattern?: string;
+  /** true면 한 번 이상 나야 통과한다. */
+  required?: boolean;
+}
+
 /** 체크리스트 한 줄. qa-spec.md와 1:1로 대응한다. */
 export interface QaCase {
   code: string;
@@ -14,6 +25,8 @@ export interface QaCase {
   expected: string;
   path: string;
   enabled: boolean;
+  /** 없으면 규칙이 적혀 있지 않은 것이라 가져올 때 기존 규칙을 그대로 둔다. 빈 배열은 규칙이 없다고 적은 것이다. */
+  expectedErrors?: ExpectedErrorRule[];
 }
 export interface QaSuite {
   name: string;
@@ -23,6 +36,8 @@ export interface QaSpec {
   title: string;
   url: string;
   suites: QaSuite[];
+  /** 형식이 틀린 줄과 이유. 있으면 가져오지 않는다. */
+  problems?: string[];
 }
 
 export type StepActionType =
@@ -150,6 +165,25 @@ export interface Diagnostic {
   location?: string;
   /** 등록 사이트에서 발생했는지 여부. false면 제3자 리소스. */
   firstParty: boolean;
+  /** 실행할 때의 예상 오류 규칙에 맞았는지. 이 기능 전의 기록에는 없다. */
+  expected?: true;
+  /** 맞은 규칙 중에 필수 규칙이 있는지. */
+  required?: true;
+  /**
+   * 기록만 하고 판정과 규칙에는 쓰지 않는 이유.
+   * browser_message: 앱이 아니라 브라우저가 남긴 콘솔 문구, auto_request: 브라우저가 스스로 보낸 /favicon.ico 요청
+   */
+  exempt?: 'browser_message' | 'auto_request';
+}
+
+/** 통과를 오류 기준으로 실패로 바꾼 이유. */
+export interface ErrorVerdict {
+  /** 예상하지 않은 실패 오류의 수. 기록 한도를 넘은 것도 센다. */
+  unexpected: number;
+  /** 그중 먼저 난 서로 다른 오류 몇 개 */
+  reasons: string[];
+  /** 나지 않은 필수 예상 오류 */
+  missing: string[];
 }
 
 export type CaseStatus = 'passed' | 'failed' | 'blocked' | 'error' | 'max_steps' | 'timeout' | 'cancelled';
@@ -161,6 +195,8 @@ export interface CaseRunResult {
   aiVerdict?: 'pass' | 'fail' | 'blocked';
   steps: StepRecord[];
   diagnostics: Diagnostic[];
+  /** 통과를 오류 기준으로 실패로 바꿨을 때만 있다. */
+  errorVerdict?: ErrorVerdict;
   durationMs: number;
   usage: { inputTokens: number; outputTokens: number; llmCalls: number };
   /** 등록 사이트로 보낸 fetch/xhr 수. 브라우저를 열지 못해 세지 않았으면 없다. */

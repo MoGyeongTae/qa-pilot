@@ -24,7 +24,7 @@ afterAll(() => Promise.all(servers.map((s) => new Promise((r) => { s.closeAllCon
 
 const count = async (js: string) => {
   script = js;
-  const r = await run(new FakeLlm((s) => (s.includes('끝') ? pass : ['wait', { seconds: 0.2 }])), '/', { baseUrl: main.url, maxSteps: 50 });
+  const r = await run(new FakeLlm((s) => (s.includes('끝') ? pass : ['wait', { seconds: 0.2 }])), '/', { baseUrl: main.url, maxSteps: 50, failOn4xx: false });
   expect(r.status).toBe('passed');
   return r;
 };

@@ -72,9 +72,9 @@ export function normalizeMessage(message: string): string {
     .replace(/\s+/g, ' ').trim();
 }
 
-/** 두 실행의 오류가 같은 오류인지 비교하는 값. 지연은 오류로 비교하지 않으므로 null. */
+/** 두 실행의 오류가 같은 오류인지 비교하는 값. 지연과 브라우저가 스스로 보낸 요청은 비교하지 않으므로 null. */
 export function errorKey(d: Diagnostic): string | null {
-  if (d.kind === 'slow') return null;
+  if (d.kind === 'slow' || d.exempt === 'auto_request') return null;
   if (d.kind === 'console' || d.kind === 'pageerror') return `${d.kind}|${normalizeMessage(d.message)}`;
   let where = normalizeMessage(d.message);
   try {
@@ -94,14 +94,16 @@ export interface ErrorDiff {
   /** 기준에는 있었지만 이번에는 없는 오류 */
   goneKinds: number;
 }
+/** 실행할 때 예상 오류로 맞은 것은 오류로 세지 않는다. 다만 기준에 있던 오류가 지금 예상 오류로 나면 사라진 것은 아니고, 그 반대도 새 오류는 아니다. */
 export function diffErrors(current: readonly Diagnostic[], baseline: readonly Diagnostic[]): ErrorDiff {
-  const keys = current.map(errorKey);
-  const now = new Set(keys.filter((k) => k !== null));
-  const before = new Set(baseline.map(errorKey).filter((k) => k !== null));
-  const freshKinds = [...now].filter((k) => !before.has(k)).length;
+  const kinds = (list: readonly Diagnostic[]) => new Set(list.map(errorKey).filter((k) => k !== null));
+  const errors = (list: readonly Diagnostic[]) => kinds(list.filter((d) => !d.expected));
+  const [now, before] = [kinds(current), kinds(baseline)];
+  const counted = errors(current);
+  const freshKinds = [...counted].filter((k) => !before.has(k)).length;
   return {
-    fresh: keys.flatMap((k, i) => (k !== null && !before.has(k) ? [i] : [])),
-    freshKinds, keptKinds: now.size - freshKinds, goneKinds: [...before].filter((k) => !now.has(k)).length,
+    fresh: current.flatMap((d, i) => { const k = errorKey(d); return k !== null && !d.expected && !before.has(k) ? [i] : []; }),
+    freshKinds, keptKinds: counted.size - freshKinds, goneKinds: [...errors(baseline)].filter((k) => !now.has(k)).length,
   };
 }
 

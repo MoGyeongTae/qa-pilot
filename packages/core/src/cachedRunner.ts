@@ -137,9 +137,10 @@ export class CachedRunner extends CaseSession<HealOptions> {
 
   /** 요소가 바뀐 것이 아니라 기능이 고장 났을 때는 AI를 부르지 않는다. */
   private whyNotHeal(index: number): string | null {
-    if (this.hasHardError) return '이미 5xx 응답이나 미처리 예외가 있어 자가복구하지 않았습니다.';
     const last = this.cache.steps.slice(0, index).findLastIndex((s, i) => i > 0 && isMutation(s.action));
     if (last > 0 && this.apiFailedSince(last + 1)) return '앞선 조작 뒤에 API 요청이 실패해 자가복구하지 않았습니다.';
+    // 최종 판정과 같은 기준이다. 어차피 실패할 실행이면 AI를 부르지 않는다.
+    if (this.failingError) return `이미 ${this.failingError === 'hard' ? '5xx 응답이나 미처리 예외가' : '예상하지 않은 4xx 응답이나 console.error가'} 있어 자가복구하지 않았습니다.`;
     if (this.heals.length >= MAX_HEALS) return `자가복구는 한 번 실행할 때 ${MAX_HEALS}스텝까지만 시도합니다. ${FORCE_AI}`;
     return isAllowedUrl(this.page.url(), this.allowed) ? null : '등록된 사이트 밖의 화면이라 자가복구하지 않았습니다.';
   }
