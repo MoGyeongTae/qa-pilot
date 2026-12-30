@@ -1,13 +1,18 @@
+import { useEffect, useRef } from 'react';
+import { ModeTag, Pill } from './Badges';
 import { Dashboard } from './screens/Dashboard';
 import { Report } from './screens/Report';
 import { SettingsScreen } from './screens/Settings';
 import { Workspace } from './screens/Workspace';
 import { Zero } from './screens/Zero';
 import { api, useStore } from './store';
-import { ENV_LABEL, hostOf, modeOf, Progress, SiteIcon } from './util';
+import { ENV_LABEL, hostOf, Progress, SiteIcon, VIEWPORT_SHORT } from './util';
 
 export function App() {
   const s = useStore();
+  // 다른 화면이나 다른 실행의 리포트로 옮기면 맨 위부터 보인다. 같은 실행의 케이스를 바꿀 때는 그대로 둔다.
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => { main.current?.scrollTo(0, 0); }, [s.screen, s.site?.id, s.resultRun?.id]);
   if (!s.app) return <div className="flex h-full items-center justify-center text-dim">불러오는 중...</div>;
   const { app, screen, site } = s;
   const env = site?.envs.find((e) => e.id === s.envId);
@@ -40,8 +45,8 @@ export function App() {
               <button key={x.id} className={`nav-item ${screen === 'workspace' && site?.id === x.id ? 'active' : ''}`} onClick={() => void s.openSite(x.id)}>
                 <span className="flex min-w-0 items-center gap-[7px]"><SiteIcon site={x} /><span className="truncate">{x.name}</span></span>
                 {x.executed > 0
-                  ? <span className={`badge font-mono text-[10px] ${x.passed === x.executed ? 'b-ok' : 'b-err'}`}>{x.passed}/{x.executed}</span>
-                  : <span className="badge b-muted font-mono text-[10px]">{x.caseCount}</span>}
+                  ? <Pill tone={x.passed === x.executed ? 'ok' : 'err'}>{x.passed}/{x.executed}</Pill>
+                  : <Pill tone="muted">{x.caseCount}</Pill>}
               </button>
             ))}
             <button className={`nav-item text-dim ${screen === 'zero' ? 'active' : ''}`} onClick={() => s.go('zero')}><span>＋ 새 URL 추가 / 스캔</span></button>
@@ -52,19 +57,19 @@ export function App() {
           </div>
         </nav>
 
-        <main className="min-w-0 flex-1 overflow-y-auto p-5">
+        <main ref={main} className="min-w-0 flex-1 overflow-y-auto p-5">
           {s.run && (
             <div className="card mb-3 p-3.5">
               <div className="flex items-center justify-between gap-3 text-xs font-semibold">
                 <span className="truncate">실행 중 ({s.run.index}/{s.run.total}): {s.run.siteName} · {s.run.caseCode} {s.run.caseTitle}</span>
                 <span className="flex items-center gap-2">
-                  <span className={`badge ${modeOf(s.run.executionMode, s.run.healing).cls}`}>{modeOf(s.run.executionMode, s.run.healing).label}</span>
-                  <span className="badge b-info">{s.run.headed ? 'Headed' : 'Headless'} 실행 중</span>
+                  <ModeTag mode={s.run.executionMode} usedAi={s.run.healing} />
+                  <Pill tone="info">{s.run.headed ? 'Headed' : 'Headless'} 실행 중</Pill>
                   <button className="btn btn-sm btn-danger" onClick={() => void s.attempt(() => api.cancelRun())}>■ 중지</button>
                 </span>
               </div>
-              <Progress percent={Math.round(((s.run.index - 0.5) / s.run.total) * 100)} />
-              <div className="truncate text-[11px] text-dim">{s.run.viewport === 'pc' ? 'PC' : '모바일'} · {s.run.stepTitle}</div>
+              <Progress label="실행 진행률" percent={Math.round(((s.run.index - 0.5) / s.run.total) * 100)} />
+              <div className="truncate text-[11px] text-dim">{VIEWPORT_SHORT[s.run.viewport]} · {s.run.stepTitle}</div>
             </div>
           )}
           {screen === 'zero' && <Zero />}

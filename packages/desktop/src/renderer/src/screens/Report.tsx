@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
-import type { ComparisonView, Diagnostic, ResultDetail, RunView } from '../../../shared/api';
-import { ChangeBadge, CompareBar, StepShots } from '../Compare';
+import { useEffect, useRef, useState } from 'react';
+import { matchesFilter, type ComparisonView, type Diagnostic, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
+import { ChangeTag, Delta, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../Badges';
+import { BaselinePicker, ResultLanes, StepShots } from '../Compare';
 import { HealReview } from '../HealReview';
 import { StepList } from '../StepList';
 import { api, useStore } from '../store';
-import { ago, CHANGE, ENV_LABEL, Header, modeOf, seconds, STATUS, VIEWPORT_LABEL } from '../util';
+import { ago, ENV_LABEL, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } from '../util';
 
 const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
 const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty;
@@ -14,7 +15,7 @@ function LogLine({ d, fresh }: { d: Diagnostic; fresh: boolean | undefined }) {
   return (
     <div className="mb-2">
       <div className={`rounded-[5px] px-2 py-[5px] break-all ${isSoft(d) ? 'bg-warn-soft text-warn' : 'bg-err-soft text-err'}`}>
-        {fresh !== undefined && <span className={`badge mr-1.5 font-sans ${fresh ? 'b-alert' : 'b-plain text-fg'}`}>{fresh ? '새 오류' : '기존 오류'}</span>}
+        {fresh !== undefined && <span className="mr-1.5 font-sans"><Delta tone={fresh ? 'alert' : 'plain'}>{fresh ? '새 오류' : '기존 오류'}</Delta></span>}
         <span className="mr-1.5 font-semibold">Step {d.stepIndex}</span>{d.message}{d.kind === 'http' && d.durationMs !== undefined && ` (${d.durationMs}ms)`}{!d.firstParty && ' · 제3자'}
       </div>
       {d.requestBody && <div className="px-2 break-all text-dim">Request: {d.requestBody}</div>}
@@ -24,8 +25,39 @@ function LogLine({ d, fresh }: { d: Diagnostic; fresh: boolean | undefined }) {
   );
 }
 
-function Detail({ result, run, comparison }: { result: ResultDetail; run: RunView; comparison: ComparisonView | null }) {
-  const { openResult, openSite } = useStore();
+const FILTERS: [ResultFilter, string][] = [['all', '전체'], ['failed', '실패 · 신규 실패'], ['healed', '자가복구 · 검토'], ['now_passing', '통과 전환']];
+
+/** 이 실행의 결과(케이스 × 화면 크기) 목록 */
+function CaseList({ rows, currentId, mixed, comparison }: { rows: ResultRow[]; currentId: number; mixed: boolean; comparison: ComparisonView | null }) {
+  const openResult = useStore((s) => s.openResult);
+  const list = useRef<HTMLUListElement>(null);
+  // 케이스가 많아도 고른 케이스가 목록 안에서 보이게 한다. 화면 전체는 움직이지 않는다.
+  useEffect(() => {
+    const box = list.current;
+    const row = box?.querySelector<HTMLElement>('[aria-current=true]')?.parentElement;
+    if (!box || !row) return;
+    if (row.offsetTop < box.scrollTop || row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = row.offsetTop - (box.clientHeight - row.offsetHeight) / 2;
+  }, [currentId, rows.length]);
+  return (
+    <ul ref={list} aria-label="이 실행의 케이스" className="card sticky top-0 max-h-[calc(100vh-240px)] overflow-y-auto">
+      {rows.map((r) => {
+        const change = comparison?.changes[r.id];
+        const on = r.id === currentId;
+        return (
+          <li key={r.id} className="border-b border-line last:border-b-0">
+            <button aria-current={on} title={r.caseTitle} className={`block w-full border-l-[3px] px-2.5 py-2 text-left text-xs -outline-offset-2 ${on ? 'border-l-info bg-canvas inset-ring inset-ring-info' : 'border-l-transparent hover:border-l-line'}`} onClick={() => void openResult(r.id, true)}>
+              <span className="flex items-center justify-between gap-1.5"><strong className="font-mono">{r.caseCode}{mixed && ` ${VIEWPORT_SHORT[r.viewport]}`}</strong><ResultBadge status={r.status} /></span>
+              <span className="mt-0.5 line-clamp-2 break-words">{r.caseTitle}</span>
+              <span className="mt-1 flex flex-wrap gap-1"><ModeTag mode={r.executionMode} usedAi={r.llmCalls > 0} />{change && <ChangeTag change={change} />}{r.healPending && <ReviewTag>검토 필요</ReviewTag>}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Detail({ result, run, comparison, wide }: { result: ResultDetail; run: RunView; comparison: ComparisonView | null; /** 케이스 목록이 없어 넓게 쓸 수 있는지 */ wide: boolean }) {
   const [tab, setTab] = useState<'network' | 'console' | 'steps' | 'replay'>('network');
   const [index, setIndex] = useState(result.initialStep);
   const step = result.steps[index];
@@ -35,51 +67,28 @@ function Detail({ result, run, comparison }: { result: ResultDetail; run: RunVie
   const errors = comparison?.baseline?.errors;
   const fresh = new Set(errors?.fresh.map((i) => result.diagnostics[i]));
   const freshIn = (list: Diagnostic[]) => { const n = list.filter((d) => fresh.has(d)).length; return n > 0 && <span className="text-err"> · 새 오류 {n}건</span>; };
-  const change = comparison?.changes[result.id];
-  const st = STATUS[result.status];
   const cached = result.executionMode !== 'ai';
-  const free = cached && result.llmCalls === 0;
-  const mode = modeOf(result.executionMode, !free);
   const current = step ? result.diagnostics.find((d) => d.stepIndex === step.index && !isSoft(d)) : undefined;
   const replay = JSON.stringify(result.steps.map(({ action }) => ({ action: action.type, ...(action.locator ? { locator: action.locator } : {}), ...(action.value !== undefined ? { value: action.value } : {}) })), null, 2);
 
   return (
     <>
-      <Header title={`실행 리포트 · ${result.caseCode} ${st.label}`}
-        sub={`${run.siteName} (${ENV_LABEL[run.envKind]} · ${VIEWPORT_LABEL[result.viewport]}) · ${ago(result.startedAt)} · 소요 ${seconds(result.durationMs)} · 콘솔 ${consoles.length}건 · 네트워크 ${network.length}건`}>
-        <span className={`badge ${st.cls}`}>{st.label}</span>
-        <ChangeBadge change={change} />
-        <span className={`badge ${mode.cls}`} title={free ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`}>
-          {mode.label} ({result.steps.length}스텝{!free && ` · LLM ${result.llmCalls}회`})
-        </span>
-        <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
-      </Header>
-      {comparison && <CompareBar result={result} comparison={comparison} />}
-      {run.results.length > 1 && (
-        <div className="mb-3 flex flex-wrap gap-1.5" aria-label="이 실행의 다른 결과">
-          {run.results.map((r) => {
-            const c = comparison?.changes[r.id];
-            return <button key={r.id} title={r.caseTitle} aria-current={r.id === result.id} className={`badge ${c === 'new_failure' ? CHANGE[c].cls : STATUS[r.status].cls} ${r.id === result.id ? 'ring-2 ring-info' : ''}`} onClick={() => void openResult(r.id)}>
-              {r.caseCode}{run.results.some((x) => x.viewport !== r.viewport) && (r.viewport === 'pc' ? ' PC' : ' 모바일')} {STATUS[r.status].label}{c && ` · ${CHANGE[c].label}`}
-            </button>;
-          })}
-        </div>
-      )}
-      <p className="mb-3 text-xs select-text"><b>검증 내용:</b> {result.caseTitle}</p>
+      <h2 className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[13px] font-bold select-text"><span className="min-w-0 break-words">{result.caseCode} · {result.caseTitle}</span><span className="text-[11px] font-normal">{ago(result.startedAt)} 실행</span></h2>
+      <div className="mb-3"><ResultLanes result={result} run={run} comparison={comparison} /></div>
       {result.damaged && <p className="mb-3 text-xs">저장된 기록 일부를 읽을 수 없어 그 부분을 빼고 보여 줍니다.</p>}
 
       {result.heals.length > 0 && (
         <HealReview caseId={result.caseId} viewport={result.viewport} pending={result.healPending} steps={result.steps.map((s) => s.index)} onShow={(n) => setIndex(result.steps.findIndex((s) => s.index === n))}
           heal={{ resultId: result.id, runId: result.runId, envKind: run.envKind, createdAt: result.startedAt, items: result.heals }} />
       )}
-      <div className="mb-3 grid grid-cols-[230px_minmax(0,1fr)] items-start gap-3">
-        <ol className="overflow-hidden rounded-lg border border-line" aria-label="스텝 타임라인">
+      <div className={`mb-3 grid items-start gap-3 ${wide ? 'grid-cols-[230px_minmax(0,1fr)]' : 'min-[1180px]:grid-cols-[190px_minmax(0,1fr)]'}`}>
+        <ol className={`rounded-lg border border-line ${wide ? 'overflow-hidden' : 'max-h-[176px] overflow-y-auto min-[1180px]:max-h-none min-[1180px]:overflow-hidden'}`} aria-label="스텝 타임라인">
           {result.steps.length === 0 && <li className="p-3 text-xs text-dim">기록된 스텝이 없습니다.</li>}
           {result.steps.map((s, i) => {
             const errs = errorsAt(s.index);
             return (
               <li key={s.index} className="border-b border-line last:border-b-0">
-                <button aria-current={i === index} className={`flex w-full items-start gap-2 px-2.5 py-[9px] text-left text-xs ${i === index ? 'bg-info-soft font-semibold' : 'hover:bg-hover'}`} onClick={() => setIndex(i)}>
+                <button aria-current={i === index} className={`flex w-full items-start gap-2 -outline-offset-2 px-2.5 py-[9px] text-left text-xs ${i === index ? 'bg-info-soft font-semibold' : 'hover:bg-hover'}`} onClick={() => setIndex(i)}>
                   <span>{s.status === 'error' ? '❌' : errs ? '⚠️' : '✅'}</span>
                   <span className="min-w-0"><span className="block break-words">{s.index}. {s.title}</span>
                     <span className="mt-0.5 block text-[10px] font-normal text-dim">{s.action.type} · {seconds(s.durationMs)}{errs > 0 && ` · 에러 ${errs}건`}</span></span>
@@ -88,11 +97,11 @@ function Detail({ result, run, comparison }: { result: ResultDetail; run: RunVie
             );
           })}
         </ol>
-        <div className="card flex flex-col gap-2.5 p-3.5">
-          <div className="flex items-center justify-between"><strong className="text-xs">{step ? `Step ${step.index} 스크린샷 · ${step.title}` : '스크린샷'}</strong><span className="text-[11px] text-dim">{VIEWPORT_LABEL[result.viewport]} · 자동 캡처</span></div>
+        <div className="card flex min-w-0 flex-col gap-2.5 p-3.5">
+          <div className="flex items-center justify-between gap-3"><strong className="min-w-0 text-xs break-words">{step ? `Step ${step.index} 스크린샷 · ${step.title}` : '스크린샷'}</strong><span className="shrink-0 text-[11px] text-dim">자동 캡처</span></div>
           {step && (
             <StepShots result={result} index={index} baseline={comparison?.baseline ?? null}
-              state={<span className={`max-w-[50%] shrink-0 truncate font-semibold ${current || step.status === 'error' ? 'text-err' : 'text-ok'}`}>{current ? current.message : step.status === 'error' ? (cached && result.status === 'blocked' ? st.label : '실패') : '정상'}</span>} />
+              state={<span className={`max-w-[50%] shrink-0 truncate font-semibold ${current || step.status === 'error' ? 'text-err' : 'text-ok'}`}>{current ? current.message : step.status === 'error' ? (cached && result.status === 'blocked' ? STATUS.blocked.label : '실패') : '정상'}</span>} />
           )}
           {step?.error && step.error !== result.summary && <div className="text-[11px] text-err select-text">{step.error}</div>}
           <div className="text-[11px] text-dim select-text"><strong>{cached ? '실행 요약' : 'AI 요약'}:</strong> {result.summary}</div>
@@ -101,7 +110,7 @@ function Detail({ result, run, comparison }: { result: ResultDetail; run: RunVie
       </div>
 
       <div className="overflow-hidden rounded-lg border border-line">
-        <div role="tablist" className="flex border-b border-line bg-titlebar">
+        <div role="tablist" className="flex flex-wrap border-b border-line bg-titlebar">
           {([['network', <>Network 오류 ({network.length}){freshIn(network)}</>], ['console', <>Console 에러 ({consoles.length}){freshIn(consoles)}</>], ['steps', `실행 스텝 (${result.steps.length})`], ['replay', '재현 스텝 (JSON)']] as const).map(([k, label]) => (
             <button key={k} role="tab" aria-selected={tab === k} className={`border-b-2 px-3 py-[7px] text-[11px] font-semibold ${tab === k ? 'border-info bg-canvas' : 'border-transparent text-dim'}`} onClick={() => setTab(k)}>{label}</button>
           ))}
@@ -118,13 +127,53 @@ function Detail({ result, run, comparison }: { result: ResultDetail; run: RunVie
   );
 }
 
+/** 실행 하나의 리포트: 필터와 비교 기준, 케이스 목록, 고른 케이스의 상세. */
+function RunReport({ result, run, comparison }: { result: ResultDetail; run: RunView; comparison: ComparisonView | null }) {
+  const { filter, openResult, openSite } = useStore();
+  const matching = (f: ResultFilter) => run.results.filter((r) => matchesFilter(f, r, comparison?.changes[r.id]));
+  const rows = matching(filter);
+  // 필터나 비교 기준이 바뀌거나 실행이 진행되어 보고 있던 케이스가 빠지면 첫 번째로 맞는 케이스를 연다.
+  const next = rows.some((r) => r.id === result.id) ? undefined : rows[0]?.id;
+  useEffect(() => { if (next !== undefined) void openResult(next, true); }, [next, openResult]);
+  const passed = run.results.filter((r) => r.status === 'passed').length;
+  const free = run.results.filter((r) => r.executionMode === 'cached' && r.llmCalls === 0 && r.status !== 'running').length;
+  const single = run.results.length === 1;
+  return (
+    <>
+      <Header title={`실행 리포트 · ${run.siteName} (${ENV_LABEL[run.envKind]})`}
+        sub={`${new Date(run.startedAt).toLocaleString('ko-KR')} · ${passed}/${run.results.length} 통과 · 캐시 0토큰 ${free}건${run.status === 'running' ? ' · 실행 중' : run.status === 'cancelled' ? ' · 중단됨' : ''}`}>
+        <button className="btn btn-sm" onClick={() => void openSite(run.siteId)}>← 케이스 목록</button>
+      </Header>
+      <section aria-label="필터와 비교 기준" className="card mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 text-xs">
+        <div role="group" aria-label="케이스 필터" className="flex flex-wrap gap-1.5">
+          {FILTERS.map(([f, label]) => <button key={f} className="chip" aria-pressed={filter === f} onClick={() => useStore.setState({ filter: f })}>{label} ({matching(f).length})</button>)}
+        </div>
+        {comparison && <BaselinePicker comparison={comparison} />}
+      </section>
+      {rows.length === 0 ? (
+        <div role="status" className="card p-8 text-center text-xs">
+          <p className="mb-3">이 필터에 맞는 케이스가 없습니다.</p>
+          <button className="btn btn-sm" onClick={() => useStore.setState({ filter: 'all' })}>전체 보기</button>
+        </div>
+      ) : (
+        <div className={single ? '' : 'grid grid-cols-[190px_minmax(0,1fr)] items-start gap-3 min-[1180px]:grid-cols-[230px_minmax(0,1fr)]'}>
+          {!single && <CaseList rows={rows} currentId={result.id} mixed={run.results.some((r) => r.viewport !== run.results[0]!.viewport)} comparison={comparison} />}
+          <div className="min-w-0">
+            {next === undefined ? <Detail key={`${result.id}-${result.status === 'running'}`} result={result} run={run} comparison={comparison} wide={single} /> : <p className="p-8 text-center text-xs">불러오는 중...</p>}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Report() {
   const { result, resultRun, comparison, app, openResult } = useStore();
   const [runs, setRuns] = useState<RunView[]>([]);
   useEffect(() => { void api.listRuns().then(setRuns).catch(() => {}); }, [app?.latestResultId, result?.id]);
   return (
     <>
-      {result && resultRun ? <Detail key={`${result.id}-${result.status === 'running'}`} result={result} run={resultRun} comparison={comparison} /> : <Header title="실행 리포트" sub="실행 기록을 선택해 주세요." />}
+      {result && resultRun ? <RunReport result={result} run={resultRun} comparison={comparison} /> : <Header title="실행 리포트" sub="실행 기록을 선택해 주세요." />}
       <h2 className="mt-5 mb-2 text-xs font-bold">실행 기록</h2>
       {runs.length === 0 && <div className="card p-5 text-center text-xs text-dim">아직 실행 기록이 없습니다.</div>}
       <ul>
@@ -135,7 +184,7 @@ export function Report() {
             <li key={r.id}>
               <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-hover ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
                 <span>{r.siteName} <span className="text-dim">· {ENV_LABEL[r.envKind]} · {new Date(r.startedAt).toLocaleString('ko-KR')}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
-                <span className={`badge ${r.results.length && passed === r.results.length ? 'b-ok' : 'b-err'}`}>{passed}/{r.results.length} 통과</span>
+                <Pill tone={r.results.length && passed === r.results.length ? 'ok' : 'err'}>{passed}/{r.results.length} 통과</Pill>
               </button>
             </li>
           );

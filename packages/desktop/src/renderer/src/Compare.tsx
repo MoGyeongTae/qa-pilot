@@ -1,27 +1,12 @@
 import { useState, type ReactNode } from 'react';
-import { shotUrl, type ComparisonView, type ResultDetail, type StatusChange } from '../../shared/api';
+import { shotUrl, type ComparisonView, type ResultDetail, type RunView } from '../../shared/api';
+import { ChangeSummary, ChangeTag, Delta, InfoBadge, ModeTag, modeLabel, ResultBadge, STATUS } from './Badges';
 import { useStore } from './store';
-import { CHANGE, modeOf, STATUS } from './util';
+import { seconds, VIEWPORT_LABEL } from './util';
 
 type Baseline = NonNullable<ComparisonView['baseline']>;
 const at = (ms: number) => new Date(ms).toLocaleString('ko-KR');
 const signed = (n: number, text: string) => (n > 0 ? `+${text}` : n < 0 ? `-${text}` : '변화 없음');
-
-export function ChangeBadge({ change }: { change: StatusChange | null | undefined }) {
-  return change ? <span className={`badge ${CHANGE[change].cls}`} title={CHANGE[change].hint}>{CHANGE[change].label}</span> : null;
-}
-
-/** 리포트와 워크스페이스 위쪽의 건수. 신규 실패가 있으면 가장 눈에 띈다. */
-export function ChangeSummary({ changes }: { changes: (StatusChange | null | undefined)[] }) {
-  return (
-    <span className="flex flex-wrap items-center gap-1.5" role="group" aria-label="상태 변화 요약">
-      {(['new_failure', 'now_passing', 'still_failing'] as const).map((kind, i) => {
-        const n = changes.filter((c) => c === kind).length;
-        return <span key={kind} className="flex items-center gap-1.5">{i > 0 && <span aria-hidden>·</span>}<span className={`badge ${n ? CHANGE[kind].cls : 'b-plain'}`}>{CHANGE[kind].label} {n}건</span></span>;
-      })}
-    </span>
-  );
-}
 
 function apiText({ baseline: b, current: c }: Baseline['api']): string {
   if (b !== null && c !== null) return `API ${b}회 → ${c}회 (${signed(c - b, String(Math.abs(c - b)))})`;
@@ -37,9 +22,8 @@ function durationText({ baseline, current }: Baseline['duration']): string {
 
 function notes(b: Baseline, result: ResultDetail): string[] {
   const count = `기준 ${b.stepCount}스텝, 이번 ${result.steps.length}스텝`;
-  const mode = (r: Pick<ResultDetail, 'executionMode' | 'llmCalls'>) => modeOf(r.executionMode, r.llmCalls > 0).label;
   const text: Record<Baseline['notes'][number], string> = {
-    mode: `실행 방식이 다릅니다 (${mode(b)} → ${mode(result)}). 동작 경로와 시간이 원래 다르므로 API 급증은 판단하지 않습니다.`,
+    mode: `실행 방식이 다릅니다 (${modeLabel(b)} → ${modeLabel(result)}). 동작 경로와 시간이 원래 다르므로 API 급증은 판단하지 않습니다.`,
     heal: '한쪽 실행의 소요 시간에 자가복구가 포함되어 있습니다.',
     spec: '기준 실행 뒤에 케이스 내용이 바뀌었습니다.',
     url: '환경 주소가 기준 실행 때와 다릅니다.',
@@ -52,44 +36,72 @@ function notes(b: Baseline, result: ResultDetail): string[] {
   return [...b.notes.map((n) => text[n]), ...(b.errors ? [] : ['저장된 진단 기록을 읽을 수 없어 오류를 비교하지 못했습니다.'])];
 }
 
-/** 비교 기준 선택, 이 실행 전체의 건수, 보고 있는 결과의 증감. */
-export function CompareBar({ result, comparison }: { result: ResultDetail; comparison: ComparisonView }) {
+/** 비교 기준 선택과 이 실행 전체의 건수. 통과 전환 건수는 필터 칩에 있다. */
+export function BaselinePicker({ comparison: { runs, selectedRunId, changes } }: { comparison: ComparisonView }) {
   const setBaseline = useStore((s) => s.setBaseline);
-  const { baseline: b, runs, selectedRunId, changes } = comparison;
-  const cautions = b ? notes(b, result) : [];
-  const none = result.status === 'running' ? '실행이 끝나면 비교합니다.'
-    : result.caseId === null ? '삭제된 케이스라 비교할 이전 결과를 찾을 수 없습니다.'
-    : selectedRunId !== null ? '고른 실행에는 이 케이스·화면 크기의 완료 결과가 없습니다.'
-    : '이 환경·화면 크기에서 먼저 완료한 결과가 없습니다.';
   return (
-    <section aria-label="회귀 비교" className="card mb-3 p-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex min-w-0 items-center gap-2"><strong className="shrink-0">비교 기준</strong>
-          <select className="input min-w-0 max-w-[400px]" value={selectedRunId ?? ''} onChange={(e) => void setBaseline(e.target.value ? Number(e.target.value) : null)}>
-            <option value="">자동 (케이스별 직전 완료 결과)</option>
-            {runs.map((r) => <option key={r.runId} value={r.runId}>{r.passed === r.total ? '✅ ' : ''}{at(r.startedAt)} · {r.passed}/{r.total} {r.passed === r.total ? '전부 통과' : '통과'}{r.hasCase ? '' : ' · 이 케이스 없음'}</option>)}
-          </select>
-        </label>
-        <ChangeSummary changes={Object.values(changes)} />
-      </div>
-      <div className="mt-2 border-t border-line pt-2 select-text">
-        {!b ? <p>{none}</p> : (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <label className="flex min-w-0 items-center gap-2"><strong className="shrink-0">비교 기준</strong>
+        <select className="input min-w-0 max-w-[330px]" value={selectedRunId ?? ''} onChange={(e) => void setBaseline(e.target.value ? Number(e.target.value) : null)}>
+          <option value="">자동 (케이스별 직전 완료 결과)</option>
+          {runs.map((r) => <option key={r.runId} value={r.runId}>{r.passed === r.total ? '✅ ' : ''}{at(r.startedAt)} · {r.passed}/{r.total} {r.passed === r.total ? '전부 통과' : '통과'}{r.hasCase ? '' : ' · 이 케이스 없음'}</option>)}
+        </select>
+      </label>
+      <ChangeSummary kinds={['new_failure', 'still_failing']} changes={Object.values(changes)} />
+    </div>
+  );
+}
+
+/** 비교할 결과가 없는 이유. 첫 실행이 아닌 경우를 구분해서 알린다. */
+function whyNone(result: ResultDetail, selected: boolean): string {
+  if (result.status === 'running') return '실행이 끝나면 비교합니다.';
+  if (result.caseId === null) return '삭제된 케이스라 비교할 이전 결과를 찾을 수 없습니다.';
+  if (selected) return '고른 실행에는 이 케이스·화면 크기의 완료 결과가 없습니다.';
+  if (result.status === 'cancelled') return '취소된 결과라 비교하지 않습니다. 이 환경·화면 크기에서 먼저 완료한 결과도 없습니다.';
+  return '비교 기준 없음 (첫 실행)';
+}
+
+function Lane({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label} className="grid grid-cols-[58px_minmax(0,1fr)] gap-2">
+      <strong className="py-0.5 text-[11px]">{label}</strong>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+const LINE = 'flex flex-wrap items-center gap-x-2.5 gap-y-1.5';
+
+/** 케이스 상세의 두 줄: 이번 실행의 정보와 기준 대비 변화. API 호출 수와 소요 시간은 기준이 있으면 비교 줄에만 나온다. */
+export function ResultLanes({ result, run, comparison }: { result: ResultDetail; run: RunView; comparison: ComparisonView | null }) {
+  const b = comparison?.baseline;
+  const change = comparison?.changes[result.id];
+  const free = result.executionMode !== 'ai' && result.llmCalls === 0;
+  const cautions = b ? notes(b, result) : [];
+  return (
+    <section aria-label="실행과 비교 요약" className="card flex flex-col gap-2 p-3 text-xs select-text">
+      <Lane label="실행 정보">
+        <div className={LINE}>
+          <ResultBadge status={result.status} />
+          <ModeTag mode={result.executionMode} usedAi={result.llmCalls > 0} title={free ? '저장된 스텝으로 실행해 AI를 호출하지 않았습니다.' : `${run.model} · 입력 ${result.inputTokens.toLocaleString()} / 출력 ${result.outputTokens.toLocaleString()} 토큰`} />
+          <span>{result.steps.length}스텝 · LLM {result.llmCalls}회 · {VIEWPORT_LABEL[result.viewport]}</span>
+          {!b && <span>{result.apiCount !== null && `API ${result.apiCount}회 · `}소요 {seconds(result.durationMs)}</span>}
+        </div>
+      </Lane>
+      <Lane label="직전 비교">
+        {!b ? <div className={LINE}>{change && <ChangeTag change={change} />}<span>{comparison ? whyNone(result, comparison.selectedRunId !== null) : '비교 결과를 읽지 못했습니다.'}</span></div> : (
           <>
-            <p><strong>{at(b.startedAt)}</strong> 결과({STATUS[b.status].label})와 비교{b.runCancelled && <> <span className="badge b-plain" title="도중에 취소된 실행에서 이 케이스만 먼저 완료한 결과입니다. 비교 기준 목록에는 완료된 실행만 나옵니다.">중단된 실행</span></>}{result.status === 'cancelled' && ' · 취소된 결과라 상태 변화는 표시하지 않습니다.'}</p>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1.5">
-              <span className="flex flex-wrap items-center gap-1.5">{apiText(b.api)}{b.api.surge && <span className="badge b-warn" title="기준보다 2배 이상, 3회 이상 늘었습니다.">⚠ API 급증</span>}</span>
+            <div className={LINE}>
+              {result.status === 'cancelled' ? <span>취소된 결과라 상태 변화는 표시하지 않습니다.</span>
+                : <span className="flex items-center gap-1.5">{change ? <ChangeTag change={change} /> : <Delta tone="plain">통과 유지</Delta>}{change && <span>{STATUS[b.status].label} → {STATUS[result.status].label}</span>}</span>}
+              {b.errors && <Delta tone={b.errors.freshKinds ? 'alert' : 'plain'}>새 오류 {b.errors.freshKinds}종</Delta>}
+              <span className="flex flex-wrap items-center gap-1.5">{apiText(b.api)}{b.api.surge && <Delta tone="warn" title="기준보다 2배 이상, 3회 이상 늘었습니다.">⚠ API 급증</Delta>}</span>
               <span>{durationText(b.duration)}</span>
-              {b.errors && (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className={`badge ${b.errors.freshKinds ? 'b-alert' : 'b-plain'}`}>새 오류 {b.errors.freshKinds}종</span>
-                  <span>기존 오류 {b.errors.keptKinds}종 · 사라진 오류 {b.errors.goneKinds}종</span>
-                </span>
-              )}
             </div>
-            {cautions.length > 0 && <ul className="mt-1.5 list-disc pl-4" aria-label="비교할 때 주의할 점">{cautions.map((n) => <li key={n}>{n}</li>)}</ul>}
+            <p className="mt-1.5 text-[11px]">기준: {at(b.startedAt)} 결과{b.runCancelled && <> <InfoBadge title="도중에 취소된 실행에서 이 케이스만 먼저 완료한 결과입니다. 비교 기준 목록에는 완료된 실행만 나옵니다.">중단된 실행</InfoBadge></>}{b.errors && <> · 기존 오류 {b.errors.keptKinds}종 · 사라진 오류 {b.errors.goneKinds}종</>}</p>
+            {cautions.length > 0 && <ul className="mt-1 list-disc pl-4 text-[11px]" aria-label="비교할 때 주의할 점">{cautions.map((n) => <li key={n}>{n}</li>)}</ul>}
           </>
         )}
-      </div>
+      </Lane>
     </section>
   );
 }
