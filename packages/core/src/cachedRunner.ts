@@ -5,7 +5,8 @@ import { fromRelativePath, isAssertion, isMutation, matchesUrl } from './cache.j
 import { storeProblem } from './compiler.js';
 import { buildHealRequest, elementProblem, FORCE_AI, parseHealAnswer } from './healer.js';
 import type { LlmProvider } from './llm/index.js';
-import { captureLocator, describeLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
+import { captureLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
+import { describeLocator } from './locatorText.js';
 import { redactText, redactUrl, truncate } from './redact.js';
 import { ACTION_TIMEOUT, CaseSession, firstLine, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
 import type { CachedAction, CachedStep, CaseCache, CaseRunResult, HealRecord, StepAction, StepActionType } from './types.js';

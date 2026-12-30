@@ -1,7 +1,8 @@
 import type { Locator } from 'playwright';
 import { parseStructured } from './llm/cliParse.js';
 import type { LlmRequest } from './llm/index.js';
-import { describeLocator, isSensitiveField, parseAria } from './locator.js';
+import { isSensitiveField } from './locator.js';
+import { describeLocator, parseAria } from './locatorText.js';
 import { truncate } from './redact.js';
 import type { CachedAction, CachedStep, QaCase } from './types.js';
 
