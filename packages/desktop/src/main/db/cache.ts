@@ -1,7 +1,7 @@
 import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type EnvKind, type StepRecord, type ViewportKind } from '@qa-pilot/core';
-import type { CachePreview, CacheView, HealView, PendingHealItem, PendingHealView } from '../../shared/api';
+import { VIEWPORT_KINDS, type CachePreview, type CacheView, type HealView, type PendingHealItem, type PendingHealView } from '../../shared/api';
 import { readHeals, readSteps, type DbClient } from './client';
-import { VIEWPORTS, type CacheRow, type HealRow, type RunCaseRow } from './schema';
+import type { CacheRow, HealRow, RunCaseRow } from './schema';
 
 /** 제안과 그것을 만든 실행 결과 */
 type ProposalRow = HealRow & { case_id: number; viewport: ViewportKind; run_id: number; env_kind: EnvKind; result_steps_json: string; heals_json: string | null };
@@ -104,7 +104,7 @@ export class CacheStore {
   }
   previewCache(caseId: number): CachePreview[] {
     const c = this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', caseId);
-    return c ? VIEWPORTS.flatMap((viewport) => {
+    return c ? VIEWPORT_KINDS.flatMap((viewport) => {
       const cache = this.getCache(c, viewport);
       return cache ? [{ viewport, firstScreenOnly: isFirstScreenOnly(cache.steps), steps: cache.steps.map((step) => ({ step, target: step.locator ? describeLocator(step.locator) : null })) }] : [];
     }) : [];
@@ -118,13 +118,13 @@ export class CacheStore {
       SELECT p.*, r.run_id, r.steps_json result_steps_json, r.heals_json, run.env_kind
       FROM pending_heals p JOIN test_cases c ON c.id = p.case_id JOIN test_suites t ON t.id = c.suite_id JOIN run_results r ON r.id = p.result_id JOIN test_runs run ON run.id = r.run_id WHERE t.site_id = ?`, siteId));
     // 지금 내용으로 통과한 최근 AI 실행이 캐시를 만들지 못했다면 그 이유를 보여 준다. 케이스 내용의 해시는 SQL로 구할 수 없어 목록으로 넘긴다.
-    const wanted = cases.flatMap((c) => { const hash = specHash(c); return VIEWPORTS.map((v) => [c.id, v, hash]); });
+    const wanted = cases.flatMap((c) => { const hash = specHash(c); return VIEWPORT_KINDS.map((v) => [c.id, v, hash]); });
     const notes = index(this.db.all<{ case_id: number; viewport: string; cache_note: string | null }>(`
       SELECT json_extract(w.value, '$[0]') case_id, json_extract(w.value, '$[1]') viewport, (
         SELECT r.cache_note FROM run_results r WHERE r.case_id = json_extract(w.value, '$[0]') AND r.viewport = json_extract(w.value, '$[1]')
           AND r.execution_mode = 'ai' AND r.status = 'passed' AND r.spec_hash = json_extract(w.value, '$[2]') ORDER BY r.id DESC LIMIT 1) cache_note
       FROM json_each(?) w`, JSON.stringify(wanted)));
-    return new Map(cases.map((c) => [c.id, VIEWPORTS.map((viewport) => {
+    return new Map(cases.map((c) => [c.id, VIEWPORT_KINDS.map((viewport) => {
       const at = key({ case_id: c.id, viewport });
       return this.cacheView(c, viewport, caches.get(at), notes.get(at)?.cache_note ?? null, heals.get(at));
     })]));

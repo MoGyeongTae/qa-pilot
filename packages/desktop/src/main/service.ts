@@ -2,10 +2,10 @@ import { existsSync, rmSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, resolveCli, runCase, serializeQaSpec,
+  crawlSite, createProvider, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
   type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type LlmProvider, type LoginSession,
 } from '@qa-pilot/core';
-import type { AppState, Events, ProviderKind, RunProgress, Settings, ViewportKind } from '../shared/api';
+import { PROVIDERS, type AppState, type Events, type ProviderKind, type RunProgress, type Settings, type ViewportKind } from '../shared/api';
 import type { ThemeId } from '../shared/themes';
 import { Store, type EnvRow, type RunCaseRow } from './db';
 import { SecretStore } from './secrets';
@@ -40,8 +40,7 @@ export class Service {
   resultDir(runId: number, resultId: number) { return join(this.dataDir, 'runs', String(runId), String(resultId)); }
 
   getState(): AppState {
-    const p: ProviderKind[] = ['anthropic', 'gemini', 'openai'];
-    const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(p.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
+    const map = <T>(f: (k: ProviderKind) => T) => Object.fromEntries(PROVIDERS.map((k) => [k, f(k)])) as Record<ProviderKind, T>;
     return {
       version: this.version, ...this.store.dashboard(), latestResultId: this.store.latestResultId(), settings: this.store.getSettings(), theme: this.theme(),
       hasKey: map((k) => this.secrets.has(k)), llm: this.llmStatus(), suggestions: map((k) => DEFAULT_MODELS[k].suggestions), dataDir: this.dataDir,
@@ -358,7 +357,7 @@ export class Service {
     this.scanAbort?.abort();
     this.runAbort?.abort();
     this.testAbort?.abort();
-    await Promise.race([Promise.allSettled([this.runDone, this.login?.session?.cancel(), disposeLocalCli()]), new Promise((r) => setTimeout(r, 5000))]);
+    await raceTimeout(Promise.allSettled([this.runDone, this.login?.session?.cancel(), disposeLocalCli()]), 5000, undefined);
     this.store.close();
   }
 }

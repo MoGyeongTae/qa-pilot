@@ -7,6 +7,7 @@ import { registerIpc } from './ipc';
 import { defaultTheme, THEME_ARG, type ThemeId } from '../shared/themes';
 import { Service } from './service';
 import { applyTheme, windowColors } from './theme';
+import { trustedUrlCheck } from './trustedUrl';
 
 // 테스트가 실제 사용자 데이터를 건드리지 않도록 데이터 폴더를 바꿀 수 있다.
 const dataDir = process.env.QA_PILOT_DATA_DIR || join(app.getPath('appData'), 'qa-pilot');
@@ -17,7 +18,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'qa-shot', privileges: { standar
 
 const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
 const indexFile = join(import.meta.dirname, '../renderer/index.html');
-const isTrustedUrl = (url: string) => (devUrl ? url.startsWith(devUrl) : url.split(/[?#]/)[0] === pathToFileURL(indexFile).href);
+const isTrustedUrl = trustedUrlCheck(devUrl, pathToFileURL(indexFile).href);
 
 let win: BrowserWindow | null = null;
 let service: Service | null = null;
