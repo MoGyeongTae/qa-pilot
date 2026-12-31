@@ -16,6 +16,7 @@ import { isProduction } from './db/schema';
 import { maxNumber, remove as removePath } from './files';
 import { isLegacyEnv, MISSING } from './keys';
 import { checkLabel, labelKey } from './labels';
+import { PlaywrightExporter } from './playwrightExport';
 import { SecretStore } from './secrets';
 import { SessionStore, type Retention, type SessionKey, type SessionRemover } from './sessions';
 
@@ -54,6 +55,7 @@ const LOGIN_NOT_SAVED = '로그인 창이 닫혀 저장하지 않았습니다. �
 
 export class Service {
   readonly store: Store;
+  readonly playwright: PlaywrightExporter;
   private secrets: SecretStore;
   private sessions: SessionStore;
   private scanAbort: AbortController | null = null;
@@ -71,6 +73,7 @@ export class Service {
     });
     this.readRetention();
     this.secrets = new SecretStore(join(dataDir, 'secrets.json'));
+    this.playwright = new PlaywrightExporter(this.store, this.sessions, this.secrets, (siteId) => this.checkSessions(siteId));
   }
 
   /** 설정이 손상됐으면 기본값인 7일이다. */

@@ -34,6 +34,8 @@ export class CacheStore {
       return true;
     })();
   }
+  /** 쓸 수 있는지와 상관없이 저장된 것이 있는지 */
+  hasCacheRow(caseId: number, viewport: ViewportKind): boolean { return this.cacheRow(caseId, viewport) !== undefined; }
   clearCache(caseId: number) {
     this.db.transaction(() => {
       this.db.exec('DELETE FROM cached_steps WHERE case_id = ?', caseId);

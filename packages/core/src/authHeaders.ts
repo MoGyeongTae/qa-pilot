@@ -65,6 +65,8 @@ function partsOf(value: string): string[] {
 /** 기록과 AI 프롬프트에서 가릴 값. 긴 것부터다. */
 export const headerSecrets = (values: readonly string[]): string[] =>
   [...new Set(values.flatMap(partsOf))].filter((s) => s.trim().length >= MIN_MASKED).sort((a, b) => b.length - a.length);
+/** 너무 짧아 headerSecrets에서 빠진 부분 */
+export const shortSecrets = (values: readonly string[]): string[] => [...new Set(values.flatMap(partsOf).map((s) => s.trim()))].filter((s) => s && s.length < MIN_MASKED);
 /** 값이나 그 비밀 부분이 너무 짧아 기록에서 다 가릴 수 없는지 */
 export const isTooShortToMask = (value: string): boolean => partsOf(value).some((s) => s.trim().length < MIN_MASKED);
 

@@ -26,9 +26,12 @@ export class SecretStore {
     throw new Error(opened.problem === 'locked' ? 'OS의 암호화 저장소(키체인·키링)를 지금 사용할 수 없어 저장된 API Key를 열지 못했습니다. 키는 지우지 않았습니다. 잠금을 풀고 앱을 다시 시작해 주세요.' : '저장된 API Key를 해독하지 못했습니다. 설정에서 다시 등록해 주세요.');
   }
   /** 기록과 캐시에서 가릴 값. 해독할 수 없는 키는 건너뛴다. */
-  async values(): Promise<string[]> {
-    const all = await Promise.all((Object.keys(this.data) as ProviderKind[]).map((p) => this.get(p).catch(() => '')));
-    return all.filter(Boolean);
+  async values(): Promise<string[]> { return (await this.scan()).values; }
+  /** unread는 저장돼 있지만 열지 못한 키의 수다. */
+  async scan(): Promise<{ values: string[]; unread: number }> {
+    const saved = (Object.keys(this.data) as ProviderKind[]).filter((p) => this.data[p]);
+    const values = (await Promise.all(saved.map((p) => this.get(p).catch(() => '')))).filter(Boolean);
+    return { values, unread: saved.length - values.length };
   }
   /** 빈 키는 삭제다. 파일에 쓰지 못하면 메모리의 값도 바꾸지 않는다. */
   async set(p: ProviderKind, key: string) {

@@ -3,8 +3,8 @@ const SECRET = 'pwd|secret|token|authorization|api[-_]?key|credential|session|ot
 /** 로그인과 서명에 쓰는 쿼리 이름. 흔한 낱말이라 전체가 같을 때만 비밀로 본다. */
 const SIGNED = 'code|sig|signature|state';
 /** 기록에서 가리는 이름. 가려도 잃는 것이 적으므로 넓게 잡는다. */
-const SENSITIVE = new RegExp(`pass(word|wd|code)?|${SECRET}|cookie|card|cvc|cvv|ssn|비밀번호`, 'i');
-const SIGNED_KEY = new RegExp(`^(${SIGNED})$`, 'i');
+export const SENSITIVE = new RegExp(`pass(word|wd|code)?|${SECRET}|cookie|card|cvc|cvv|ssn|비밀번호`, 'i');
+export const SIGNED_KEY = new RegExp(`^(${SIGNED})$`, 'i');
 /** 저장하면 안 되는 주소. SENSITIVE와 범위가 다르다(card, cookie, pass 등은 막지 않는다). 합치면 캐시하지 않는 조건이 바뀐다. */
 const SECRET_QUERY = new RegExp(`[?#&]([^=&#]*(passw|${SECRET})[^=&#]*|${SIGNED})=[^&#]`, 'i');
 export const MASK = '••••••';
@@ -33,14 +33,15 @@ export function redactBody(body: string, max = 600): string {
   return truncate(masked, max);
 }
 
-export function redactText(text: string): string {
-  return text
-    .replace(/\bBearer\s+[\w.~+/=-]+/gi, `Bearer ${MASK}`)
-    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK)
-    .replace(/\b(sk|pk|rk)-[\w*-]{8,}/g, MASK)
-    .replace(/\bAIza[\w-]{20,}/g, MASK)
-    .replace(/\b(ya29\.|gh[pousr]_|1\/\/)[\w.-]{10,}/g, MASK);
-}
+/** 이름 없이도 알아볼 수 있는 토큰의 모양과, 그 자리에 넣을 글. 내보낸 Playwright 코드도 이 목록을 그대로 쓴다. */
+export const TOKEN_SHAPES: readonly (readonly [RegExp, string])[] = [
+  [/\bBearer\s+[\w.~+/=-]+/gi, `Bearer ${MASK}`],
+  [/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASK],
+  [/\b(sk|pk|rk)-[\w*-]{8,}/g, MASK],
+  [/\bAIza[\w-]{20,}/g, MASK],
+  [/\b(ya29\.|gh[pousr]_|1\/\/)[\w.-]{10,}/g, MASK],
+];
+export const redactText = (text: string): string => TOKEN_SHAPES.reduce((out, [shape, by]) => out.replace(shape, by), text);
 
 /** 이름과 값이 함께 적힌 비밀. 예: `password: abc`, `"token":"abc"`, `Authorization: Basic abc` */
 const NAMED_SECRET = new RegExp(`((?:[\\w.-]*(?:${SENSITIVE.source})[\\w.-]*|토큰|암호|인증번호)["']?\\s*[:=]\\s*["']?)(?:(?:Basic|Bearer|Digest)\\s+)?[^\\s"',;&)}]+`, 'gi');

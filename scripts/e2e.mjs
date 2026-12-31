@@ -69,7 +69,7 @@ await e2e({ name: 'main', done: 'E2E 통과' }, async (t) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
   }, spec);
-  await page.getByRole('button', { name: '내보내기' }).click();
+  await page.getByRole('button', { name: '내보내기', exact: true }).click();
   await page.getByText('저장했습니다:').waitFor();
   writeFileSync(spec, readFileSync(spec, 'utf8').replace('상품 목록에서 상세로 이동', '상품 목록에서 상품 상세로 이동') + '- [ ] 무한 스크롤 확인\n');
   await page.getByRole('button', { name: 'qa-spec.md 가져오기' }).click();

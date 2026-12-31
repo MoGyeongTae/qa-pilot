@@ -98,6 +98,8 @@ export class Store {
   previewCache(caseId: number): CachePreview[] { return this.cache.previewCache(caseId); }
   /** 실행을 시작한 뒤 케이스가 수정되거나 삭제되었으면 저장하지 않고 false를 돌려준다. */
   saveCache(caseId: number, viewport: ViewportKind, cache: CaseCache): boolean { return this.cache.saveCache(caseId, viewport, cache); }
+  /** 쓸 수 있는지와 상관없이 저장된 것이 있는지 */
+  hasCacheRow(caseId: number, viewport: ViewportKind): boolean { return this.cache.hasCacheRow(caseId, viewport); }
   clearCache(caseId: number) { this.cache.clearCache(caseId); }
   /** base는 실행을 시작할 때의 확정 캐시다. 그동안 케이스나 캐시가 바뀌었으면 저장하지 않고 false를 돌려준다. */
   saveHeal(caseId: number, viewport: ViewportKind, resultId: number, base: CaseCache, proposed: CaseCache): boolean { return this.cache.saveHeal(caseId, viewport, resultId, base, proposed); }

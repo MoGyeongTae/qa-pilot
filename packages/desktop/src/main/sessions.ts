@@ -255,6 +255,8 @@ export class SessionStore {
     return opened;
   }
   private headersOf(key: SessionKey) { return new HeadersFile(this.dir(key)); }
+  /** 값까지 읽는다. 보관 기한은 보지 않는다. 읽을 수 없으면 view에 이유가 있다. */
+  openHeaders(key: SessionKey): Promise<{ view: HeadersView; headers: AuthHeader[] }> { return this.lock(key.siteId, () => this.refreshHeaders(key)); }
   private async refreshHeaders(key: SessionKey) {
     const file = this.headersOf(key);
     const opened = await file.open();

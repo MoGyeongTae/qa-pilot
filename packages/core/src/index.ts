@@ -16,3 +16,4 @@ export { parseStorageState, type StorageState } from './storageState.js';
 export { QA_TOOLS } from './tools.js';
 export { checkAuthHeader, headerSecrets, isTooShortToMask, MAX_AUTH_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE, type ExtraHeaders } from './authHeaders.js';
 export { hasSecretNote, redactBody, redactText, redactUrl } from './redact.js';
+export { exportPlaywright, playwrightFileName, type ExportSecrets, type PlaywrightCase, type PlaywrightCode, type PlaywrightExport, type PlaywrightSession } from './exportPlaywright.js';
