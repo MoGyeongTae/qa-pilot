@@ -3,6 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, session } from 'electron';
+import iconIco from '../../build/icon.ico?asset';
+import iconPng from '../../build/icon.png?asset';
 import { registerIpc } from './ipc';
 import { defaultTheme, THEME_ARG, type ThemeId } from '../shared/themes';
 import { Service } from './service';
@@ -13,6 +15,9 @@ import { trustedUrlCheck } from './trustedUrl';
 const dataDir = process.env.QA_PILOT_DATA_DIR || join(app.getPath('appData'), 'qa-pilot');
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', dataDir);
+
+// 설치형이 만드는 바로 가기와 같은 ID(electron-builder.yml의 appId). 다르면 작업 표시줄에 고정한 아이콘과 창이 따로 보인다.
+if (app.isPackaged) app.setAppUserModelId('com.mogyeongtae.qapilot');
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'qa-shot', privileges: { standard: true, secure: true } }]);
 
@@ -26,7 +31,7 @@ let service: Service | null = null;
 function createWindow(theme: ThemeId) {
   const { backgroundColor, titleBarOverlay } = windowColors(theme);
   win = new BrowserWindow({
-    width: 1280, height: 840, minWidth: 940, minHeight: 640, show: false, title: 'QA Pilot', backgroundColor,
+    width: 1280, height: 840, minWidth: 940, minHeight: 640, show: false, title: 'QA Pilot', icon: process.platform === 'win32' ? iconIco : iconPng, backgroundColor,
     titleBarStyle: 'hidden', titleBarOverlay,
     webPreferences: { preload: join(import.meta.dirname, '../preload/index.cjs'), additionalArguments: [THEME_ARG + theme], contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true },
   });

@@ -1,0 +1,39 @@
+// Windows 설치형과 포터블 exe를 release/에 만든다.
+// 먼저 이전 산출물을 모두 지우고 한 단계라도 실패하면 멈춘다. 그래서 release/에 exe가 있으면 이번 소스로 만든 것이다.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+
+const root = join(import.meta.dirname, '..');
+const desktop = join(root, 'packages/desktop');
+const release = join(root, 'release');
+const { version } = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'));
+
+if (process.platform !== 'win32') throw new Error('Windows에서만 실행할 수 있습니다.');
+// tsc는 지운 소스의 옛 결과를 남긴다. 함께 들어가지 않게 빌드 결과도 지운다.
+for (const dir of [release, join(root, 'packages/core/dist'), join(desktop, 'out')]) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+
+const run = (args, cwd) => {
+  const { status, error } = spawnSync(process.execPath, args, { cwd, stdio: 'inherit' });
+  if (status !== 0) {
+    rmSync(release, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    console.error(`패키징을 멈췄습니다: ${error?.message ?? `종료 코드 ${status}`}`);
+    process.exit(1);
+  }
+};
+const npm = process.env.npm_execpath;
+if (!npm) throw new Error('npm run dist:win으로 실행해 주세요.');
+run([npm, 'run', 'typecheck'], root);
+run([npm, 'run', 'build'], root);
+const require = createRequire(join(desktop, 'package.json'));
+// electron-builder는 루트 node_modules에 설치된 Electron을 찾지 못한다. 개발과 E2E에서 쓰는 것과 같은 버전을 알려 준다.
+const electron = JSON.parse(readFileSync(require.resolve('electron/package.json'), 'utf8')).version;
+run([require.resolve('electron-builder/cli.js'), '--win', '--x64', '--publish', 'never', `-c.electronVersion=${electron}`], desktop);
+
+for (const kind of ['Setup', 'Portable']) {
+  const file = `QA-Pilot-${kind}-${version}.exe`;
+  const path = join(release, file);
+  console.log(`${file}  ${(statSync(path).size / 1024 / 1024).toFixed(1)} MB  SHA-256 ${createHash('sha256').update(readFileSync(path)).digest('hex')}`);
+}

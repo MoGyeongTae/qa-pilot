@@ -3,6 +3,8 @@
   "productName": "QA Pilot",
   "version": "0.1.0",
   "private": true,
+  "description": "한글 체크리스트로 웹을 검증하는 데스크톱 AI QA 도구",
+  "author": "MoGyeongTae",
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
@@ -21,6 +23,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.4.0",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
