@@ -1,11 +1,40 @@
-# QA Pilot (v0.1 MVP)
+# QA Pilot
 
-대상 웹 프로젝트에 테스트 코드를 넣지 않고, 한글 QA 체크리스트로 localhost부터 운영 URL까지 검증하는 Windows 우선 데스크톱 앱입니다.
-URL을 스캔하면 구조를 압축해 체크리스트 초안을 만들고, AI가 실제 브라우저를 조작해 판정하며, 콘솔·네트워크 오류와 스크린샷을 함께 남깁니다.
+한글 체크리스트만 쓰면 AI가 실제 브라우저로 웹을 검증하고, 통과한 흐름은 다음부터 AI 없이 다시 확인하는 Windows 데스크톱 앱입니다.
+localhost부터 운영 URL까지, 대상 프로젝트에 테스트 코드를 넣지 않고 검증합니다.
 
-설계 문서는 [Wiki](https://github.com/MoGyeongTae/qa-pilot/wiki)에 있습니다: [아키텍처](https://github.com/MoGyeongTae/qa-pilot/wiki/Architecture), [설계 결정](https://github.com/MoGyeongTae/qa-pilot/wiki/Design-Decisions), [로드맵](https://github.com/MoGyeongTae/qa-pilot/wiki/Roadmap).
+- **테스트 코드 0줄**: URL을 스캔해 체크리스트 초안을 만들고, AI가 브라우저를 조작해 판정합니다. 콘솔·네트워크 오류와 스텝별 스크린샷을 함께 남깁니다.
+- **0토큰 재실행과 승인 기반 자가복구**: AI 실행이 통과해 [캐시](#스텝-캐시-토큰-0원-재실행)가 저장된 케이스는 LLM을 부르지 않고 다시 실행합니다. 화면이 바뀌어 요소를 못 찾을 때만 AI가 대체 요소를 제안하고(끌 수 있음), 사람이 수락해야 캐시에 반영됩니다.
+- **회귀 비교와 일관된 오류 판정**: 직전 결과와 비교해 신규 실패, 새 오류, API 급증을 표시합니다. AI 실행, 캐시 실행, 자가복구가 같은 오류 기준을 쓰고, 나는 것이 정상인 오류는 케이스별 예상 오류로 등록합니다.
+- **암호화된 다중 세션과 인증 헤더**: 권한별 로그인 상태와 헤더를 OS 암호화(Windows DPAPI)로 보관합니다. 헤더는 CDP `Fetch`로 리다이렉트 단계마다 주소를 확인해 등록한 사이트의 요청에만 붙입니다.
+- **Playwright로 내보내기**: 저장된 캐시를 `@playwright/test`로 실행하는 `.spec.ts`로 바꿉니다. 쿠키와 헤더 값은 코드에 넣지 않습니다.
+- **API와 로컬 CLI 지원**: Claude, Gemini, OpenAI(호환 서버 포함) API Key를 쓰거나, 이미 로그인한 AI CLI로 API Key 없이 씁니다. 테마는 6종입니다.
 
-## 설치와 실행
+실제 LLM API의 판정 품질은 아직 검증하지 않았습니다. 확인한 범위는 [알려진 한계](#알려진-한계)에 적었습니다.
+
+## 다운로드와 실행
+
+[GitHub Releases](https://github.com/MoGyeongTae/qa-pilot/releases)에서 받습니다. 필요한 것은 Windows 10/11(x64)과 Chrome 또는 Edge입니다.
+
+| 파일 | 용도 |
+| --- | --- |
+| `QA-Pilot-Portable-0.1.0.exe` | 설치 없이 바로 실행. 켤 때마다 임시 폴더에 압축을 풀어 창이 뜨기까지 10초쯤 걸릴 수 있습니다 |
+| `QA-Pilot-Setup-0.1.0.exe` | 현재 사용자용 설치. 설치 폴더를 고를 수 있고 바탕화면과 시작 메뉴에 바로 가기를 만듭니다 |
+
+- **Windows SmartScreen**: 코드 서명을 하지 않은 개인 빌드라 처음 실행할 때 "Windows의 PC 보호" 창이 나올 수 있습니다. 이 저장소의 Releases에서 받은 파일이 맞으면 **추가 정보 → 실행**을 누르세요.
+- **파일 확인**: PowerShell에서 아래 명령을 실행해 나온 값이 Releases에 적힌 SHA-256과 같은지 봅니다. 다르면 실행하지 마세요.
+
+  ```powershell
+  Get-FileHash .\QA-Pilot-Portable-0.1.0.exe -Algorithm SHA256
+  ```
+- 설치형, 포터블, 소스 실행은 모두 같은 데이터 폴더(`%APPDATA%\qa-pilot`)를 씁니다. 앱을 제거하거나 포터블 exe를 지워도 데이터는 지우지 않습니다.
+
+첫 사용 순서: **설정**에서 AI 연결(API Key 또는 로컬 CLI) → 빈 화면에 URL 입력 → 체크리스트 검토 → **선택 실행**.
+로그인이 필요한 사이트는 워크스페이스의 **세션 선택 → + 새 세션 프로필**에서 이름을 정하고, **로그인**으로 창을 열어 한 번 직접 로그인합니다. API 게이트웨이나 토큰으로 들어가는 사이트는 같은 창의 **인증 헤더**에 `Authorization` 같은 헤더를 등록합니다.
+
+테마는 **설정 → 테마**에서 라이트 3종, 다크 3종 중 고릅니다. 고르기 전에는 OS의 다크모드 설정을 따릅니다.
+
+## 소스에서 실행
 
 필요한 것: Windows 10/11, Node.js 22.12 이상, Chrome 또는 Edge.
 
@@ -14,16 +43,27 @@ npm install
 npm run build
 npm start          # 빌드된 앱 실행
 npm run dev        # 개발 모드 (HMR)
+npm run dist:win   # 설치형과 포터블 exe를 release/에 생성
 ```
 
 - Electron 실행 파일은 처음 실행할 때 자동으로 내려받습니다(인터넷 필요).
 - 브라우저는 PC에 설치된 Chrome → Edge 순으로 사용합니다. 둘 다 없으면 `npm run setup:browser`로 Playwright Chromium을 받으세요. 받아 두면 그것을 우선 사용합니다.
 - `better-sqlite3`는 N-API 바이너리가 함께 배포되어 별도 리빌드가 필요 없습니다.
 
-첫 사용 순서: **설정**에서 AI 연결(API Key 또는 로컬 CLI) → 빈 화면에 URL 입력 → 체크리스트 검토 → **선택 실행**.
-로그인이 필요한 사이트는 워크스페이스의 **세션 선택 → + 새 세션 프로필**에서 이름을 정하고, **로그인**으로 창을 열어 한 번 직접 로그인합니다. API 게이트웨이나 토큰으로 들어가는 사이트는 같은 창의 **인증 헤더**에 `Authorization` 같은 헤더를 등록합니다.
+## 아키텍처와 검증 현황
 
-테마는 **설정 → 테마**에서 라이트 3종, 다크 3종 중 고릅니다. 고르기 전에는 OS의 다크모드 설정을 따릅니다.
+npm workspaces 모노레포입니다. 크롤러, AI 실행, 캐시, 자가복구, 판정은 Electron에 의존하지 않는 `packages/core`에 있고, `packages/desktop`은 IPC, DB(SQLite), 암호화, 화면을 맡습니다.
+
+| 검사 (v0.1.0) | 규모 |
+| --- | --- |
+| `packages/core` 테스트 | 800개. 실제 브라우저와 로컬 픽스처 사용 |
+| `packages/desktop` 테스트 | 504개. DB 이전, IPC 검증, 암호화, 화면 로직 |
+| Electron E2E | 12종. 실제 앱 창을 조작 |
+| 패키징된 앱 확인 | `win-unpacked`, 한글 경로로 옮긴 복사본, 포터블 exe |
+
+모두 모의 LLM과 모의 CLI로 돌아가 API Key나 비용이 들지 않습니다.
+
+설계 문서는 [Wiki](https://github.com/MoGyeongTae/qa-pilot/wiki)에 있습니다: [구현 기능](https://github.com/MoGyeongTae/qa-pilot/wiki/Features), [아키텍처](https://github.com/MoGyeongTae/qa-pilot/wiki/Architecture), [설계 결정(ADR 17건)](https://github.com/MoGyeongTae/qa-pilot/wiki/Design-Decisions), [로드맵](https://github.com/MoGyeongTae/qa-pilot/wiki/Roadmap).
 
 ## 명령
 
@@ -32,10 +72,13 @@ npm run dev        # 개발 모드 (HMR)
 | `npm run typecheck` | core·desktop 타입 검사 |
 | `npm test` | core와 desktop DB 자동 테스트 (로컬 픽스처와 모의 HTTP 서버만 사용) |
 | `npm run test:e2e` | 실제 Electron 앱으로 전체 흐름(API 방식, 로컬 CLI 방식), 테마 6종, 스텝 캐시, 자가복구, 회귀 비교, 대시보드·리포트 필터, 오류 판정 기준과 예상 오류, 로그인 세션 암호화, 커스텀 환경과 세션 프로필, 인증 헤더, Playwright 내보내기 확인. 화면은 `.artifacts/screenshots/`에 저장(Git 제외). 창이 잠깐 뜹니다 |
+| `npm run dist:win` | 이전 산출물을 지우고 타입 검사와 빌드를 거쳐 `release/`에 설치형·포터블 exe 생성(Git 제외). 몇 분 걸립니다 |
+| `npm run test:packaged` | `dist:win`으로 만든 `win-unpacked`와 포터블 exe를 실제로 실행해 확인. 설치형은 실행하지 않습니다 |
 | `npm run verify:cli -- gemini` | 설치된 실제 CLI로 연결·초안·실행·도구 차단 확인. 계정 사용량이 듭니다(6~9회 호출) |
 | `npm run verify:cache -- gemini` | 설치된 실제 CLI로 케이스 4개를 실행해 캐시를 만들고 LLM 없이 재실행. 계정 사용량이 듭니다(7회 이상 호출) |
 | `npm run verify:heal -- gemini` | 설치된 실제 CLI로 문구가 바뀐 버튼의 복구와, 맞는 요소가 없을 때의 거부 확인. 계정 사용량이 듭니다(2회 호출) |
 | `npm run contrast` | 테마별 글자 명암비 계산, WCAG AA 미달 조합 출력 |
+| `npm run icon` | 앱 아이콘(`packages/desktop/build/`)을 `scripts/make-icon.mjs`의 그림으로 다시 생성 |
 | `npm run fixture` | 검증용 로컬 사이트 실행 (`http://127.0.0.1:4173`) |
 
 ## 구조
@@ -65,6 +108,7 @@ packages/desktop   electron-vite + React + Tailwind + Zustand
   src/preload        허용된 메서드만 노출
   src/renderer       5개 화면
   src/shared         IPC 타입, 테마 팔레트(themes.ts)
+  electron-builder.yml build/  Windows 패키징 설정과 앱 아이콘
 fixtures/          로컬 검증 사이트, 모의 LLM, 모의 CLI
 ```
 
@@ -277,4 +321,5 @@ AI 실행이 통과하면 실제로 한 조작과 통과 근거를 스텝으로 
 - **자가복구가 엉뚱한 요소를 골라도 통과할 수 있습니다.** 통과 근거가 약하거나, 고른 요소가 우연히 같은 결과를 내면 걸러내지 못합니다. 이때 잘못 고른 요소는 이미 조작된 뒤입니다. 결제·삭제 같은 버튼은 이름의 단어로 막으므로 다른 말을 쓰는 버튼은 놓칠 수 있고, 뜻이 같은 변경을 막을 수도 있습니다. 수락하기 전에 화면을 확인하고, 운영 환경에서 걱정되면 자가복구를 끄세요.
 - 자가복구는 기존 대기 시간(8초)이 지난 뒤에 시작하고, 화면의 텍스트 구조를 AI 업체로 보냅니다. 입력 뒤 Enter를 누르는 스텝은 입력과 Enter가 각각 한 스텝이라 둘 다 복구하면 한도(2스텝)를 채웁니다.
 - **회귀 비교의 한계**: 주기적으로 요청을 보내는 사이트는 실행이 길어지면 API 호출 수도 늘어 `API 급증`이 나올 수 있습니다. AI 실행끼리는 매번 동작 경로가 달라 횟수와 스텝이 다를 수 있습니다. 숫자나 해시만 다른 오류는 하나로 보므로 서로 다른 오류를 같다고 볼 수 있고, 콘솔 오류는 문구만 비교하므로 발생한 파일이 달라도 같은 오류로 봅니다. 스크린샷의 픽셀 차이는 계산하지 않습니다.
-- 프록시, 엣지케이스 모드(v0.3), 설치 파일·코드 서명은 포함하지 않습니다. macOS·Linux는 확인하지 않았습니다.
+- 프록시, 엣지케이스 모드(v0.3), 코드 서명, 자동 업데이트는 포함하지 않습니다. 새 버전은 Releases에서 직접 받아야 합니다.
+- 패키징된 앱은 Windows 11 x64 개발 PC에서만 실행해 보았습니다. Windows 10, 개발 도구가 없는 PC, macOS, Linux는 확인하지 않았습니다.
