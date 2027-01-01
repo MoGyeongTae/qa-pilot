@@ -3,7 +3,7 @@
 // 설치형 exe는 이 PC의 바로 가기와 레지스트리를 바꾸므로 실행하지 않는다.
 // 모의 LLM, 모의 CLI, 픽스처 사이트만 쓴다. 데이터는 임시 폴더에 두고, 이 PC의 실제 앱 데이터가 그대로인지 이름과 수정 시각으로 확인한다.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startMockLlm } from '../fixtures/mock-llm.mjs';
@@ -145,7 +145,8 @@ const check = (label, prepare) => {
 
     // 6. 디버깅 포트 없이 사용자가 여는 그대로
     const child = spawn(exe, [], { env, stdio: 'ignore' });
-    t.defer(() => { if (child.exitCode === null) spawn('taskkill', ['/pid', String(child.pid), '/t', '/f']); });
+    // 임시 폴더를 지우기 전에 끝나 있어야 하므로 기다린다. 포터블은 자식인 앱까지 끝낸다.
+    t.defer(() => { if (child.exitCode === null && child.pid) spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' }); });
     const shown = await poll(() => ours().find((p) => p.endsWith(' QA Pilot')), '창이 뜨지 않았다', 60_000, 500);
     spawn('taskkill', ['/pid', shown.split(' ')[0]], { stdio: 'ignore' }); // /f가 없으면 창에 닫기를 보낸다.
     await gone('옵션 없이 연 앱');
