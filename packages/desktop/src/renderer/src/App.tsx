@@ -63,7 +63,7 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <header className="drag flex h-10 shrink-0 items-center justify-between gap-3 border-b border-line bg-titlebar pl-4 pr-[150px]">
-        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-bold">QA Pilot <Pill tone="info"><span className="text-[10px]">v{app.version} MVP</span></Pill></div>
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-bold">QA Pilot <Pill tone="info"><span className="text-[10px]">v{app.version}</span></Pill></div>
         <div className="truncate font-mono text-xs text-dim">{path}</div>
         <Pill tone={problem ? 'warn' : 'ok'}>
           <span className="size-1.5 rounded-full bg-current" /><span className="font-medium">{label}{problem && ` · ${problem}`}</span>
