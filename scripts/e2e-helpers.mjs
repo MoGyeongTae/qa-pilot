@@ -21,6 +21,7 @@ const executablePath = createRequire(join(desktop, 'package.json'))('electron');
 const hook = join(import.meta.dirname, 'os-theme-hook.cjs');
 /** 마지막은 원래 테마다. 캡처한 뒤 화면이 처음 상태로 돌아온다. */
 const THEMES = ['catppuccin-latte', 'warm-sand', 'github-dark', 'monokai', 'crimson-graphite', 'github-light'];
+const launchDev = (env) => _electron.launch({ executablePath, args: ['-r', hook, desktop], env });
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /** f가 참인 값을 돌려줄 때까지 되묻고 그 값을 돌려준다. waitForFunction은 비동기 조건의 결과를 기다리지 않으므로 이것을 쓴다. */
@@ -76,9 +77,10 @@ export const loadSchema = (d, ...names) => { for (const n of names) d.exec(readF
  * - done: 성공했을 때 출력할 문구
  * - timeout: 화면을 기다리는 기본 시간
  * - calm: 캡처하기 전에 알림이 사라질 때까지 기다릴지
+ * - launch: 환경 변수를 받아 앱을 띄우는 함수. 기본은 개발용 Electron으로 빌드 결과를 연다. 패키징된 앱은 packaged-app.mjs의 것을 준다.
  * - missingShots: 스크린샷 파일을 일부러 없앤 E2E. 그 요청의 404는 renderer 오류로 치지 않는다.
  */
-export async function e2e({ name, label = '', done, timeout = 20_000, calm = false, missingShots = false }, body) {
+export async function e2e({ name, label = '', done, timeout = 20_000, calm = false, missingShots = false, launch = launchDev }, body) {
   const prefix = label && `[${label}] `;
   const tmp = makeTmp(name);
   const cleanups = [];
@@ -105,7 +107,7 @@ export async function e2e({ name, label = '', done, timeout = 20_000, calm = fal
     /** 앱을 (다시) 띄운다. env의 QA_E2E_OS를 undefined로 하면 이 PC의 실제 OS 값을 쓴다. watch가 false면 renderer 오류를 모으지 않는다. */
     async open({ dataDir = t.dataDir, env = {}, watch = true } = {}) {
       await t.close();
-      app = await _electron.launch({ executablePath, args: ['-r', hook, desktop], env: { ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir, TEMP: tmp, TMP: tmp, TMPDIR: tmp, ...env } });
+      app = await launch({ ...process.env, QA_E2E_OS: 'light', QA_PILOT_DATA_DIR: dataDir, TEMP: tmp, TMP: tmp, TMPDIR: tmp, ...env });
       page = await app.firstWindow();
       page.setDefaultTimeout(timeout);
       if (watch) {
