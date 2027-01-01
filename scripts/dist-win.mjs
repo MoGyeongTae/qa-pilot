@@ -13,6 +13,9 @@ const release = join(root, 'release');
 const { version } = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'));
 
 if (process.platform !== 'win32') throw new Error('Windows에서만 실행할 수 있습니다.');
+const npm = process.env.npm_execpath;
+if (!npm) throw new Error('npm run dist:win으로 실행해 주세요.');
+
 // tsc는 지운 소스의 옛 결과를 남긴다. 함께 들어가지 않게 빌드 결과도 지운다.
 for (const dir of [release, join(root, 'packages/core/dist'), join(desktop, 'out')]) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
 
@@ -25,8 +28,6 @@ const run = (args, cwd) => {
   const { status, error } = spawnSync(process.execPath, args, { cwd, stdio: 'inherit' });
   if (status !== 0) stop(error?.message ?? `종료 코드 ${status}`);
 };
-const npm = process.env.npm_execpath;
-if (!npm) throw new Error('npm run dist:win으로 실행해 주세요.');
 run([npm, 'run', 'typecheck'], root);
 run([npm, 'run', 'build'], root);
 const require = createRequire(join(desktop, 'package.json'));
@@ -36,7 +37,8 @@ run([require.resolve('electron-builder/cli.js'), '--win', '--x64', '--publish', 
 
 // 공개할 파일에 이 PC의 홈 폴더나 저장소 경로가 들어가지 않았는지 확인한다. Electron의 파일은 그대로 쓰므로 앱의 것만 본다.
 const resources = join(release, 'win-unpacked/resources');
-const paths = [homedir(), root].flatMap((p) => [p, p.replaceAll('\\', '/'), p.replaceAll('\\', '\\\\')]).flatMap((p) => [Buffer.from(p), Buffer.from(p, 'utf16le')]);
+// 드라이브 문자는 도구에 따라 대문자로도 소문자로도 적힌다.
+const paths = [homedir(), root].flatMap((p) => [p[0].toUpperCase() + p.slice(1), p[0].toLowerCase() + p.slice(1)]).flatMap((p) => [p, p.replaceAll('\\', '/'), p.replaceAll('\\', '\\\\')]).flatMap((p) => [Buffer.from(p), Buffer.from(p, 'utf16le')]);
 const leaks = readdirSync(resources, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && paths.some((p) => readFileSync(join(f.parentPath, f.name)).includes(p))).map((f) => f.name);
 if (leaks.length) stop(`이 PC의 경로가 들어간 파일: ${leaks.join(', ')}`);
 
