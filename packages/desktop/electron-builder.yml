@@ -23,7 +23,8 @@ files:
   - '!**/node_modules/@qa-pilot/core/{src,test,coverage}/**'
   - '!**/node_modules/@qa-pilot/core/tsconfig*.json'
   - '!**/node_modules/@anthropic-ai/sdk/src/**'
-  - '!**/node_modules/better-sqlite3/{deps,src}/**'
+  # build는 npm ci 때 node-gyp이 만드는 프로젝트 파일이다. 빌드한 PC의 경로가 적혀 있고, 실행에는 prebuilds의 바이너리를 쓴다.
+  - '!**/node_modules/better-sqlite3/{build,deps,src}/**'
   - '!**/node_modules/better-sqlite3/binding.gyp'
   - '!**/node_modules/better-sqlite3/prebuilds/!(${platform}-${arch}).node'
   - '!**/node_modules/node-addon-api/**'
