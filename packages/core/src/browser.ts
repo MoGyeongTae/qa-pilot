@@ -20,10 +20,12 @@ export async function launchBrowser(options: { headless: boolean; slowMo?: numbe
     try {
       return await chromium.launch(channel ? { ...base, channel } : base);
     } catch (e) {
-      errors.push(`${channel ?? 'chromium'}: ${(e as Error).message.split('\n')[0]}`);
+      const reason = (e as Error).message.split('\n')[0]!;
+      // 설치되지 않았을 때 Playwright가 붙이는 사용자 폴더의 긴 경로는 안내를 가리므로 뺀다.
+      errors.push(`${channel ?? 'chromium'}: ${/distribution '.*' is not found/.test(reason) ? '설치되지 않음' : reason}`);
     }
   }
-  throw new Error(`실행할 브라우저를 찾지 못했습니다. Chrome을 설치하거나 "npm run setup:browser"를 실행해 주세요. (${errors.join(' / ')})`);
+  throw new Error(`실행할 브라우저를 찾지 못했습니다. Chrome 또는 Edge를 설치해 주세요. 소스에서 실행 중이라면 "npm run setup:browser"로 Chromium을 받을 수도 있습니다. (${errors.join(' / ')})`);
 }
 
 /** storage는 메모리의 로그인 상태이거나 그것을 담은 파일의 경로다. 경로에 파일이 없으면 비로그인이다. */
