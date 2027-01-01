@@ -12,6 +12,9 @@ it('API 방식과 같은 draft·runner로 초안을 만들고 케이스를 실�
   const r = await run(cli(), '/products', { testCase: { code: 'TC-03', title: '상품 목록에서 상세로 이동', steps: '', expected: '', path: '/products' } });
   expect(r).toMatchObject({ status: 'passed', summary: '상품 상세 화면이 열렸습니다.' });
   expect(r.usage.llmCalls).toBe(2);
+  // 로컬 CLI로 만든 캐시도 AI 연결 없이 재실행된다.
+  const again = await run(new FakeLlm(() => { throw new Error('호출 금지'); }), '/products', { testCase: { code: 'TC-03', title: '상품 목록에서 상세로 이동', steps: '', expected: '', path: '/products' }, cache: r.cache! });
+  expect(again).toMatchObject({ status: 'passed', executionMode: 'cached', usage: { llmCalls: 0 } });
   await disposeLocalCli();
 });
 

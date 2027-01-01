@@ -7,7 +7,8 @@ import { LlmError } from './types.js';
 
 const WIN = process.platform === 'win32';
 const system32 = (file: string) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', file);
-const EXTENSIONS = ['.exe', '.cmd', '.bat', '.ps1'];
+/** Windows에서 실행할 수 있는 CLI 파일 */
+export const EXTENSIONS = ['.exe', '.cmd', '.bat', '.ps1'];
 const MAX_OUTPUT = 8_000_000;
 
 /** renderer나 설정에서 온 경로를 실행 전에 확인한다. */
@@ -104,8 +105,9 @@ export async function killAllCli(): Promise<void> {
 // 정상 종료 절차를 거치지 못했을 때의 마지막 정리.
 process.on('exit', () => {
   for (const child of active.keys()) {
+    if (!child.pid) continue; // 시작하지 못한 프로세스
     if (WIN) spawnSync(system32('taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 3000 });
-    else try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* 이미 끝남 */ }
+    else try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 이미 끝남 */ }
   }
 });
 
@@ -117,7 +119,7 @@ export interface RunCliOptions {
   env?: Record<string, string>;
   timeoutMs: number;
   signal?: AbortSignal;
-  /** 표준 출력 한 줄마다 호출된다. 예외를 던지면 CLI를 즉시 끝내고 그 예외로 실패한다. */
+  /** 표준 출력 한 줄마다 호출된다. 예외를 던지면 CLI를 즉시 끝내고 그 예외로 실패한다. 주면 결과의 stdout은 비어 있다. */
   onLine?: (line: string) => void;
 }
 
@@ -138,6 +140,7 @@ export function runCli(o: RunCliOptions): Promise<{ code: number | null; stdout:
     const out = new TextDecoder();
     const err = new TextDecoder();
     let stdout = '';
+    let received = 0;
     let stderr = '';
     let pending = '';
     let failure: unknown;
@@ -176,8 +179,10 @@ export function runCli(o: RunCliOptions): Promise<{ code: number | null; stdout:
     };
     child.stdout.on('data', (b: Buffer) => {
       const text = out.decode(b, { stream: true });
-      stdout += text;
-      if (stdout.length > MAX_OUTPUT) return fail(new LlmError('CLI 출력이 너무 많아 중단했습니다.'));
+      if (!o.onLine) stdout += text;
+      // 쌓지 않아도 센다. 출력을 멈추지 않는 CLI를 끝내는 한도이기도 하다.
+      received += text.length;
+      if (received > MAX_OUTPUT) return fail(new LlmError('CLI 출력이 너무 많아 중단했습니다.'));
       const lines = (pending + text).split(/\r?\n/);
       pending = lines.pop()!;
       lines.forEach(line);

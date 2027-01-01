@@ -4,6 +4,8 @@ out/
 *.log
 *.sqlite*
 storageState*.json
+storageState*.enc
+headers*.enc
 .env*
 .tmp/
 *.db
@@ -11,3 +13,5 @@ storageState*.json
 secrets.json
 *.tmp
 coverage/
+.artifacts/
+release/

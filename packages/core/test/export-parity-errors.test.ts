@@ -1,0 +1,45 @@
+import { compare, go, see, save, button, get, TEXT, errors, REQUIRED, list } from './parity-helpers.js';
+
+compare([
+  // ── 오류 판정 ──
+  { name: '5xx', html: button(get('/s/500/a')), steps: save, fails: errors(/500/) },
+  { name: '5xx를 보지 않음', html: button(get('/s/500/a')), steps: save, policy: { failOnHardErrors: false } },
+  { name: '4xx', html: button(get('/s/404/a')), steps: save, fails: errors(/404/) },
+  { name: '4xx를 보지 않음', html: button(get('/s/404/a')), steps: save, policy: { failOn4xx: false } },
+  { name: '미처리 예외', html: button("setTimeout(()=>{throw new TypeError('의도한 예외')})"), steps: save, fails: errors(/TypeError: 의도한 예외/) },
+  { name: 'console.error는 기본으로 보지 않음', html: button("console.error('실패')"), steps: save },
+  { name: 'console.error도 실패', html: button("console.error('실패')"), steps: save, policy: { failOnConsoleError: true }, fails: errors(/console\.error: 실패/) },
+  { name: '브라우저가 남긴 콘솔 문구', html: button(get('/s/404/a')), steps: save, policy: { failOn4xx: false, failOnConsoleError: true } },
+  { name: '스스로 찾는 아이콘', html: `<link rel="icon" href="/favicon.ico">${button('')}`, steps: save },
+  { name: '앱이 부른 favicon.ico', html: button(get('/favicon.ico?x')), steps: save, fails: errors(/favicon/) },
+  { name: '외부 사이트의 오류', html: button("fetch('OUT/s/500')"), steps: save },
+  { name: '마지막에 늦게 온 5xx', html: `<button onclick="r.textContent='저장 완료';setTimeout(()=>fetch('/s/500/late'),160)">저장</button><p id="r"></p>`, steps: save, fails: errors(/500/) },
+  { name: '본문이 실패하면 그 이유를 남김', html: `<button onclick="${get('/s/500/a')}">저장</button>`, steps: save, fails: TEXT },
+  { name: '시작 화면이 4xx', html: '', base: (home) => home.replace(/p\d+\/$/, 's/404/'), steps: [go(), see('화면 404')], fails: errors(/404/) },
+  { name: '시작 화면에 연결하지 못함', html: '', base: (home) => home.replace(/p\d+\/$/, 'drop/'), steps: [go(), see('화면')], fails: [/1번 스텝.*(ERR_|net::)/, /net::ERR_/] },
+  // ── 예상 오류 ──
+  { name: '허용한 오류', html: button(get('/s/403/admin')), steps: save, rules: [{ kind: 'http', status: 403, pattern: '/s/403/admin' }] },
+  { name: '상태 코드가 다른 오류', html: button(get('/s/404/admin')), steps: save, rules: [{ kind: 'http', status: 403 }], fails: errors(/404/) },
+  { name: '경로가 다른 오류', html: button(get('/s/403/other')), steps: save, rules: [{ kind: 'http', status: 403, pattern: '/admin' }], fails: errors(/403/) },
+  { name: '쿼리에만 있는 경로는 맞지 않음', html: button(get('/s/403/login?next=/admin')), steps: save, rules: [{ kind: 'http', pattern: '/admin' }], fails: errors(/403/) },
+  { name: '물음표가 있으면 쿼리도 봄', html: button(get('/s/403/list?tab=a&page=2')), steps: save, rules: [{ kind: 'http', status: '4xx', pattern: '/list?TAB=a' }] },
+  { name: '/는 첫 화면의 주소만', html: button(get('/s/403/a')), steps: save, rules: [{ kind: 'http', pattern: '/' }], fails: errors(/403/) },
+  { name: '한글 경로', html: button(get('/s/403/관리')), steps: save, rules: [{ kind: 'http', pattern: '/s/403/관리' }] },
+  { name: '가린 자리에는 아무 글자나', html: button(get('/s/403/user/abc123/edit')), steps: save, rules: [{ kind: 'http', pattern: '/user/••••••/edit' }] },
+  { name: '기록에서 가리는 쿼리 값은 규칙에도 맞지 않음', html: button(get('/s/403/pay?card=77')), steps: save, rules: [{ kind: 'http', pattern: '/pay?card=77' }], fails: errors(/card=\*\*\*/) },
+  { name: '5xx 허용', html: button(get('/s/503/a')), steps: save, rules: [{ kind: 'http', status: '5xx' }] },
+  { name: '예외 허용', html: button("setTimeout(()=>{throw new Error('결제  모듈 없음')})"), steps: save, rules: [{ kind: 'pageerror', pattern: '결제 모듈' }] },
+  { name: '콘솔 허용', html: button("console.error('Bearer abcdefgh 거절')"), steps: save, policy: { failOnConsoleError: true }, rules: [{ kind: 'console', pattern: 'bearer •••••• 거절' }] },
+  { name: '가려서 기록하는 토큰은 규칙에도 맞지 않음', html: button("console.error('Bearer abcdefgh')"), steps: save, policy: { failOnConsoleError: true }, rules: [{ kind: 'console', pattern: 'abcdefgh' }], fails: errors(/Bearer ••••••/) },
+  { name: '외부 오류는 필수를 채우지 못함', html: button("fetch('OUT/s/403')"), steps: save, rules: [{ kind: 'http', status: 403, required: true }], fails: REQUIRED },
+  { name: '필수 오류가 남', html: button(get('/s/403/admin')), steps: save, rules: [{ kind: 'http', status: 403, required: true }] },
+  { name: '필수 오류가 나지 않음', html: button(''), steps: save, rules: [{ kind: 'http', status: 403, pattern: '/admin', required: true }], fails: REQUIRED },
+  { name: '기준을 모두 꺼도 필수는 확인', html: button(''), steps: save, policy: { failOnHardErrors: false, failOn4xx: false, failOnConsoleError: false }, rules: [{ kind: 'pageerror', required: true }], fails: REQUIRED },
+  { name: '늦게 온 필수 오류를 기다림', html: `<button onclick="r.textContent='저장 완료';setTimeout(()=>fetch('/s/403/late?late=2300'),140)">저장</button><p id="r"></p>`, steps: save, rules: [{ kind: 'http', status: 403, required: true }] },
+  { name: '아이콘 오류는 필수를 채우지 못함', html: `<link rel="icon" href="/favicon.ico">${button('')}`, steps: save, rules: [{ kind: 'http', status: 404, required: true }], fails: REQUIRED },
+  // ── 화면 크기와 브라우저 설정 ──
+  ...(['pc', 'mobile'] as const).map((viewport) => ({
+    name: `화면 설정 ${viewport}`, viewport, steps: [go(), see(viewport === 'pc' ? '1440x900 1 false ko-KR 없음' : '390x844 2 true ko-KR 없음')],
+    html: '<meta name="viewport" content="width=device-width"><p id="r"></p><script>r.textContent=[innerWidth+"x"+innerHeight,devicePixelRatio,"ontouchstart" in window,navigator.language].join(" ")+" "+(document.cookie||"없음")</script>',
+  })),
+]);

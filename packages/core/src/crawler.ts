@@ -1,6 +1,8 @@
 import type { BrowserContext, Page } from 'playwright';
 import { withAbort } from './abort.js';
-import { contextOptions, guardNavigation, launchBrowser, settle } from './browser.js';
+import { HeaderGate, headerSecrets, isHeaderTarget, replaceCut, type ExtraHeaders } from './authHeaders.js';
+import { contextOptions, guardNavigation, launchBrowser, newContext, settle } from './browser.js';
+import type { StorageState } from './storageState.js';
 import type { ViewportKind } from './types.js';
 import { hostKey, isAllowedUrl, normalizeUrl, passesPathFilter, toUrlPattern, UrlDeduper } from './url.js';
 
@@ -11,7 +13,11 @@ export interface CrawlOptions {
   include?: string[];
   exclude?: string[];
   viewport?: ViewportKind;
+  /** 메모리의 로그인 상태. 있으면 storageStatePath보다 먼저 쓴다. */
+  storageState?: StorageState;
   storageStatePath?: string;
+  /** 등록한 사이트의 요청에만 붙일 인증 헤더. 돌려주는 구조와 오류 문구에서는 값을 가린다. */
+  extraHeaders?: ExtraHeaders;
   signal?: AbortSignal;
   onProgress?: (p: { visited: number; queued: number; maxPages: number; path: string }) => void;
 }
@@ -99,9 +105,27 @@ function extractInteractions(): RawPage {
   return { title: clean(document.title).slice(0, 80), buttons, inputs, links };
 }
 
+/** 이름은 화면에서 이미 잘려 온다. 링크의 주소는 방문해야 하므로 그대로 둔다. */
+function cleanPage(p: RawPage, clean: (s: string) => string): RawPage {
+  const input = (s: string) => { const at = s.lastIndexOf(':'); return clean(s.slice(0, at)) + s.slice(at); };
+  return { title: clean(p.title), buttons: p.buttons.map(clean), inputs: p.inputs.map(input), links: p.links.map((l) => ({ ...l, text: clean(l.text) })) };
+}
+
 const uniq = (xs: string[], max: number) => [...new Set(xs)].slice(0, max);
 
-async function readFavicon(page: Page, context: BrowserContext): Promise<string | null> {
+/** 브라우저를 거치지 않는 요청이라 리다이렉트를 직접 따라가며 단계마다 헤더를 붙일지 정한다. */
+async function getIcon(context: BrowserContext, href: string, extra: ExtraHeaders | undefined) {
+  if (!extra) return context.request.get(href, { timeout: 5000, maxRedirects: 3 });
+  let url = href;
+  for (let left = 3; ; left--) {
+    const res = await context.request.get(url, { timeout: 5000, maxRedirects: 0, ...(isHeaderTarget(url, extra) ? { headers: extra.headers } : {}) });
+    const next = res.status() >= 300 && res.status() < 400 ? res.headers().location : undefined;
+    if (!next || !left) return res;
+    url = new URL(next, url).href;
+    if (!/^https?:/.test(url)) return res;
+  }
+}
+async function readFavicon(page: Page, context: BrowserContext, extra: ExtraHeaders | undefined): Promise<string | null> {
   try {
     const href = await page.evaluate(() => {
       const icon = document.querySelector<HTMLLinkElement>('link[rel~="icon"],link[rel="apple-touch-icon"]');
@@ -109,7 +133,7 @@ async function readFavicon(page: Page, context: BrowserContext): Promise<string 
     });
     if (/^data:image\//.test(href)) return href.length < 100_000 ? href : null;
     if (!/^https?:/.test(href)) return null;
-    const res = await context.request.get(href, { timeout: 5000, maxRedirects: 3 });
+    const res = await getIcon(context, href, extra);
     const type = (res.headers()['content-type'] ?? '').split(';')[0]!.trim();
     if (!res.ok() || !/^image\/[\w.+-]+$/.test(type)) return null;
     const body = await res.body();
@@ -125,11 +149,16 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawlResult> {
   const start = normalizeUrl(options.url);
   if (!start) throw new Error('올바른 URL이 아닙니다.');
   const allowed = [hostKey(start)];
+  const { extraHeaders } = options;
+  const secrets = headerSecrets(Object.values(extraHeaders?.headers ?? {}));
+  const clean = (s: string) => (secrets.length ? replaceCut(s, secrets) : s);
   const browser = await withAbort(launchBrowser({ headless: true }), signal);
   const close = () => void browser.close().catch(() => {});
   signal?.addEventListener('abort', close, { once: true });
   try {
-    const context = await browser.newContext(contextOptions(options.viewport ?? 'pc', options.storageStatePath));
+    const gate = extraHeaders && await withAbort(HeaderGate.open(browser, extraHeaders), signal);
+    const context = await newContext(browser, contextOptions(options.viewport ?? 'pc', options.storageState ?? options.storageStatePath));
+    await gate?.attach(context);
     await guardNavigation(context, allowed);
     const apis = new Set<string>();
     context.on('request', (r) => {
@@ -154,22 +183,23 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawlResult> {
     while (queue.length && raw.length < maxPages) {
       const { url, depth } = queue.shift()!;
       const path = toUrlPattern(url);
-      options.onProgress?.({ visited: raw.length, queued: queue.length, maxPages, path });
+      options.onProgress?.({ visited: raw.length, queued: queue.length, maxPages, path: clean(path) });
       const isFirst = raw.length === 0 && url === start;
       try {
-        const response = await withAbort(page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 }), signal);
+        const open = () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        const response = await withAbort(gate ? gate.drive(page, open) : open(), signal);
         await withAbort(settle(page), signal);
         if (!isAllowedUrl(page.url(), allowed)) throw new Error('등록 도메인 밖으로 이동되어 제외했습니다.');
         const type = response?.headers()['content-type'] ?? 'text/html';
         if (!/html/.test(type)) throw new Error('HTML 문서가 아닙니다.');
         const status = response?.status() ?? 200;
         if (status >= 400) throw new Error(`HTTP ${status}`);
-        const data = await withAbort(page.evaluate(extractInteractions), signal);
+        const data = cleanPage(await withAbort(page.evaluate(extractInteractions), signal), clean);
         const landed = normalizeUrl(page.url()) ?? url;
         if (isFirst) {
           title = data.title;
           finalUrl = landed;
-          favicon = await withAbort(readFavicon(page, context), signal);
+          favicon = await withAbort(readFavicon(page, context, extraHeaders), signal);
         }
         const pattern = toUrlPattern(landed);
         if (pattern !== path) dedupe.accept(landed);
@@ -187,18 +217,21 @@ export async function crawlSite(options: CrawlOptions): Promise<CrawlResult> {
         }
       } catch (e) {
         if (signal?.aborted) throw e;
-        const reason = (e as Error).message.split('\n')[0]!;
+        const reason = clean((e as Error).message.split('\n')[0]!);
         if (isFirst) throw new Error(`사이트를 열지 못했습니다: ${reason}`);
-        failed.push({ path, reason });
+        failed.push({ path: clean(path), reason });
       }
     }
 
     const origin = new URL(finalUrl).origin;
-    const map = compressMap(title || new URL(start).host, origin, raw, [...apis], allowed);
+    const found = compressMap(title || new URL(start).host, origin, raw, [...apis], allowed);
+    // 주소와 API 경로에 섞인 값까지 가린다.
+    const map = secrets.length ? JSON.parse(JSON.stringify(found), (_k, v: unknown) => (typeof v === 'string' ? clean(v) : v)) as InteractionMap : found;
     return {
       title: title || new URL(start).host,
       origin,
-      finalUrl,
+      // 값이 든 주소를 환경의 주소로 저장하지 않는다.
+      finalUrl: clean(finalUrl) === finalUrl ? finalUrl : start,
       favicon,
       map,
       stats: { pages: raw.length, duplicatesSkipped: dedupe.skipped, failed, mapChars: JSON.stringify(map).length },

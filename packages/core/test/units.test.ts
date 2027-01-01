@@ -4,6 +4,10 @@ import {
   parseAnthropicResponse, parseChatResponse, parseChecklist, parseGeminiResponse, parseQaSpec, parseResponsesResponse, parseSiteUrl, passesPathFilter,
   QA_TOOLS, redactBody, redactUrl, serializeQaSpec, toUrlPattern, UrlDeduper, type LlmRequest, type QaSpec,
 } from '../src/index.js';
+import { cachedActionOf, toolNameOf } from '../src/actions.js';
+import { evaluateDiagnostics } from '../src/errorCollector.js';
+import { parseHealAnswer } from '../src/healer.js';
+import { hasSecretQuery } from '../src/redact.js';
 import { validateToolCall } from '../src/tools.js';
 
 describe('URL', () => {
@@ -54,6 +58,14 @@ describe('민감정보 마스킹', () => {
     expect(redactBody('{"id":"a","password":"p","n":{"accessToken":"t"}}')).toBe('{"id":"a","password":"••••••","n":{"accessToken":"••••••"}}');
     expect(redactBody('id=a&passwd=zzz')).toBe('id=a&passwd=••••••');
     expect(redactUrl('https://a.com/?token=abc&q=1')).toBe('https://a.com/?token=***&q=1');
+  });
+  it.each([
+    // 이름, 기록에서 가리는지, 캐시를 막는지
+    ['access_token', true, true], ['passwd', true, true], ['apiKey', true, true], ['otp', true, true], ['code', true, true], ['State', true, true],
+    ['card', true, false], ['cookie_id', true, false], ['pass', true, false], ['ssn', true, false], ['zipcode', false, false], ['q', false, false],
+  ])('쿼리 이름 %s: 가림 %s, 캐시하지 않음 %s', (key, masked, refused) => {
+    expect(redactUrl(`https://a.com/?${key}=v1`).includes('***')).toBe(masked);
+    expect([hasSecretQuery(`/a?${key}=v1`), hasSecretQuery(`/a#${key}=v1`), hasSecretQuery(`/a?${key}=`)]).toEqual([refused, refused, false]);
   });
 });
 
@@ -174,5 +186,25 @@ describe('프로바이더 변환', () => {
     expect(checkBaseUrl('http://localhost:11434/v1/')).toBe('http://localhost:11434/v1');
     expect(() => checkBaseUrl('http://api.example.com')).toThrow(/https/);
     expect(() => checkBaseUrl('nope')).toThrow();
+  });
+});
+
+describe('공용 판정', () => {
+  it('확정 오류는 설정을 껐을 때만 없는 것으로 본다', () => {
+    const d = (extra: object) => ({ kind: 'http' as const, stepIndex: 1, message: '', status: 500, firstParty: true, ...extra });
+    const list = [d({}), d({ status: 404 }), d({ firstParty: false }), d({ kind: 'pageerror', status: undefined }), d({ kind: 'console' })];
+    expect([true, undefined, false].map((on) => evaluateDiagnostics(list, { ...(on === undefined ? {} : { failOnHardErrors: on }), failOn4xx: false }).unexpectedFailures)).toEqual([[list[0], list[3]], [list[0], list[3]], []]);
+  });
+  it('도구와 캐시 동작의 이름이 서로 맞고, 캐시하지 않는 도구는 이름이 없다', () => {
+    const cached = QA_TOOLS.map((t) => [t.name, cachedActionOf(t.name as Parameters<typeof cachedActionOf>[0])] as const);
+    expect(cached.filter(([, c]) => !c).map(([n]) => n)).toEqual(['screenshot', 'finish']);
+    for (const [name, c] of cached) if (c) expect(toolNameOf(c)).toBe(name);
+  });
+  it('복구 답은 형식에 맞는 것이 하나일 때만 받고 골뱅이를 되돌린다', () => {
+    const answer = (ref: string, reason = '') => JSON.stringify({ status: 'found', ref, reason });
+    expect(parseHealAnswer(`설명 ${answer('f1e12', 'a\\u0040b')}`)).toEqual({ ref: 'f1e12', reason: 'a@b' });
+    expect(parseHealAnswer('{"status":"not_found","ref":"","reason":"없음"}')).toEqual({ ref: null, reason: '없음' });
+    for (const bad of ['', '{"status":"found"}', `${answer('e1')}${answer('e2')}`]) expect(() => parseHealAnswer(bad)).toThrow('AI 응답이 정해진 형식이 아닙니다.');
+    expect(() => parseHealAnswer(answer('e1; drop'))).toThrow('AI가 요소를 올바르게 지정하지 않았습니다.');
   });
 });

@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { API_METHODS, EVENT_NAMES, type Envelope } from '../shared/api';
+import { isThemeId, THEME_ARG } from '../shared/themes';
+
+// 첫 페인트 전에 테마를 적용한다. 이 시점에는 <html>이 아직 없을 수 있다.
+const theme = process.argv.find((a) => a.startsWith(THEME_ARG))?.slice(THEME_ARG.length);
+if (isThemeId(theme)) {
+  const apply = () => { if (document.documentElement) document.documentElement.dataset.theme = theme; return !!document.documentElement; };
+  if (!apply()) new MutationObserver((_m, o) => { if (apply()) o.disconnect(); }).observe(document, { childList: true });
+}
 
 const bridge: Record<string, unknown> = {};
 for (const method of API_METHODS) {

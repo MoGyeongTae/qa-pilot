@@ -39,6 +39,12 @@ export function hostKey(url: URL | string): string {
   return u.host.toLowerCase().replace(/^www\./, '');
 }
 
+/** 로그인 세션을 함께 쓸 수 있는 주소인지 비교하는 키. 스킴, 호스트, 포트를 구분하고, 기본 포트를 적거나 생략한 것과 www 유무는 같은 주소로 본다. */
+export function originKey(url: URL | string): string {
+  const u = typeof url === 'string' ? new URL(url) : url;
+  return `${u.protocol}//${hostKey(u)}`;
+}
+
 /** 등록된 사이트 호스트 안의 http(s) 주소인지 확인한다. */
 export function isAllowedUrl(url: string, allowedHosts: readonly string[]): boolean {
   try {
@@ -128,7 +134,7 @@ export class UrlDeduper {
 }
 
 /** `*`는 한 구간, `**`는 여러 구간. `/admin/**`은 `/admin`에도 맞는다. */
-export function matchPath(pathname: string, glob: string): boolean {
+function matchPath(pathname: string, glob: string): boolean {
   let g = glob.trim();
   if (!g) return false;
   if (!g.startsWith('/')) g = '/' + g;
