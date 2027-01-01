@@ -1,0 +1,63 @@
+# 실제로 빌드하고 확인한 것은 Windows x64뿐이다. mac과 linux는 설정 틀만 있다.
+appId: com.mogyeongtae.qapilot
+productName: QA Pilot
+copyright: Copyright © 2026 MoGyeongTae
+directories:
+  buildResources: build
+  output: ../../release
+# GitHub에 자동으로 올리지 않는다.
+publish: null
+# better-sqlite3는 N-API 바이너리를 함께 배포하므로 Electron용으로 다시 빌드하지 않는다. 다시 빌드하면 Node로 도는 테스트와 섞일 수 있다.
+npmRebuild: false
+electronLanguages: [ko, en-US]
+files:
+  - out/**
+  - package.json
+  # 실행에 쓰지 않는 것: 소스맵, 타입과 TypeScript 소스, 문서, 테스트, 네이티브 모듈의 빌드 재료와 다른 OS용 파일. 라이선스 파일은 남긴다.
+  # 여기에 적는다. win.files에 제외만 적으면 electron-builder가 desktop 폴더 전체(src, test)를 넣는다.
+  - '!**/*.map'
+  - '!**/*.{ts,mts,cts,tsx,tsbuildinfo}'
+  - '!**/node_modules/**/*.md'
+  - '!**/node_modules/**/*.{test,bench}.js'
+  - '!**/node_modules/**/.*'
+  - '!**/node_modules/@qa-pilot/core/{src,test,coverage}/**'
+  - '!**/node_modules/@qa-pilot/core/tsconfig*.json'
+  - '!**/node_modules/@anthropic-ai/sdk/src/**'
+  # build는 npm ci 때 node-gyp이 만드는 프로젝트 파일이다. 빌드한 PC의 경로가 적혀 있고, 실행에는 prebuilds의 바이너리를 쓴다.
+  - '!**/node_modules/better-sqlite3/{build,deps,src}/**'
+  - '!**/node_modules/better-sqlite3/binding.gyp'
+  - '!**/node_modules/better-sqlite3/prebuilds/!(${platform}-${arch}).node'
+  - '!**/node_modules/node-addon-api/**'
+  # Playwright에서는 브라우저를 조작하는 부분만 쓴다. 테스트 러너, 브라우저 설치 스크립트, 트레이스 뷰어와 녹화 화면은 뺀다.
+  - '!**/node_modules/playwright/lib/**'
+  - '!**/node_modules/playwright-core/{bin,lib/vite}/**'
+asar: true
+asarUnpack:
+  - '**/*.node'
+win:
+  icon: build/icon.ico
+  target:
+    - { target: nsis, arch: x64 }
+    - { target: portable, arch: x64 }
+nsis:
+  artifactName: QA-Pilot-Setup-${version}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  installerLanguages: [ko_KR, en_US]
+  deleteAppDataOnUninstall: false
+  # 자동 업데이트가 없으므로 차등 업데이트용 파일을 만들지 않는다.
+  # 여기에서 압축 내용을 바꾸는 옵션(packElevateHelper 등)을 portable과 다르게 정하면 압축을 두 번 해 빌드가 오래 걸린다.
+  differentialPackage: false
+portable:
+  artifactName: QA-Pilot-Portable-${version}.${ext}
+mac:
+  icon: build/icon.png
+  category: public.app-category.developer-tools
+  target: dmg
+linux:
+  icon: build/icon.png
+  category: Development
+  target: AppImage
