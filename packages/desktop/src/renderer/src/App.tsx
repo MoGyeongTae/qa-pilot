@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ContextTags, ModeTag, Pill } from './components/Badges';
+import { ChaosTag, ContextTags, ModeTag, Pill } from './components/Badges';
 import { Dashboard } from './screens/Dashboard';
 import { Report } from './screens/Report';
 import { SettingsScreen } from './screens/Settings';
@@ -16,8 +16,9 @@ function RunBanner() {
   return (
     <div className="card mb-3 p-3.5">
       <div className="flex items-center justify-between gap-3 text-xs font-semibold">
-        <span className="truncate">실행 중 ({run.index}/{run.total}): {run.siteName} · {run.caseCode} {run.caseTitle}</span>
+        <span className="truncate">{run.chaos ? '공격 실행 중' : '실행 중'} ({run.index}/{run.total}): {run.siteName} · {run.caseCode} {run.caseTitle}</span>
         <span className="flex items-center gap-2">
+          {run.chaos && <ChaosTag config={run.chaos} />}
           <ModeTag mode={run.executionMode} usedAi={run.healing} />
           <Pill tone="info">{run.headed ? 'Headed' : 'Headless'} 실행 중</Pill>
           <button className="btn btn-sm btn-danger" onClick={() => void attempt(() => api.cancelRun())}>■ 중지</button>

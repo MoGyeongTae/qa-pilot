@@ -85,7 +85,7 @@ export function ResultLanes({ result, run, comparison }: { result: ResultDetail;
           {!b && <span>{result.apiCount !== null && `API ${result.apiCount}회 · `}소요 {seconds(result.durationMs)}</span>}
         </div>
       </Lane>
-      <Lane label="직전 비교">
+      {!result.chaos && <Lane label="직전 비교">
         {!b ? <div className={LINE}>{change && <ChangeTag change={change} />}<span>{comparison ? whyNone(result, comparison.selectedRunId !== null) : '비교 결과를 읽지 못했습니다.'}</span></div> : (
           <>
             <div className={LINE}>
@@ -99,7 +99,7 @@ export function ResultLanes({ result, run, comparison }: { result: ResultDetail;
             {cautions.length > 0 && <ul className="mt-1 list-disc pl-4 text-[11px]" aria-label="비교할 때 주의할 점">{cautions.map((n) => <li key={n}>{n}</li>)}</ul>}
           </>
         )}
-      </Lane>
+      </Lane>}
     </section>
   );
 }

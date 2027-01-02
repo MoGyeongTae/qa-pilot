@@ -2,8 +2,8 @@ import { statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  crawlSite, createProvider, isTooShortToMask, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, originKey, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
-  type CaseCache, type CaseRunResult, type CliPreset, type EnvKind, type ExtraHeaders, type ExecutionMode, type LlmProvider, type LoginSession, type StorageState,
+  CHAOS_PRODUCTION, crawlSite, createProvider, isTooShortToMask, DEFAULT_MODELS, detectCli, disposeLocalCli, generateChecklist, hostKey, inferEnvKind, launchBrowser, LocalCliProvider, openLoginSession, originKey, parseQaSpec, parseSiteUrl, raceTimeout, resolveCli, runCase, serializeQaSpec,
+  type CaseCache, type CaseRunResult, type ResolvedChaos, type CliPreset, type EnvKind, type ExtraHeaders, type ExecutionMode, type LlmProvider, type LoginSession, type StorageState,
 } from '@qa-pilot/core';
 import {
   dropKeys, GUEST, GUEST_NAME, MAX_ENVS, NAME_MAX, PROVIDERS,
@@ -12,7 +12,7 @@ import {
 import type { ThemeId } from '../shared/themes';
 import { Store, type EnvRow, type RunCaseRow } from './db';
 import { readRules } from './db/client';
-import { isProduction } from './db/schema';
+import { canAttack, isProduction } from './db/schema';
 import { maxNumber, remove as removePath } from './files';
 import { isLegacyEnv, MISSING } from './keys';
 import { checkLabel, labelKey } from './labels';
@@ -23,7 +23,7 @@ import { SessionStore, type Retention, type SessionKey, type SessionRemover } fr
 type Emit = <K extends keyof Events>(name: K, payload: Events[K]) => void;
 const API_LABEL: Record<ProviderKind, string> = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI 호환' };
 /** 실행할 환경과 케이스 */
-interface Plan { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean; forceAi: boolean }
+interface Plan { env: EnvRow; cases: RunCaseRow[]; viewports: ViewportKind[]; headed: boolean; forceAi: boolean; /** 엣지케이스 공격. 없으면 일반 실행 */ chaos?: ResolvedChaos }
 /** 시작할 때 확인한 세션의 이름, 로그인 상태, 인증 헤더. 그 뒤에 이름을 바꾸거나 다시 로그인해도 실행이 끝날 때까지 이것만 쓴다. */
 interface Fixed { tag: SessionTag; state: StorageState | null; /** 없으면 null */ headers: Record<string, string> | null }
 interface Job extends Plan { sessions: Map<number, Fixed> }
@@ -447,6 +447,20 @@ export class Service {
     if (!cases.length) throw new Error('실행할 케이스를 선택해 주세요.');
     return this.launch([{ env, cases, viewports, headed, forceAi }]);
   }
+  /** 캐시가 있으면 읽기만 하고, 없는 케이스는 AI로 실행한다. */
+  async startChaos(siteId: number, envId: number, caseIds: number[], viewports: ViewportKind[], headed: boolean, chaos: ResolvedChaos) {
+    const env = this.store.getEnv(envId);
+    if (env.site_id !== siteId) throw new Error('환경이 이 사이트에 속하지 않습니다.');
+    this.assertAttackable(envId);
+    const cases = this.store.casesForRun(siteId, caseIds);
+    if (!cases.length) throw new Error('공격할 케이스를 선택해 주세요.');
+    return this.launch([{ env, cases, viewports, headed, forceAi: false, chaos }]);
+  }
+  /** 저장된 환경을 그때그때 다시 읽어 확인한다. */
+  private assertAttackable(envId: number): void {
+    const env = this.store.getEnv(envId);
+    if (!canAttack(env, this.store.listEnvs(env.site_id))) throw new Error(`${CHAOS_PRODUCTION}.`);
+  }
   private batch(): Plan[] {
     const { defaultViewport } = this.store.getSettings();
     return this.store.listSiteIds().flatMap((id): Plan[] => {
@@ -484,7 +498,14 @@ export class Service {
         const r = await ai();
         if ('problem' in r) throw new Error(r.problem);
       }
-      firstId = this.store.createRun(jobs[0]!.env, jobs[0]!.headed, await this.modelLabel(jobs[0]!, ai));
+      const model = await this.modelLabel(jobs[0]!, ai);
+      // 세션과 AI 연결을 확인하는 동안 운영 환경으로 바뀌었을 수 있다.
+      for (const p of plans) {
+        if (!p.chaos) continue;
+        this.assertAttackable(p.env.id);
+        if (this.store.getEnv(p.env.id).base_url !== p.env.base_url) throw new Error('환경의 주소가 바뀌어 공격하지 않았습니다. 다시 시도해 주세요.');
+      }
+      firstId = this.store.createRun(jobs[0]!.env, jobs[0]!.headed, model, jobs[0]!.chaos ?? null);
     } catch (e) {
       this.runAbort = null;
       throw e;
@@ -493,8 +514,10 @@ export class Service {
     return { runId: firstId };
   }
   private cache(job: Job, c: RunCaseRow, viewport: ViewportKind): CaseCache | null { return job.forceAi ? null : this.store.getCache(c, viewport); }
-  /** AI 없이 끝나는 실행의 수. 규칙이 손상된 케이스는 실행하지 않는다. */
-  private cachedCount(job: Job): number { return job.cases.flatMap((c) => job.viewports.filter((v) => readRules(c.expected_errors_json).damaged || this.cache(job, c, v))).length; }
+  /** 규칙이 손상된 케이스는 실행하지 않는다. 공격은 예상 오류 규칙을 쓰지 않으므로 상관없다. */
+  private damaged(job: Job, c: RunCaseRow): boolean { return !job.chaos && readRules(c.expected_errors_json).damaged; }
+  /** AI 없이 끝나는 실행의 수 */
+  private cachedCount(job: Job): number { return job.cases.flatMap((c) => job.viewports.filter((v) => this.damaged(job, c) || this.cache(job, c, v))).length; }
   private async modelLabel(job: Job, ai: Ai): Promise<string> {
     if (this.cachedCount(job) === job.cases.length * job.viewports.length) return CACHE_ONLY;
     const r = await ai();
@@ -513,34 +536,36 @@ export class Service {
     try {
       for (const [i, job] of jobs.entries()) {
         if (signal.aborted) break;
-        if (i > 0) runId = this.store.createRun(job.env, job.headed, await this.modelLabel(job, ai));
+        if (i > 0) runId = this.store.createRun(job.env, job.headed, await this.modelLabel(job, ai), job.chaos ?? null);
         const site = this.store.getSiteBasic(job.env.site_id)!;
         const launch = { headless: !job.headed, ...(job.headed ? { slowMo: 150 } : {}) };
-        // 인증 헤더가 있는 케이스는 core가 브라우저를 따로 띄우므로, 함께 쓸 케이스가 있을 때만 띄운다.
-        const browser = [...job.sessions.values()].some((x) => !x.headers) ? await launchBrowser(launch) : null;
+        // 인증 헤더가 있는 케이스와 공격은 core가 브라우저를 따로 띄우므로, 함께 쓸 케이스가 있을 때만 띄운다.
+        const browser = !job.chaos && [...job.sessions.values()].some((x) => !x.headers) ? await launchBrowser(launch) : null;
         try {
           for (const testCase of job.cases) {
             const fixed = job.sessions.get(testCase.id)!;
             const { tag: session, state } = fixed;
             const headerNames = namesOf(fixed);
             const extraHeaders = headersFor(job.env, fixed);
-            const { rules: expectedErrors, damaged: rulesDamaged } = readRules(testCase.expected_errors_json);
+            const { rules: expectedErrors } = readRules(testCase.expected_errors_json);
+            const rulesDamaged = this.damaged(job, testCase);
             for (const viewport of job.viewports) {
               if (signal.aborted) break;
               const cache = this.cache(job, testCase, viewport);
               const executionMode = cache ? 'cached' : 'ai';
               const resultId = this.store.startResult(runId, testCase, viewport, executionMode, session, headerNames);
               const base: RunProgress = {
-                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode, envName: job.env.name, session, headerNames, healing: false,
+                runId, siteId: site.id, siteName: site.name, index: ++index, total, caseCode: testCase.code, caseTitle: testCase.title, viewport, stepTitle: '브라우저 준비 중', headed: job.headed, executionMode, envName: job.env.name, session, headerNames, healing: false, chaos: job.chaos ?? null,
               };
               const report = (stepTitle: string) => this.emit('run', (this.progress = { ...base, stepTitle }));
               report(base.stepTitle);
               // 자가복구를 껐으면 AI 연결을 만들지도 않는다. 켰어도 여기서는 준비만 하고 부르지 않으며, 연결할 수 없으면 복구 없이 실행한다.
-              const link: { provider?: LlmProvider; problem?: string } = rulesDamaged || (cache && !s.selfHealingEnabled) ? {} : await ai();
+              const link: { provider?: LlmProvider; problem?: string } = rulesDamaged || (cache && (job.chaos || !s.selfHealingEnabled)) ? {} : await ai();
               const result = rulesDamaged ? notRun(RULES_DAMAGED, executionMode) : link.problem !== undefined && !cache ? notRun(`캐시가 없어 AI로 실행해야 하지만 연결할 수 없습니다: ${link.problem}`, 'ai') : await runCase({
-                ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, ...(extraHeaders ? { extraHeaders, ...launch } : { browser: browser! }), viewport, signal, baseUrl: job.env.base_url, env: aiEnv(job.env), artifactsDir: this.resultDir(runId, resultId),
+                ...(link.provider ? { provider: link.provider } : {}), cache, secrets, testCase, ...(extraHeaders ? { extraHeaders } : {}), ...(browser && !extraHeaders ? { browser } : launch), viewport, signal, baseUrl: job.env.base_url, env: aiEnv(job.env), artifactsDir: this.resultDir(runId, resultId),
                 ...(state ? { storageState: state } : {}), maxSteps: s.maxSteps, timeoutMs: s.timeoutSec * 1000, slowApiMs: s.slowApiMs,
-                failOnHardErrors: s.failOnHardErrors, failOn4xx: s.failOn4xx, failOnConsoleError: s.failOnConsoleError, expectedErrors, selfHealingEnabled: s.selfHealingEnabled,
+                failOnHardErrors: s.failOnHardErrors, failOn4xx: s.failOn4xx, failOnConsoleError: s.failOnConsoleError, expectedErrors, selfHealingEnabled: s.selfHealingEnabled && !job.chaos,
+                ...(job.chaos ? { chaos: job.chaos, production: isProduction(job.env) } : {}),
                 onHeal: (i) => { base.healing = true; report(`${i}번 스텝의 요소를 AI가 다시 찾는 중`); }, onStep: (step) => report(`${step.index}. ${step.title}`),
               });
               const { proposed } = this.store.recordResult({

@@ -361,9 +361,9 @@ describe('기록과 내보내기', () => {
         INSERT INTO run_results (id, run_id, case_id, case_code, case_title, viewport, status, session_key, session_name, started_at) VALUES (1, 1, 1, 'TC-01', '첫', 'pc', 'passed', 'default', '기본 세션', 1)`);
     });
     const version = () => raw((d) => d.pragma('user_version', { simple: true }));
-    const rows = () => raw((d) => ['sites', 'site_environments', 'session_profiles', 'test_cases', 'test_runs', 'app_settings'].map((t) => d.prepare(`SELECT * FROM ${t}`).all()));
+    const rows = () => raw((d) => ['sites', 'site_environments', 'session_profiles', 'test_cases', 'test_runs', 'app_settings'].map((t) => (d.prepare(`SELECT * FROM ${t}`).all() as Record<string, unknown>[]).map(({ chaos_config_json: _, ...r }) => r)));
     const before = rows();
-    const columns = (path: string) => { const d = new Database(path); try { return ['site_environments', 'session_profiles', 'test_runs', 'run_results', 'test_cases', 'id_floors'].map((t) => (d.pragma(`table_info(${t})`) as { name: string }[]).map((c) => c.name).filter((c) => c !== 'header_names_json').sort()); } finally { d.close(); } };
+    const columns = (path: string) => { const d = new Database(path); try { return ['site_environments', 'session_profiles', 'test_runs', 'run_results', 'test_cases', 'id_floors'].map((t) => (d.pragma(`table_info(${t})`) as { name: string }[]).map((c) => c.name).filter((c) => !['header_names_json', 'chaos_config_json', 'chaos_report_json'].includes(c)).sort()); } finally { d.close(); } };
     // 픽스처가 실제 v6과 같은 열을 가졌는지 확인한다.
     expect(columns(file)).toEqual(columns(join(dir, 'qa-pilot.sqlite')));
 
@@ -380,7 +380,7 @@ describe('기록과 내보내기', () => {
         expect([store.startResult(1, c, 'pc', 'ai', tag), store.startResult(1, c, 'pc', 'ai', tag, ['X-A'])].map((id) => store.getResult(id).headerNames)).toEqual([[], ['X-A']]);
       }
       store.close();
-      expect(version()).toBe(7);
+      expect(version()).toBe(8);
       expect(rows()).toEqual(before);
       raw((d) => d.pragma('user_version = 6'));
     }

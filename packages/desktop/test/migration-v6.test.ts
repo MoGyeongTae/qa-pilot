@@ -85,7 +85,7 @@ describe('v5에서 v6으로', () => {
     expect(version()).toBe(5);
     open();
     await close();
-    expect(version()).toBe(7);
+    expect(version()).toBe(8);
     expect(rows(columns)).toEqual(before);
     expect(db((d) => d.pragma('foreign_key_check'))).toEqual([]);
     expect(db((d) => d.prepare('SELECT id, site_id, env_key, name, base_url, host, production, session_key, sort FROM site_environments ORDER BY id').raw().all())).toEqual([
@@ -199,7 +199,7 @@ describe('도중에 멈춤', () => {
     open();
     await close();
     // 이전 버전이 아는 스키마는 더 적다. 같은 검사가 더 새로운 버전에서도 동작하는지 본다.
-    db((d) => d.pragma('user_version = 8'));
+    db((d) => d.pragma('user_version = 9'));
     expect(open).toThrow(/더 새로운 버전의 QA Pilot/);
     expect(existsSync(join(dir, 'sessions', String(KEY.siteId), 'local/storageState.enc'))).toBe(true);
   });

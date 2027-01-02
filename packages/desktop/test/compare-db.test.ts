@@ -259,7 +259,7 @@ describe('마이그레이션', () => {
     for (let i = 0; i < 2; i++) {
       raw((d) => d.pragma('user_version = 3'));
       reopen();
-      expect([version(), columns(), store.getResult(ids[0]!).apiCount]).toEqual([7, before, 7]);
+      expect([version(), columns(), store.getResult(ids[0]!).apiCount]).toEqual([8, before, 7]);
     }
   });
   it.each([1, 2, 3, 4])('v%d DB를 열면 과거 결과가 남고 횟수는 기록 없음이다', (v) => {
@@ -275,7 +275,7 @@ describe('마이그레이션', () => {
       expect(d.pragma('user_version', { simple: true })).toBe(v);
     });
     store = new Store(file, () => null);
-    expect(version()).toBe(7);
+    expect(version()).toBe(8);
     expect(store.getSite(1).suites[0]!.cases[0]).toMatchObject({ expectedErrors: [], rulesDamaged: false });
     expect(store.getResult(2)).toMatchObject({ errorVerdict: null, registered: [] });
     expect(store.getResult(2)).toMatchObject({ apiCount: null, status: 'failed', damaged: false });

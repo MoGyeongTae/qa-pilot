@@ -449,3 +449,25 @@ describe('스캔 진행 상태', () => {
     expect(store().scan).toBeNull();
   });
 });
+
+describe('엣지케이스 공격이 끝나면', () => {
+  const attack = { ...progress(5), chaos: { mode: 'api_error', statusCode: 500, target: 'all_api' } } as RunProgress;
+  const end = (extra: object = {}) => listeners.run!({ finished: true, runId: 5, ...extra } as never);
+  it('모두 통과했어도 첫 결과의 진단을 연다', async () => {
+    await start();
+    listeners.run!(attack);
+    end();
+    await take('getRun', { runId: 5 }).resolve(run(5, 1, [row(50), row(51)]));
+    expect(take('getResult').arg).toEqual({ resultId: 50 });
+  });
+  it('실패가 있으면 그 결과를 열고, 일반 실행이 모두 통과했으면 열지 않는다', async () => {
+    await start();
+    listeners.run!(attack);
+    end({ firstFailure: 51 });
+    expect(take('getResult').arg).toEqual({ resultId: 51 });
+    listeners.run!({ ...progress(6), chaos: null } as RunProgress);
+    end({ runId: 6 });
+    await settle();
+    expect(waiting()).not.toContain('getRun');
+  });
+});

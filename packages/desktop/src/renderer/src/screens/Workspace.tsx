@@ -1,8 +1,9 @@
 import { Fragment, useState } from 'react';
-import { currentSession, GUEST, GUEST_NAME, type CaseInput, type CaseView, type SiteDetail, type ViewportKind } from '../../../shared/api';
+import { CHAOS_BLOCKED, currentSession, GUEST, GUEST_NAME, type CaseInput, type CaseView, type SiteDetail, type ViewportKind } from '../../../shared/api';
 import { api, scanSite, useStore } from '../store';
 import { CaseSessionTag, CHANGE, ChangeSummary, ChangeTag, ContextTags, ModeTag, Pill, PlainTag, ResultBadge, RuleTag, ReviewTag, SessionBadge, stateLabel, STATUS } from '../components/Badges';
 import { ago, Field, formatDateTime, Header, Modal, SiteIcon, VIEWPORT_LABEL } from '../util';
+import { ChaosMenu } from '../components/ChaosMenu';
 import { CachePanel, isCached } from '../components/CachePanel';
 import { ExpectedErrorsEditor } from '../components/ExpectedErrors';
 import { PlaywrightExport } from '../components/PlaywrightExport';
@@ -114,6 +115,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
       <Header title={<><SiteIcon site={site} size={20} />{site.name}<button className="text-xs font-normal text-dim hover:text-fg" aria-label="사이트 설정" onClick={() => setSiteForm(true)}>✎</button></>}
         sub={<>{env?.url} · {site.lastRunAt ? `최근 실행 ${ago(site.lastRunAt)}` : '아직 실행하지 않음'}{site.scan && ` · 스캔 ${site.scan.pages}페이지`}</>}>
         <button className="btn btn-sm" disabled={!!busy || running} onClick={() => void rescan()}>🔍 {busy === 'scan' ? '스캔 중...' : 'URL 재스캔'}</button>
+        {env && <ChaosMenu key={env.id} site={site} env={env} cases={cases} selected={selected} viewports={viewports} headed={headed} reasonId="chaos-blocked" />}
         <button className="btn btn-primary btn-sm" disabled={running || !env || !selected.length} onClick={() => void start()}>▶ 선택 실행 ({selected.length})</button>
       </Header>
 
@@ -140,6 +142,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
           <ContextTags env={env.name} session={{ key: env.sessionKey, name: now.name, memo: now.memo }} headerNames={now.state?.headerNames} deleted={now.deleted} />
           {now.state && <SessionBadge state={now.state} />}
           {env.production && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
+          {!env.chaosAllowed && <span id="chaos-blocked" className="min-w-0 basis-full text-[11px] break-words">⚡ {CHAOS_BLOCKED}{!env.production && ' (같은 주소가 이 사이트의 다른 환경에 운영으로 등록되어 있습니다)'}.</span>}
           <span aria-label="실행에 쓰는 세션" role="group" className="min-w-0 basis-full text-[11px] break-words">
             재스캔: {now.name} · 선택 실행: {plan.length === 0 ? '선택한 케이스 없음' : plan.map((p) => `${p.name} ${p.count}개${p.blocked ? ` (⚠ ${p.blocked})` : ''}`).join(', ')}
           </span>
