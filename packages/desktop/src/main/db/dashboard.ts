@@ -3,7 +3,7 @@ import { isFreeCacheResult, VIEWPORT_KINDS, type DashboardView, type FailureView
 import type { ProfileState, SessionKey } from '../sessions';
 import type { CacheStore } from './cache';
 import { readNames, type DbClient } from './client';
-import { AUTO_BASELINE, COMPLETED, ENV_ORDER, isProduction, tagOf, type EnvRow, type ProfileRow } from './schema';
+import { AUTO_BASELINE, canAttack, COMPLETED, ENV_ORDER, REGULAR, isProduction, tagOf, type EnvRow, type ProfileRow } from './schema';
 
 /** 케이스의 최근 실행에서 나온 뷰포트별 결과 */
 interface LatestRow {
@@ -51,7 +51,7 @@ export class Dashboard {
       SELECT p.*, (SELECT COUNT(*) FROM test_cases c JOIN test_suites t ON t.id = c.suite_id WHERE t.site_id = p.site_id AND c.session_key = p.profile_key) n
       FROM session_profiles p ${siteId === null ? '' : 'WHERE p.site_id = ?'} ORDER BY p.sort, p.profile_key`, ...args));
     const cases = bySite(this.db.all<{ site_id: number; n: number }>(`SELECT t.site_id, COUNT(*) n FROM test_cases c JOIN test_suites t ON t.id = c.suite_id ${where('t.site_id')} GROUP BY t.site_id`, ...args));
-    const last = bySite(this.db.all<{ site_id: number; at: number }>(`SELECT site_id, MAX(started_at) at FROM test_runs ${where('site_id')} GROUP BY site_id`, ...args));
+    const last = bySite(this.db.all<{ site_id: number; at: number }>(`SELECT t.site_id, MAX(t.started_at) at FROM test_runs t WHERE ${REGULAR} ${siteId === null ? '' : 'AND t.site_id = ?'} GROUP BY t.site_id`, ...args));
     const results = bySite([...latest.values()].map((rows) => ({ site_id: rows[0]!.site_id, rows })));
     const done = bySite(runs);
     const reviewing = new Set(heals.map((h) => h.runId));
@@ -68,7 +68,7 @@ export class Dashboard {
       return {
         ...s, changes,
         envs: mineEnvs.map((e) => ({
-          id: e.id, key: e.env_key, name: e.name, url: e.base_url, production: isProduction(e), sessionKey: e.session_key,
+          id: e.id, key: e.env_key, name: e.name, url: e.base_url, production: isProduction(e), chaosAllowed: canAttack(e, mineEnvs), sessionKey: e.session_key,
           sessions: mineProfiles.map((p) => stateOf(p.profile_key, this.session({ siteId: s.id, envKey: e.env_key, profileKey: p.profile_key }))),
         })),
         profiles: mineProfiles.map((p) => ({ key: p.profile_key, name: p.name, memo: p.memo, caseCount: p.n })), lastEnvId: (mineEnvs.find((e) => e.id === last_env_id) ?? mineEnvs[0])?.id ?? null,
@@ -83,7 +83,7 @@ export class Dashboard {
     return this.db.all<DoneRun>(`
       WITH done AS (
         SELECT t.id, t.site_id, t.env_name, t.started_at, ROW_NUMBER() OVER (PARTITION BY t.site_id ORDER BY t.id DESC) n
-        FROM test_runs t WHERE t.status = 'done' ${siteId === null ? '' : 'AND t.site_id = ?'} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
+        FROM test_runs t WHERE t.status = 'done' AND ${REGULAR} ${siteId === null ? '' : 'AND t.site_id = ?'} AND EXISTS (SELECT 1 FROM run_results b WHERE b.run_id = t.id AND ${COMPLETED})
       )
       SELECT d.id, d.site_id, d.env_name, d.started_at, COUNT(*) total, SUM(b.status = 'passed') passed,
         MIN(CASE WHEN b.status <> 'passed' THEN b.id END) failed_id, MIN(CASE WHEN b.execution_mode = 'self-healed' THEN b.id END) healed_id, MIN(b.id) first_id
@@ -101,7 +101,7 @@ export class Dashboard {
         SELECT r.id, r.run_id, r.case_id, r.case_code, r.case_title, r.viewport, r.status, r.summary, r.started_at, r.execution_mode, r.llm_calls, r.session_key, r.session_name, r.session_memo, r.header_names_json, cur.site_id, cur.env_name, ${AUTO_BASELINE} prev_id
         FROM (
           SELECT b.id, b.run_id, MAX(b.run_id) OVER (PARTITION BY b.case_id) last_run FROM run_results b JOIN test_runs t ON t.id = b.run_id
-          WHERE ${siteId === null ? '' : 't.site_id = ? AND'} b.case_id IS NOT NULL AND ${COMPLETED}
+          WHERE ${siteId === null ? '' : 't.site_id = ? AND'} b.case_id IS NOT NULL AND ${COMPLETED} AND ${REGULAR}
         ) l JOIN run_results r ON r.id = l.id JOIN test_runs cur ON cur.id = r.run_id WHERE l.run_id = l.last_run
       ) x JOIN sites s ON s.id = x.site_id LEFT JOIN run_results p ON p.id = x.prev_id ORDER BY (x.status = 'passed'), x.id DESC`, ...(siteId === null ? [] : [siteId]));
     const byCase = new Map<number, LatestRow[]>();

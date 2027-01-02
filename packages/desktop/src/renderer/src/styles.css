@@ -47,7 +47,7 @@
 }
 
 @layer components {
-  .btn { @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border border-line bg-surface px-3 py-[7px] text-xs font-semibold text-fg transition-colors hover:bg-hover disabled:opacity-45 disabled:hover:bg-surface; }
+  .btn { @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border border-line bg-surface px-3 py-[7px] text-xs font-semibold text-fg transition-colors hover:bg-hover disabled:opacity-45 disabled:hover:bg-surface aria-disabled:cursor-default aria-disabled:opacity-45 aria-disabled:hover:bg-surface; }
   .btn-sm { @apply px-[9px] py-[5px] text-[11px]; }
   .btn-primary { @apply border-primary bg-primary text-primary-fg hover:bg-primary-hover disabled:hover:bg-primary; }
   .btn-danger { @apply border-err text-err hover:bg-err-soft; }

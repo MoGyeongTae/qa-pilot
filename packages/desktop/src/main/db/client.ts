@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
-import { parseExpectedErrors, type Diagnostic, type ErrorVerdict, type ExpectedErrorRule, type HealRecord, type StepRecord } from '@qa-pilot/core';
+import { CHAOS_FINDINGS, CHAOS_VERDICTS, CLICK_OUTCOMES, parseChaosConfig, parseExpectedErrors, type ChaosReport, type ResolvedChaos, type Diagnostic, type ErrorVerdict, type ExpectedErrorRule, type HealRecord, type StepRecord } from '@qa-pilot/core';
 
 /** 모든 저장소 모듈이 같은 연결을 함께 쓴다. 그래야 여러 모듈에 걸친 저장도 하나의 트랜잭션이 된다. */
 export class DbClient {
@@ -72,6 +72,28 @@ export function readVerdict(json: string | null): ErrorVerdict | null {
 export function readNames(json: string | null): string[] | null {
   const v = parseJson<unknown>(json, null);
   return Array.isArray(v) && v.every((n) => typeof n === 'string') ? v : null;
+}
+
+/** 공격 설정. 읽을 수 없으면 null이고, 이때도 공격 실행인 것은 그대로다. */
+export function readChaosConfig(json: string): ResolvedChaos | null {
+  try { return parseChaosConfig(JSON.parse(json)); } catch { return null; }
+}
+/** 공격 진단. 읽을 수 없으면 null이고, 형식이 다른 항목은 뺀다. 화면에서 쓰는 값만 옮긴다. */
+export function readChaosReport(json: string | null): ChaosReport | null {
+  const v = parseJson<unknown>(json, null);
+  if (!isRecord(v) || !CHAOS_VERDICTS.includes(v.verdict as ChaosReport['verdict'])) return null;
+  const count = (x: unknown) => (Number.isInteger(x) && (x as number) >= 0 ? (x as number) : 0);
+  const items = <T>(x: unknown, valid: (i: Loose) => boolean) => (Array.isArray(x) ? x.filter((i): i is T => isRecord(i) && Number.isInteger(i.stepIndex) && valid(i)) : []);
+  const num = (x: unknown) => x === undefined || Number.isFinite(x);
+  const call = (i: Loose) => typeof i.method === 'string' && typeof i.path === 'string';
+  const findings = items<ChaosReport['findings'][number]>(v.findings, (i) => CHAOS_FINDINGS.includes(i.kind as never) && typeof i.message === 'string');
+  const clicks = items<ChaosReport['clicks'][number]>(v.clicks, (i) => CLICK_OUTCOMES.includes(i.outcome as never) && num(i.intervalMs) && (i.reason === undefined || typeof i.reason === 'string'));
+  const duplicates = items<ChaosReport['duplicates'][number]>(v.duplicates, (i) => call(i) && Number.isInteger(i.count) && Number.isFinite(i.intervalMs));
+  return {
+    verdict: v.verdict as ChaosReport['verdict'], applied: count(v.applied), pressed: count(v.pressed), findings, findingCount: Math.max(count(v.findingCount), findings.length), clicks, clickCount: Math.max(count(v.clickCount), clicks.length),
+    duplicates, duplicateCount: Math.max(count(v.duplicateCount), duplicates.length), requests: items(v.requests, (i) => call(i) && num(i.status) && num(i.injectedMs) && num(i.durationMs)),
+    errorNoticeDetected: v.errorNoticeDetected === true, notes: Array.isArray(v.notes) ? v.notes.filter((n): n is string => typeof n === 'string') : [],
+  };
 }
 
 /** 저장된 목록을 읽는다. JSON이 깨졌거나 형식이 다른 항목은 빼고 damaged로 알린다. 기록 하나 때문에 리포트 전체가 열리지 않는 일을 막는다. */

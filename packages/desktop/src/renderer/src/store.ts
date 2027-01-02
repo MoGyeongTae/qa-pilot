@@ -276,9 +276,15 @@ export async function init() {
   api.on('run', (p) => {
     runEvents++;
     if (!('finished' in p)) return set({ run: p });
+    const attacked = !!get().run?.chaos;
     set({ run: null });
     if (p.error) get().notify('err', `실행이 중단되었습니다: ${p.error}`);
     else if (p.firstFailure) void get().openResult(p.firstFailure);
+    else if (attacked) void get().attempt(async () => {
+      // 공격은 통과해도 무엇을 했는지 진단을 봐야 하고, 케이스 목록의 최근 결과에는 나오지 않는다.
+      const first = (await api.getRun({ runId: p.runId })).results[0];
+      if (first) await get().openResult(first.id);
+    });
     else get().notify('ok', `실행이 끝났습니다.${p.proposals ? ` 검토할 복구 제안이 ${p.proposals}건 있습니다.` : ''}`);
   });
   api.on('changed', ({ login }) => {

@@ -1,4 +1,4 @@
-import type { CaseCache, CrawlResult, ExecutionMode, QaSpec, QaSuite, ViewportKind } from '@qa-pilot/core';
+import type { CaseCache, ChaosConfig, CrawlResult, ExecutionMode, QaSpec, QaSuite, ViewportKind } from '@qa-pilot/core';
 import type { CachePreview, CaseInput, ComparisonView, DashboardView, EnvInput, PendingHealItem, ResultDetail, RunView, SessionTag, Settings, SiteDetail } from '../../shared/api';
 import type { ThemeId } from '../../shared/themes';
 import { CacheStore, type HealFilter } from './cache';
@@ -110,9 +110,10 @@ export class Store {
 
   // ── 실행 ──
   casesForRun(siteId: number, ids: number[] | null): RunCaseRow[] { return this.runs.casesForRun(siteId, ids); }
-  createRun(env: EnvRow, headed: boolean, model: string): number {
-    this.sites.setLastEnv(env.site_id, env.id);
-    return this.runs.createRun(env, headed, model);
+  /** chaos가 있으면 엣지케이스 공격이다. 마지막으로 쓴 환경은 일괄 실행의 환경이 되므로 공격할 때는 바꾸지 않는다. */
+  createRun(env: EnvRow, headed: boolean, model: string, chaos: ChaosConfig | null = null): number {
+    if (!chaos) this.sites.setLastEnv(env.site_id, env.id);
+    return this.runs.createRun(env, headed, model, chaos);
   }
   finishRun(runId: number, status: 'done' | 'cancelled') { this.runs.finishRun(runId, status); }
   startResult(runId: number, c: RunCaseRow, viewport: ViewportKind, mode: ExecutionMode, session: SessionTag, headerNames: string[] = []): number { return this.runs.startResult(runId, c, viewport, mode, session, headerNames); }

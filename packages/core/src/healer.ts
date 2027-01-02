@@ -65,7 +65,7 @@ export function parseHealAnswer(text: string): { ref: string | null; reason: str
 }
 
 /** 되돌리기 어려운 일을 하는 요소의 이름. 묶음마다 뜻이 같은 말을 모았다. */
-const RISKY = [
+export const RISKY = [
   /결제|구매하기|주문하기|바로 ?구매|송금|이체|\b(pay|payment|purchase|checkout|buy|order now|place order)\b/i,
   /삭제|제거|지우기|비우기|초기화|\b(delete|remove|erase|clear all|reset)\b/i,
   /탈퇴|해지|\b(withdraw|deactivate|close account|unsubscribe)\b/i,

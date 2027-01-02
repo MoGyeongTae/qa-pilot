@@ -13,11 +13,12 @@ vi.mock('electron', () => ({
 const updateCase = vi.fn();
 const addExpectedError = vi.fn(() => ({ code: 'TC-01', rule: 'x' }));
 const saveSettings = vi.fn();
+const startChaos = vi.fn(async () => ({ runId: 1 }));
 const sessions = Object.fromEntries(['createSite', 'updateSite', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'clearSession', 'saveHeader', 'deleteHeader', 'clearHeaders'].map((m) => [m, vi.fn()]));
 const mainFrame = { url: 'app://ok' };
 const call = (method: string, arg: unknown) => handlers.get(`qa:${method}`)!({ sender: { mainFrame }, senderFrame: mainFrame }, arg) as Promise<Envelope>;
 const input = { caseId: 1, title: '제목', steps: '', expected: '', path: '' };
-beforeEach(() => { vi.clearAllMocks(); registerIpc({ store: { updateCase }, addExpectedError, saveSettings, ...sessions } as unknown as Service, '', () => true); });
+beforeEach(() => { vi.clearAllMocks(); registerIpc({ store: { updateCase }, addExpectedError, saveSettings, startChaos, ...sessions } as unknown as Service, '', () => true); });
 
 describe('renderer가 보낸 예상 오류', () => {
   it('맞는 규칙은 넘기고, 보내지 않았으면 기존 규칙을 건드리지 않는다', async () => {
@@ -77,5 +78,31 @@ describe('renderer가 보낸 환경과 세션', () => {
     for (const sessionKey of [null, 'none', profileKey, 'default']) { await call('updateCase', { ...input, sessionKey }); expect(updateCase.mock.lastCall![1]).toMatchObject({ sessionKey }); }
     await call('updateCase', input);
     expect(updateCase.mock.lastCall![1]).not.toHaveProperty('sessionKey');
+  });
+});
+
+describe('renderer가 보낸 엣지케이스 공격', () => {
+  const arg = { siteId: 1, envId: 2, caseIds: [3], viewports: ['pc'], headed: false };
+  it('정해진 값만 기본값을 채워 넘긴다', async () => {
+    for (const [chaos, resolved] of [
+      [{ mode: 'double_click' }, { mode: 'double_click', intervalMs: 80, windowMs: 1500 }],
+      [{ mode: 'api_delay', delayMs: 5000 }, { mode: 'api_delay', delayMs: 5000, target: 'all_api' }],
+      [{ mode: 'api_error', statusCode: 429, target: 'first_api' }, { mode: 'api_error', statusCode: 429, target: 'first_api' }],
+    ]) {
+      expect(await call('startChaos', { ...arg, chaos })).toEqual({ ok: true, value: { runId: 1 } });
+      expect(startChaos).toHaveBeenLastCalledWith(1, 2, [3], ['pc'], false, resolved);
+    }
+  });
+  it.each<[string, unknown]>([
+    ['설정이 없음', undefined], ['null', null], ['모르는 종류', { mode: 'offline' }], ['정해지지 않은 지연', { mode: 'api_delay', delayMs: 60_000 }], ['지연의 타입', { mode: 'api_delay', delayMs: '3000' }],
+    ['정해지지 않은 오류', { mode: 'api_error', statusCode: 200 }], ['모르는 대상', { mode: 'api_error', statusCode: 500, target: 'https://evil.test' }], ['너무 짧은 간격', { mode: 'double_click', intervalMs: 0 }],
+    ['너무 긴 시간', { mode: 'double_click', windowMs: 1e9 }], ['모르는 항목', { mode: 'double_click', production: false }],
+  ])('%s: 거절한다', async (_name, chaos) => {
+    expect((await call('startChaos', { ...arg, chaos })).ok).toBe(false);
+    expect(startChaos).not.toHaveBeenCalled();
+  });
+  it('화면 크기가 없거나 케이스가 숫자가 아니면 거절한다', async () => {
+    for (const extra of [{ viewports: [] }, { caseIds: ['1'] }, { headed: 1 }]) expect((await call('startChaos', { ...arg, chaos: { mode: 'double_click' }, ...extra })).ok).toBe(false);
+    expect(startChaos).not.toHaveBeenCalled();
   });
 });

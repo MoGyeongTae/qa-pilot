@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
-import { GUEST, type CaseSession, type ExecutionMode, type ResultStatus, type SessionState, type SessionStatus, type SessionTag, type SiteSummary, type StatusChange } from '../../../shared/api';
+import { chaosLabel, GUEST, type CaseSession, type ChaosConfig, type ExecutionMode, type ResultStatus, type SessionState, type SessionStatus, type SessionTag, type SiteSummary, type StatusChange } from '../../../shared/api';
 
 /**
  * 배지는 세 계층이고 모양이 서로 다르다. 화면에서 클래스를 직접 조합하지 말고 여기 있는 것을 쓴다.
@@ -74,6 +74,8 @@ const modeOf = (mode: ExecutionMode, usedAi: boolean) => MODE[mode === 'cached' 
 export const modeLabel = (r: { executionMode: ExecutionMode; llmCalls: number }) => modeOf(r.executionMode, r.llmCalls > 0).label;
 export const ModeTag = ({ mode, usedAi, children, ...p }: Props & { mode: ExecutionMode; usedAi: boolean }) => { const m = modeOf(mode, usedAi); return make(`tag ${m.cls}`, { ...p, children: children ?? m.label }); };
 export const PlainTag = (p: Props) => make('tag', p);
+/** 엣지케이스 공격으로 실행했다는 표시. 판정이 아니라 실행 방식이다. config가 null이면 저장된 설정을 읽을 수 없는 공격이다. */
+export const ChaosTag = ({ config, ...p }: Props & { config: ChaosConfig | null }) => make('tag t-warn', { title: '엣지케이스 공격 · 회귀 비교와 집계에는 들어가지 않습니다.', ...p, children: `⚡ ${chaosLabel(config)}` });
 /** 케이스에 등록한 예상 오류 규칙 */
 export const RuleTag = ({ damaged, ...p }: Props & { damaged?: boolean }) => make(`tag ${damaged ? 't-warn' : ''}`, p);
 /** 리포트의 오류가 실행할 때의 예상 오류 규칙에 맞았다는 표시. met은 필수 규칙을 채운 것이다. */

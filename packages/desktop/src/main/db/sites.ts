@@ -254,8 +254,9 @@ export class SiteStore {
   /** 리포트의 오류 하나를 그 케이스의 지금 규칙에 더한다. index는 getResult가 돌려준 diagnostics의 위치다. */
   addExpectedError(resultId: number, index: number): { code: string; rule: string } {
     return this.db.transaction(() => {
-      const r = this.db.one<{ case_id: number | null; diagnostics_json: string }>('SELECT case_id, diagnostics_json FROM run_results WHERE id = ?', resultId);
+      const r = this.db.one<{ case_id: number | null; diagnostics_json: string; chaos_config_json: string | null }>('SELECT r.case_id, r.diagnostics_json, t.chaos_config_json FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE r.id = ?', resultId);
       if (!r) throw new Error('결과를 찾을 수 없습니다.');
+      if (r.chaos_config_json !== null) throw new Error('엣지케이스 공격에서 난 오류는 예상 오류로 등록할 수 없습니다. 일부러 만든 상황의 오류라 일반 실행의 기준이 되지 않습니다.');
       const c = r.case_id === null ? undefined : this.db.one<RunCaseRow>('SELECT * FROM test_cases WHERE id = ?', r.case_id);
       if (!c) throw new Error('삭제된 케이스에는 예상 오류를 추가할 수 없습니다.');
       const d = readDiagnostics(r.diagnostics_json).items[index];

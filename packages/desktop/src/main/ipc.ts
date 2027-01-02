@@ -1,4 +1,4 @@
-import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, parseExpectedErrors, redactText } from '@qa-pilot/core';
+import { checkBaseUrl, checkCliModel, checkCustomArgs, checkExecutable, CLI_PRESETS, parseChaosConfig, parseExpectedErrors, redactText } from '@qa-pilot/core';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { API_METHODS, CONNECTIONS, DRAFT_MODES, GUEST, MAX_ENVS, OPENAI_APIS, PROVIDERS, SESSION_DAYS, VIEWPORT_KINDS, type Api, type EnvInput, type Envelope, type ProviderKind, type Settings } from '../shared/api';
 import { THEME_IDS } from '../shared/themes';
@@ -153,6 +153,12 @@ export function registerIpc(service: Service, dataDir: string, isTrustedUrl: (ur
       const viewports = [...new Set(list(o.viewports, 2, (v) => oneOf(v, VIEWPORT_KINDS)))];
       if (!viewports.length) bad('뷰포트');
       return service.startRun(id(o.siteId), id(o.envId), list(o.caseIds, 2000, id), viewports, bool(o.headed), o.forceAi === undefined ? false : bool(o.forceAi));
+    },
+    startChaos: (a) => {
+      const o = obj(a);
+      const viewports = [...new Set(list(o.viewports, 2, (v) => oneOf(v, VIEWPORT_KINDS)))];
+      if (!viewports.length) bad('뷰포트');
+      return service.startChaos(id(o.siteId), id(o.envId), list(o.caseIds, 2000, id), viewports, bool(o.headed), parseChaosConfig(o.chaos));
     },
     getBatch: () => service.getBatch(),
     startBatch: () => service.startBatch(),

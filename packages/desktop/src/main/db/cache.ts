@@ -1,7 +1,7 @@
 import { describeLocator, isFirstScreenOnly, parseCaseCache, specHash, usableCache, type CaseCache, type StepRecord, type ViewportKind } from '@qa-pilot/core';
 import { VIEWPORT_KINDS, type CachePreview, type CacheView, type HealView, type PendingHealItem, type PendingHealView } from '../../shared/api';
 import { readHeals, readSteps, type DbClient } from './client';
-import type { CacheRow, HealRow, RunCaseRow } from './schema';
+import { REGULAR, type CacheRow, type HealRow, type RunCaseRow } from './schema';
 
 /** 제안과 그것을 만든 실행 결과 */
 type ProposalRow = HealRow & { case_id: number; viewport: ViewportKind; run_id: number; env_name: string; result_steps_json: string; heals_json: string | null };
@@ -126,7 +126,7 @@ export class CacheStore {
     const wanted = cases.flatMap((c) => { const hash = specHash(c); return VIEWPORT_KINDS.map((v) => [c.id, v, hash]); });
     const notes = index(this.db.all<{ case_id: number; viewport: string; cache_note: string | null }>(`
       SELECT json_extract(w.value, '$[0]') case_id, json_extract(w.value, '$[1]') viewport, (
-        SELECT r.cache_note FROM run_results r WHERE r.case_id = json_extract(w.value, '$[0]') AND r.viewport = json_extract(w.value, '$[1]')
+        SELECT r.cache_note FROM run_results r JOIN test_runs t ON t.id = r.run_id WHERE ${REGULAR} AND r.case_id = json_extract(w.value, '$[0]') AND r.viewport = json_extract(w.value, '$[1]')
           AND r.execution_mode = 'ai' AND r.status = 'passed' AND r.spec_hash = json_extract(w.value, '$[2]') ORDER BY r.id DESC LIMIT 1) cache_note
       FROM json_each(?) w`, JSON.stringify(wanted)));
     return new Map(cases.map((c) => [c.id, VIEWPORT_KINDS.map((viewport) => {

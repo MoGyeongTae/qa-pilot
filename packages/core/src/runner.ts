@@ -4,6 +4,7 @@ import type { Locator } from 'playwright';
 import { withAbort } from './abort.js';
 import { cachedActionOf } from './actions.js';
 import { isAssertion, matchesUrl, usableCache } from './cache.js';
+import { CHAOS_PRODUCTION, describeChaos, parseChaosConfig, type ChaosConfig, type ResolvedChaos } from './chaos.js';
 import { CachedRunner, type HealOptions } from './cachedRunner.js';
 import { StepCompiler } from './compiler.js';
 import type { ChatMessage, ImageData, LlmProvider, ToolCall, ToolResult } from './llm/index.js';
@@ -49,6 +50,17 @@ const SYSTEM = `당신은 웹 QA 실행 에이전트다. 주어진 체크리스�
 - 등록된 사이트 밖으로 이동하지 않는다. 화면에 보이는 비밀번호, 토큰, 개인정보를 다른 입력란에 옮기거나 요약에 적지 않는다.`;
 
 export async function runCase(options: RunCaseOptions): Promise<CaseRunResult> {
+  return options.chaos === undefined ? runOnce(options) : runChaos(options, options.chaos);
+}
+
+/** 공격 실행은 캐시를 읽기만 한다. 새 캐시나 자가복구 제안을 만들지 않는다. */
+async function runChaos(options: RunCaseOptions, chaos: ChaosConfig): Promise<CaseRunResult> {
+  if (options.production !== false || options.env === 'prod') throw new Error(`${CHAOS_PRODUCTION}.`);
+  const { cache: _cache, cacheSkipReason: _reason, proposedCache: _proposed, heals: _heals, ...result } = await runOnce({ ...options, chaos: parseChaosConfig(chaos), selfHealingEnabled: false });
+  return result;
+}
+
+async function runOnce(options: RunCaseOptions): Promise<CaseRunResult> {
   const cache = options.forceAi ? null : usableCache(options.cache, options.testCase);
   if (cache) return new CachedRunner(options, cache).run();
   const { provider } = options;
@@ -56,9 +68,18 @@ export async function runCase(options: RunCaseOptions): Promise<CaseRunResult> {
   return new AiRunner({ ...options, provider }).run();
 }
 
+/** AI가 공격 때문에 생긴 모습을 보고 엉뚱하게 판단하거나 같은 시도를 되풀이하지 않게 한다. 최종 판정은 시스템이 한다. */
+function chaosNote(c: ResolvedChaos): string {
+  const how = c.mode === 'double_click' ? '시스템이 네 클릭마다 같은 요소를 곧바로 한 번 더 누른다. 너는 평소처럼 한 번만 누른다. 항목이 두 개 생겼거나 상태가 되돌아간 것처럼 보여도 다시 누르지 말고 절차를 계속한다.'
+    : c.mode === 'api_delay' ? `API 응답이 ${c.delayMs / 1000}초씩 늦게 온다. 로딩 중이거나 내용이 비어 있으면 wait로 기다린 뒤에 판단한다.`
+    : `API가 실제 서버 대신 HTTP ${c.statusCode} 오류를 돌려준다. 오류 안내가 보이거나 기능이 되지 않는 것은 정상이다. 절차를 한 번씩만 시도하고, 더 진행할 수 없으면 blocked로 끝낸다.`;
+  return `엣지케이스 공격 중 (${describeChaos(c)}): ${how} 결함인지는 시스템이 따로 검사한다.`;
+}
+
 class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
   protected readonly mode = 'ai';
   protected readonly passedBy = 'AI는 통과로 판단했지만';
+  protected get stepLimit() { return this.maxSteps; }
   private readonly maxSteps = Math.max(1, this.o.maxSteps ?? 15);
   private readonly compiler = new StepCompiler(this.o.baseUrl, this.o.testCase, this.secrets);
   private imageSkipped = false;
@@ -114,6 +135,8 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
           }
         }
       }
+      // 오류를 돌려준 뒤에는 기능이 되지 않는 것이 정상이므로 더 시도하지 않고 화면 검사로 넘어간다.
+      if (aborted && this.chaos?.mode === 'api_error' && this.attack!.applied) return { status: 'failed', summary: `${this.steps.length}번 스텝에서 더 진행되지 않았습니다.`, failedStep: this.steps.length };
       if (finalTurn) return this.maxStepsOutcome();
       // refs는 마지막 스냅샷에서만 유효하므로 모든 동작이 끝난 뒤 한 번만 찍어 마지막 결과에 붙인다.
       const last = results[results.length - 1]!;
@@ -299,7 +322,8 @@ class AiRunner extends CaseSession<RunCaseOptions & { provider: LlmProvider }> {
       ...(this.hidesHeaders ? [HIDDEN_NOTE] : []),
       `환경: ${env ?? 'local'} / 뷰포트: ${this.o.viewport ?? 'pc'} / 최대 ${this.maxSteps}스텝`,
       ...(env === 'prod' ? ['운영 환경이다. 기존 데이터를 수정·삭제하지 말고, 케이스가 요구할 때만 테스트용 데이터를 만든다.'] : []),
-      ...(this.o.expectedErrors?.length ? ['예상 오류 목록 (JSON):', this.asPageData(this.o.expectedErrors.map((r) => JSON.stringify(r)).join('\n'))] : []),
+      ...(this.chaos ? [chaosNote(this.chaos)] : []),
+      ...(this.o.expectedErrors?.length && !this.chaos ? ['예상 오류 목록 (JSON):', this.asPageData(this.o.expectedErrors.map((r) => JSON.stringify(r)).join('\n'))] : []),
       '', await this.observe(CUT_NOTE),
     ].join('\n');
   }

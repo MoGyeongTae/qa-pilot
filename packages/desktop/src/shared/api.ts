@@ -1,7 +1,7 @@
-import type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, ErrorPolicy, ErrorVerdict, ExecutionMode, ExpectedErrorRule, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
+import type { CachedStep, CaseStatus, ChaosConfig, ChaosReport, ResolvedChaos, CliPreset, CliStatus, Diagnostic, ErrorPolicy, ErrorVerdict, ExecutionMode, ExpectedErrorRule, HealRecord, OpenAiApiStyle, ProviderKind, ResultComparison, StatusChange, StepMatch, StepRecord, ViewportKind } from '@qa-pilot/core';
 import type { ThemeId } from './themes';
 
-export type { CachedStep, CaseStatus, CliPreset, CliStatus, Diagnostic, ErrorVerdict, ExecutionMode, ExpectedErrorRule, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
+export type { CachedStep, CaseStatus, ChaosConfig, ChaosReport, ResolvedChaos, CliPreset, CliStatus, Diagnostic, ErrorVerdict, ExecutionMode, ExpectedErrorRule, OpenAiApiStyle, ProviderKind, StatusChange, StepRecord, ViewportKind };
 /** 가능한 값 전부. VIEWPORT_KINDS의 순서는 화면에 보이는 순서이기도 하다. */
 export const PROVIDERS = ['anthropic', 'gemini', 'openai'] as const satisfies readonly ProviderKind[];
 export const VIEWPORT_KINDS = ['pc', 'mobile'] as const satisfies readonly ViewportKind[];
@@ -62,6 +62,8 @@ export interface EnvView {
   url: string;
   /** 실제 서비스인지. 켜져 있으면 AI에게 기존 데이터를 수정하거나 삭제하지 말라고 지시한다. */
   production: boolean;
+  /** 엣지케이스 공격을 해도 되는지. 같은 사이트의 다른 환경이 같은 호스트와 포트를 운영으로 등록했어도 안 된다. */
+  chaosAllowed: boolean;
   /** 이 환경에서 고른 세션. GUEST이거나 프로필 키이며, 삭제된 프로필의 키일 수 있다. */
   sessionKey: string;
   /** 프로필마다 하나씩, SiteSummary.profiles와 같은 순서 */
@@ -244,6 +246,8 @@ export interface RunView {
   model: string;
   startedAt: number;
   finishedAt: number | null;
+  /** 엣지케이스 공격이면 그 설정. config가 null이면 저장된 설정을 읽을 수 없는 공격이다. 일반 실행은 null */
+  chaos: { config: ResolvedChaos | null } | null;
   results: ResultRow[];
 }
 export interface ResultRow {
@@ -258,6 +262,10 @@ export interface ResultRow {
   /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
   healPending: boolean;
   session: SessionTag;
+  /** 엣지케이스 공격에서 주입한 API의 수나, 두 번 눌렀거나 화면이 막은 클릭의 수. 일반 실행이거나 읽을 수 없으면 null */
+  chaosApplied: number | null;
+  /** 더블클릭 공격에서 실제로 두 번 누른 수 */
+  chaosPressed: number | null;
   /** 실행을 시작할 때 붙인 인증 헤더의 이름. 이 기능 전의 결과는 null */
   headerNames: string[] | null;
 }
@@ -283,6 +291,8 @@ export interface ResultDetail extends ResultRow {
   cacheNote: string | null;
   /** 통과를 오류 기준으로 실패로 바꾼 이유. 다른 이유로 끝났거나 과거 결과면 null */
   errorVerdict: ErrorVerdict | null;
+  /** 엣지케이스 공격의 설정과 진단. 읽을 수 없는 것은 null이다. 일반 실행은 통째로 null */
+  chaos: { config: ResolvedChaos | null; report: ChaosReport | null } | null;
   /** 케이스의 지금 규칙에 맞는 오류의 diagnostics 배열 위치. 실행할 때 맞았는지는 diagnostics의 expected에 있다. */
   registered: number[];
 }
@@ -400,6 +410,8 @@ export interface RunProgress {
   headerNames: string[];
   /** 이 케이스를 실행하다 자가복구로 AI를 불렀는지 */
   healing: boolean;
+  /** 엣지케이스 공격이면 그 설정 */
+  chaos: ResolvedChaos | null;
 }
 export interface CaseInput {
   title: string;
@@ -477,6 +489,8 @@ export interface Api {
   /** 저장할 곳은 OS의 저장 창에서 고른다. changed면 그사이 내용이 바뀌어 저장하지 않은 것이다. */
   savePlaywright(a: { id: string }): Promise<{ status: 'saved'; file: string } | { status: 'cancelled' | 'changed' }>;
   startRun(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean; /** 캐시가 있어도 AI로 실행한다 */ forceAi?: boolean }): Promise<{ runId: number }>;
+  /** 엣지케이스 공격. 운영 환경이면 거부한다. 결과는 회귀 비교와 집계에 들어가지 않는다. */
+  startChaos(a: { siteId: number; envId: number; caseIds: number[]; viewports: ViewportKind[]; headed: boolean; chaos: ChaosConfig }): Promise<{ runId: number }>;
   getBatch(): Promise<BatchItem[]>;
   startBatch(): Promise<{ runId: number }>;
   cancelRun(): Promise<void>;
@@ -516,7 +530,7 @@ export interface Api {
 }
 export const API_METHODS = [
   'getState', 'getSite', 'scan', 'cancelScan', 'createSite', 'updateSite', 'deleteSite', 'generateDraft', 'addCase', 'updateCase', 'addExpectedError', 'setCasesEnabled',
-  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'previewPlaywright', 'copyPlaywright', 'savePlaywright', 'startRun', 'getBatch', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'finishLogin',
+  'deleteCase', 'getCache', 'clearCache', 'acceptHeal', 'rejectHeal', 'importSpec', 'exportSpec', 'previewPlaywright', 'copyPlaywright', 'savePlaywright', 'startRun', 'startChaos', 'getBatch', 'startBatch', 'cancelRun', 'listRuns', 'getRun', 'getResult', 'getComparison', 'saveProfile', 'deleteProfile', 'selectSession', 'startLogin', 'finishLogin',
   'clearSession', 'saveHeader', 'deleteHeader', 'clearHeaders', 'countSessions', 'clearAllSessions', 'saveSettings', 'setTheme', 'setApiKey', 'testProvider', 'detectCli', 'pickCliPath', 'openDataFolder',
 ] as const satisfies readonly (keyof Api)[];
 
@@ -538,6 +552,11 @@ export function currentSession(site: Pick<SiteSummary, 'profiles'>, env: EnvView
   const profile = site.profiles.find((p) => p.key === env.sessionKey);
   return profile ? { name: profile.name, memo: profile.memo, deleted: false, state: env.sessions.find((s) => s.profileKey === profile.key) ?? null } : { name: '삭제된 세션', memo: '', deleted: true, state: null };
 }
+
+/** 엣지케이스 공격의 짧은 이름. core의 describeChaos와 같다(화면은 core의 코드를 불러오지 않는다). */
+export const chaosLabel = (c: ChaosConfig | null): string =>
+  c === null ? '공격 설정 확인 불가' : c.mode === 'double_click' ? '더블클릭 공격' : c.mode === 'api_delay' ? `API 지연 ${c.delayMs / 1000}s` : `HTTP ${c.statusCode} 주입`;
+export const CHAOS_BLOCKED = '운영 환경에서는 엣지케이스 공격을 실행할 수 없습니다';
 
 export const shotUrl = (runId: number, resultId: number, file: string) => `qa-shot://shot/${runId}/${resultId}/${file}`;
 

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { CLI_PRESETS, DEFAULT_ERROR_POLICY, DEFAULT_MODELS, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
+import { CLI_PRESETS, DEFAULT_ERROR_POLICY, DEFAULT_MODELS, hostKey, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
 import { CONNECTIONS, DRAFT_MODES, OPENAI_APIS, PROVIDERS, SESSION_DAYS, VIEWPORT_KINDS, type ResultStatus, type RunView, type SessionTag, type Settings } from '../../shared/api';
 import type { DbClient } from './client';
 import { DEFAULT_PROFILE } from '../keys';
@@ -147,6 +147,15 @@ const MIGRATIONS: (string | ((db: Database.Database, probe: Probe) => void))[] =
     const columns = db.pragma('table_info(run_results)') as { name: string }[];
     if (!columns.some((c) => c.name === 'header_names_json')) db.exec('ALTER TABLE run_results ADD COLUMN header_names_json TEXT');
   },
+  // v0.2 C-1: 엣지케이스 공격의 설정과 진단. 일반 실행과 과거 실행은 NULL이다. 여러 번 실행해도 결과가 같다.
+  (db) => {
+    const add = (table: string, column: string) => {
+      const columns = db.pragma(`table_info(${table})`) as { name: string }[];
+      if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    };
+    add('test_runs', 'chaos_config_json');
+    add('run_results', 'chaos_report_json');
+  },
 ];
 
 const NOTHING: Probe = { hasSession: () => false, maxFolder: () => 0 };
@@ -181,11 +190,16 @@ export interface Choices { readonly [key: string]: readonly string[] | Choices }
 export interface EnvRow { id: number; site_id: number; env_key: string; name: string; base_url: string; host: string; /** 0만 운영 환경이 아니다. 모르는 값은 운영 환경으로 본다. */ production: number; session_key: string; sort: number }
 export interface ProfileRow { site_id: number; profile_key: string; name: string; memo: string; sort: number }
 export const isProduction = (e: Pick<EnvRow, 'production'>): boolean => e.production !== 0;
+/** 엣지케이스 공격을 해도 되는 환경인지. 같은 사이트에서 호스트와 포트가 같은 환경이 하나라도 운영이면 이것도 운영으로 보고(http는 https로 넘어갈 수 있어 스킴은 보지 않는다), 읽을 수 없는 주소가 있으면 막는다. */
+export function canAttack(env: EnvRow, siteEnvs: readonly EnvRow[]): boolean {
+  try { return !isProduction(env) && !siteEnvs.some((e) => isProduction(e) && hostKey(e.base_url) === hostKey(env.base_url)); } catch { return false; }
+}
 /** 저장된 케이스 가운데 실행과 캐시에 필요한 열 */
 export interface RunCaseRow { id: number; code: string; title: string; steps: string; expected: string; path: string; expected_errors_json: string; /** NULL이면 실행할 때 고른 세션 */ session_key: string | null; session_label: string | null }
 export interface CaseRow extends RunCaseRow { suite_id: number; enabled: number; sort: number }
 export interface RunRow {
   id: number; site_id: number; env_key: string; env_name: string; base_url: string; headed: number; model: string; status: RunView['status']; started_at: number; finished_at: number | null;
+  /** NULL이 아니면 읽을 수 없는 내용이어도 공격 실행이다. */ chaos_config_json: string | null;
 }
 export interface ResultRecord {
   id: number; run_id: number; case_id: number | null; case_code: string; case_title: string; viewport: ViewportKind; status: ResultStatus; summary: string; ai_verdict: string | null;
@@ -195,6 +209,7 @@ export interface ResultRecord {
   expected_errors_json: string | null; error_verdict_json: string | null;
   session_key: string; /** NULL이면 세션을 기록하기 전의 결과 */ session_name: string | null; session_memo: string | null;
   /** 인증 헤더의 이름 목록. NULL이면 기록하기 전의 결과 */ header_names_json: string | null;
+  chaos_report_json: string | null;
 }
 export const tagOf = (r: Pick<ResultRecord, 'session_key' | 'session_name' | 'session_memo'>): SessionTag => ({ key: r.session_key, name: r.session_name, memo: r.session_memo });
 export interface CacheRow { case_id: number; viewport: ViewportKind; format_version: number; spec_hash: string; steps_json: string; updated_at: number }
@@ -202,6 +217,8 @@ export interface CacheRow { case_id: number; viewport: ViewportKind; format_vers
 export interface HealRow { run_rules: string | null; result_id: number; format_version: number; spec_hash: string; base_steps_json: string; steps_json: string; created_at: number }
 
 export const ENV_ORDER = 'sort, id';
+/** 일반 실행 t. 엣지케이스 공격은 일부러 나쁜 상황을 만든 것이라 회귀 기준과 집계에 쓰지 않는다. */
+export const REGULAR = 't.chaos_config_json IS NULL';
 /** 취소되었거나 실행 중인 기록은 비교 기준이 되지 않는다. */
 export const COMPLETED = `b.status NOT IN ('running', 'cancelled')`;
 /**
@@ -211,7 +228,7 @@ export const COMPLETED = `b.status NOT IN ('running', 'cancelled')`;
 export const AUTO_BASELINE = `(
   SELECT b.id FROM run_results b JOIN test_runs t ON t.id = b.run_id
   WHERE b.case_id = r.case_id AND b.viewport = r.viewport AND b.session_key = r.session_key AND ${COMPLETED} AND b.run_id < r.run_id
-    AND t.site_id = cur.site_id AND t.env_key = cur.env_key AND t.status <> 'running' ORDER BY b.id DESC LIMIT 1)`;
+    AND t.site_id = cur.site_id AND t.env_key = cur.env_key AND t.status <> 'running' AND ${REGULAR} ORDER BY b.id DESC LIMIT 1)`;
 /** 직접 고른 실행의 같은 케이스·세션·뷰포트. 고를 수 있는 실행인지는 먼저 확인한다. */
 export const CHOSEN_BASELINE = `(
-  SELECT b.id FROM run_results b WHERE b.run_id = :chosen AND b.case_id = r.case_id AND b.viewport = r.viewport AND b.session_key = r.session_key AND ${COMPLETED} ORDER BY b.id DESC LIMIT 1)`;
+  SELECT b.id FROM run_results b JOIN test_runs t ON t.id = b.run_id WHERE b.run_id = :chosen AND ${REGULAR} AND b.case_id = r.case_id AND b.viewport = r.viewport AND b.session_key = r.session_key AND ${COMPLETED} ORDER BY b.id DESC LIMIT 1)`;

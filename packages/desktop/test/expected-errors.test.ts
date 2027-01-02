@@ -205,7 +205,7 @@ describe('v5 마이그레이션', () => {
       store.close();
       raw((d) => d.pragma('user_version = 4'));
       store = new Store(file, () => null);
-      expect([version(), view(s.id).expectedErrors, store.getResult(resultId).errorVerdict?.missing]).toEqual([7, [deny], ['x']]);
+      expect([version(), view(s.id).expectedErrors, store.getResult(resultId).errorVerdict?.missing]).toEqual([8, [deny], ['x']]);
     }
   });
   it('도중에 실패하면 열도 버전도 바뀌지 않고, 고친 뒤 다시 적용된다', () => {
@@ -218,7 +218,7 @@ describe('v5 마이그레이션', () => {
       expect([columns('test_cases').includes('expected_errors_json'), db.raw.pragma('user_version', { simple: true })]).toEqual([false, 4]);
       db.raw.exec('ALTER TABLE moved RENAME TO run_results');
       migrate(db);
-      expect([columns('test_cases').includes('expected_errors_json'), columns('run_results').includes('error_verdict_json'), db.raw.pragma('user_version', { simple: true })]).toEqual([true, true, 7]);
+      expect([columns('test_cases').includes('expected_errors_json'), columns('run_results').includes('error_verdict_json'), db.raw.pragma('user_version', { simple: true })]).toEqual([true, true, 8]);
     } finally { db.close(); }
     store = new Store(file, () => null);
   });

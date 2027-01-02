@@ -4,6 +4,7 @@ export * from './spec.js';
 export * from './crawler.js';
 export * from './draft.js';
 export * from './runner.js';
+export * from './chaos.js';
 export { CACHE_VERSION, fromRelativePath, isAssertion, isFirstScreenOnly, matchesUrl, parseCaseCache, specHash, toRelativePath, usableCache } from './cache.js';
 export { describeLocator } from './locatorText.js';
 export * from './errorCollector.js';

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isFreeCacheResult, matchesFilter, type ComparisonView, type Diagnostic, type ErrorVerdict, type ResultDetail, type ResultFilter, type ResultRow, type RunView } from '../../../shared/api';
-import { ChangeTag, ContextTags, Delta, ExpectedTag, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
+import { ChangeTag, ChaosTag, ContextTags, Delta, ExpectedTag, ModeTag, Pill, ResultBadge, ReviewTag, STATUS } from '../components/Badges';
+import { ChaosBanner, ChaosCard } from '../components/ChaosReport';
 import { BaselinePicker, ResultLanes, StepShots } from '../components/Compare';
 import { HealReview } from '../components/HealReview';
 import { StepList } from '../components/StepList';
@@ -9,7 +10,7 @@ import { ago, formatDateTime, Header, seconds, VIEWPORT_LABEL, VIEWPORT_SHORT } 
 
 const isNetwork = (d: Diagnostic) => d.kind === 'http' || d.kind === 'network' || d.kind === 'slow';
 const isSoft = (d: Diagnostic) => d.kind === 'slow' || !d.firstParty || !!d.expected || !!d.exempt;
-const EXEMPT: Record<NonNullable<Diagnostic['exempt']>, string> = { browser_message: '브라우저가 남긴 문구 · 판정 제외', auto_request: '브라우저 자동 요청 · 판정 제외' };
+const EXEMPT: Record<NonNullable<Diagnostic['exempt']>, string> = { browser_message: '브라우저가 남긴 문구 · 판정 제외', auto_request: '브라우저 자동 요청 · 판정 제외', chaos_injected: '공격이 주입한 응답 · 판정 제외' };
 
 /** fresh: 비교 기준에 없던 오류인지. 비교하지 않았거나 비교 대상이 아니면 undefined. */
 function LogLine({ d, fresh, action }: { d: Diagnostic; fresh: boolean | undefined; action: ReactNode }) {
@@ -36,7 +37,7 @@ function ExpectButton({ result, index }: { result: ResultDetail; index: number }
   const expectError = useStore((s) => s.expectError);
   const [busy, setBusy] = useState(false);
   const d = result.diagnostics[index]!;
-  if (result.caseId === null || d.expected || d.exempt || !d.firstParty || d.kind === 'slow' || d.kind === 'network') return null;
+  if (result.chaos || result.caseId === null || d.expected || d.exempt || !d.firstParty || d.kind === 'slow' || d.kind === 'network') return null;
   if (result.registered.includes(index)) return <span className="shrink-0 py-[5px] font-sans" title="다시 실행하면 적용됩니다.">✓ 예상 오류로 등록됨</span>;
   return (
     <button type="button" className="btn btn-sm shrink-0 font-sans" aria-label={`예상 오류로 추가: ${d.message}`} disabled={running || busy} title={running ? '실행이 끝난 뒤 추가할 수 있습니다.' : '이 오류가 나도 실패로 보지 않도록 케이스에 등록합니다.'}
@@ -120,6 +121,7 @@ function Detail({ result, run, comparison, wide }: { result: ResultDetail; run: 
       <div className="mb-2"><ContextTags env={run.envName} session={result.session} headerNames={result.headerNames} /></div>
       <p className="mb-2 text-[11px] break-words select-text">인증 헤더: {result.headerNames === null ? '기록 없음' : result.headerNames.length ? <span className="font-mono break-all">{result.headerNames.join(', ')}</span> : '없음'}</p>
       <div className="mb-3"><ResultLanes result={result} run={run} comparison={comparison} /></div>
+      {result.chaos && <ChaosCard result={result} chaos={result.chaos} />}
       {result.errorVerdict && <VerdictNote verdict={result.errorVerdict} />}
       {result.damaged && <p className="mb-3 text-xs">저장된 기록 일부를 읽을 수 없어 그 부분을 빼고 보여 줍니다.</p>}
 
@@ -197,11 +199,12 @@ function RunReport({ result, run, comparison }: { result: ResultDetail; run: Run
       <div role="group" aria-label="이 실행의 환경과 세션" className="-mt-2 mb-3 flex flex-wrap items-center gap-1">
         {sessions.map((r, i) => <ContextTags key={i} {...(i === 0 ? { env: run.envName } : {})} session={r.session} headerNames={r.headerNames} />)}
       </div>
-      <section aria-label="필터와 비교 기준" className="card mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 text-xs">
+      {run.chaos && <ChaosBanner run={run} config={run.chaos.config} />}
+      <section aria-label={run.chaos ? '필터' : '필터와 비교 기준'} className="card mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 p-2.5 text-xs">
         <div role="group" aria-label="케이스 필터" className="flex flex-wrap gap-1.5">
-          {FILTERS.map(([f, label]) => <button key={f} className="chip" aria-pressed={filter === f} onClick={() => useStore.setState({ filter: f })}>{label} ({matching(f).length})</button>)}
+          {FILTERS.filter(([f]) => !run.chaos || f === 'all' || f === 'failed').map(([f, label]) => <button key={f} className="chip" aria-pressed={filter === f} onClick={() => useStore.setState({ filter: f })}>{run.chaos && f === 'failed' ? '통과하지 못함' : label} ({matching(f).length})</button>)}
         </div>
-        {comparison && <BaselinePicker comparison={comparison} />}
+        {comparison && !run.chaos && <BaselinePicker comparison={comparison} />}
       </section>
       {rows.length === 0 ? (
         <div role="status" className="card p-8 text-center text-xs">
@@ -245,7 +248,7 @@ export function Report() {
             <li key={r.id}>
               <button disabled={!target} className={`mb-1 flex w-full items-center justify-between rounded-md border border-line px-3 py-2 text-left text-xs hover:bg-hover ${resultRun?.id === r.id ? 'bg-info-soft' : ''}`} onClick={() => target && void openResult(target.id)}>
                 <span className="min-w-0 break-words">{r.siteName} <span className="text-dim">· {r.envName} · {formatDateTime(r.startedAt)}{r.status === 'cancelled' && ' · 중단됨'}</span></span>
-                <Pill tone={r.results.length && passed === r.results.length ? 'ok' : 'err'}>{passed}/{r.results.length} 통과</Pill>
+                <span className="flex shrink-0 items-center gap-1.5">{r.chaos && <ChaosTag config={r.chaos.config} />}<Pill tone={r.results.length && passed === r.results.length ? 'ok' : 'err'}>{passed}/{r.results.length} 통과</Pill></span>
               </button>
             </li>
           );
