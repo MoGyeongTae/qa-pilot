@@ -36,3 +36,7 @@ export const kinds = (r: CaseRunResult) => [...new Set(r.chaos!.findings.map((f)
 /** 목록을 불러오는 화면. fail은 응답이 실패했을 때, before는 부르기 전에 하는 일 */
 export const list = (fail: string, before = '') => `<div id="root"><h1>목록</h1><div id="out"></div></div><script>${before};
   fetch('/api/items').then(async (r) => { if (!r.ok) { ${fail}; return; } out.textContent = '상품 ' + (await r.json())[0]; });</script>`;
+/** 누르면 잠그고 저장하는 버튼. after는 응답(r)을 받은 뒤에 하는 일이다. */
+export const save = (after: string, busy = '저장 중...', idle = '저장') => `<h1>문서</h1><button id="b">${idle}</button><p id="out"></p><script>
+  const free = () => { b.disabled = false; b.textContent = '${idle}'; };
+  b.onclick = async () => { b.disabled = true; b.textContent = '${busy}'; let r = await fetch('/api/save', { method: 'POST', body: '1' }); ${after} };</script>`;

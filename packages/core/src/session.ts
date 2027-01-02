@@ -6,7 +6,7 @@ import { AbortedError, abortReason, raceTimeout, sleep, withAbort } from './abor
 import { HeaderGate, headerSecrets, replaceSecrets, type ExtraHeaders } from './authHeaders.js';
 import { judgeChaos, MAX_CHAOS_ITEMS, parseChaosConfig, type ChaosConfig, type ChaosFinding, type ChaosReport, type ResolvedChaos } from './chaos.js';
 import { ChaosAttack } from './chaosAttack.js';
-import { SCREEN_MESSAGES, screenState, watchScreen } from './chaosProbe.js';
+import { SCREEN_MESSAGES, screenState, watchButtons, watchScreen } from './chaosProbe.js';
 import { contextOptions, guardNavigation, launchBrowser, newContext, settle } from './browser.js';
 import { ErrorCollector, isHardError, type ErrorPolicy } from './errorCollector.js';
 import { describeRule } from './expectedErrors.js';
@@ -145,7 +145,7 @@ export abstract class CaseSession<O extends SessionOptions> {
       outcome = await this.drive();
       applied = this.attack?.applied ?? 0;
       if (this.attack) {
-        if (applied && !this.signal.aborted) checked = await this.examine();
+        if ((applied || this.attack.strayed) && !this.signal.aborted) checked = await this.examine();
       } else if (outcome.status === 'passed') await this.awaitRequired();
     } catch (e) {
       const reason = this.signal.aborted ? abortReason(this.signal) : e;
@@ -205,11 +205,14 @@ export abstract class CaseSession<O extends SessionOptions> {
       const url = this.page.url();
       // 같은 주소로 바로 이동하면 해시만 있는 주소는 다시 열리지 않는다. 폼을 다시 보내지 않도록 새로 고침 대신 GET으로 연다.
       const opened = await withAbort(this.go(this.page, async () => { await this.page.goto('about:blank'); await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 }); }).then(() => true, () => false), this.signal);
-      const usual = opened ? (await watch()).problem : null;
-      if (!opened) notes.push(`${SCREEN_MESSAGES[seen.problem]} 공격 없이 다시 열지 못해 결함으로 세지 않았습니다.`);
-      else if (usual) notes.push(`${SCREEN_MESSAGES[seen.problem]} 공격 없이 다시 열어도 같아 결함으로 세지 않았습니다.`);
+      const again = opened ? await watch() : null;
+      // 서버에 남은 상태라 다시 열어도 같은 버튼이 잠겨 있으면 끝나지 않은 것이 아니다.
+      const usual = again && (again.problem ?? (seen.locked !== undefined && again.last.busy?.includes(seen.locked)));
+      const message = seen.locked === undefined ? SCREEN_MESSAGES[seen.problem] : `버튼이 "${seen.locked}" 상태로 잠긴 채 풀리지 않습니다(무한 로딩).`;
+      if (!opened) notes.push(`${message} 공격 없이 다시 열지 못해 결함으로 세지 않았습니다.`);
+      else if (usual) notes.push(`${message} 공격 없이 다시 열어도 같아 결함으로 세지 않았습니다.`);
       else {
-        finding = { kind: seen.problem, stepIndex: step.index, message: SCREEN_MESSAGES[seen.problem] };
+        finding = { kind: seen.problem, stepIndex: step.index, message };
         step.status = 'error';
         step.error = finding.message;
       }
@@ -227,14 +230,14 @@ export abstract class CaseSession<O extends SessionOptions> {
       ...(checked?.finding ? [checked.finding] : []),
     ];
     const last = this.steps.findLast((s) => s.status === 'error') ?? this.steps.at(-1);
-    const judged = judgeChaos({ config: chaos, status: outcome.status, summary: outcome.summary, failedStep: outcome.failedStep ?? last?.index ?? 0, byAi: this.mode === 'ai', applied, skipped: attack.skipped, findings });
+    const judged = judgeChaos({ config: chaos, status: outcome.status, summary: outcome.summary, failedStep: outcome.failedStep ?? last?.index ?? 0, byAi: this.mode === 'ai', applied, pressed: attack.pressed, skipped: attack.skipped, findings });
     const clean = (s: string) => truncate(this.scrub(s), 400);
-    const notes = [...(checked?.notes ?? []), ...(attack.similar ? [`같은 주소로 본문만 다른 변경 요청이 클릭마다 나간 것이 ${attack.similar}건 있습니다. 시각이나 요청마다 바뀌는 값이 들어 있으면 중복일 수 있으니 확인해 주세요.`] : [])];
+    const notes = [...(checked?.notes ?? []), ...(attack.logs.size ? [`로그나 통계 수집으로 보이는 요청이 클릭마다 나갔지만 결함으로 세지 않았습니다: ${[...attack.logs].slice(0, 5).join(', ')}. 실제 데이터를 바꾸는 요청이면 중복입니다.`] : []), ...(attack.similar ? [`같은 주소로 본문만 다른 변경 요청이 클릭마다 나간 것이 ${attack.similar}건 있습니다. 시각이나 요청마다 바뀌는 값이 들어 있으면 중복일 수 있으니 확인해 주세요.`] : [])];
     return {
       outcome: { ...outcome, status: judged.status, summary: judged.summary },
       report: {
         // 화면을 지켜보는 동안 다시 시도한 요청에 주입한 것까지 센다.
-        verdict: judged.verdict, applied: applied && attack.applied, findings: judged.findings.slice(0, MAX_CHAOS_ITEMS).map((f) => ({ ...f, message: clean(f.message) })), findingCount: judged.findings.length,
+        verdict: judged.verdict, applied: applied && attack.applied, pressed: attack.pressed, findings: judged.findings.slice(0, MAX_CHAOS_ITEMS).map((f) => ({ ...f, message: clean(f.message) })), findingCount: judged.findings.length,
         clicks: attack.clicks, clickCount: attack.clickCount, duplicates: attack.duplicates, duplicateCount: attack.duplicateCount, requests: attack.requests,
         errorNoticeDetected: checked?.notice ?? false, notes: notes.map(clean),
       },
@@ -273,6 +276,7 @@ export abstract class CaseSession<O extends SessionOptions> {
     this.context.setDefaultTimeout(this.patience);
     // 나중에 등록한 처리기부터 불리므로, 먼저 등록해 헤더와 이동 제한의 판단이 끝난 뒤에 공격한다.
     await this.attack?.attach(browser, this.context);
+    if (this.attack) await watchButtons(this.context);
     await this.gate?.attach(this.context);
     await guardNavigation(this.context, this.allowed, (url) => this.blockedUrls.push(url));
     this.collector.attach(this.context);

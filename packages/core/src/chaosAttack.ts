@@ -25,10 +25,17 @@ function pathOf(url: string, scrub: (text: string) => string): string {
 
 // ── 중복 요청 ──
 /** 본문의 해시는 비교에만 쓰고 기록하지 않는다. 짧은 본문은 해시로도 되찾을 수 있다. */
-interface Sent { request: Request; key: string; route: string; idempotency: string | undefined; step: number; start: number; end?: number; failed?: boolean }
+interface Sent { request: Request; key: string; route: string; idempotency: string | undefined; logging: boolean; step: number; start: number; end?: number; failed?: boolean }
 const MUTATION = /^(POST|PUT|PATCH|DELETE)$/;
 /** 조회에 쓰는 POST로 보는 경로의 끝 */
 const LOOKUP = /\/(_?search|suggest|autocomplete)\/?$/i;
+
+/**
+ * 로그나 통계 수집으로 보는 경로. 마지막 구간 전체가 이 낱말일 때만이고 POST만 본다(`/api/login`, `/api/blog`, `/events`는 아니다).
+ * 클릭마다 보내는 것이 정상이라 중복 결함으로 세지 않고 알리기만 한다.
+ */
+const LOGGING = /\/(logs?|track|tracking|analytics|telemetry|collect|beacon|metrics)\/?$/i;
+export const isLogging = (method: string, path: string): boolean => method === 'POST' && LOGGING.test(path);
 
 /** GraphQL 조회인지. 본문에 쿼리가 없고 id만 보내면 조회인지 변경인지 알 수 없어 변경으로 세지 않는다. */
 export function isGraphqlRead(path: string, body: string): boolean {
@@ -155,10 +162,16 @@ export class ChaosAttack {
   readonly clicks: ChaosClick[] = [];
   clickCount = 0;
   skipped = 0;
+  /** 공격으로 센 것 중 실제로 두 번 누른 수 */
+  pressed = 0;
+  /** 화면만 옮겨 공격으로 세지 않았지만 두 번 누르기는 했는지 */
+  strayed = false;
   readonly duplicates: ChaosDuplicate[] = [];
   duplicateCount = 0;
   /** 본문이 조금 다른 같은 주소의 변경 요청이 두 클릭에서 하나씩 나간 수 */
   similar = 0;
+  /** 클릭마다 나간 로그 수집 요청의 이름 */
+  readonly logs = new Set<string>();
   private on = true;
   private firstUsed = false;
   private cdp: CDPSession | undefined;
@@ -277,13 +290,14 @@ export class ChaosAttack {
     const route = `${r.method()} ${origin}${pathname}`;
     const key = `${route} ${bodyHash(body, headers['content-type'])}`;
     if (!this.clicking) return void this.background.set(key, (this.background.get(key) ?? 0) + 1);
-    this.sent.push({ request: r, key, route, idempotency: headers['idempotency-key'] ?? headers['x-idempotency-key'], step: this.o.stepIndex(), start: Date.now() });
+    this.sent.push({ request: r, key, route, idempotency: headers['idempotency-key'] ?? headers['x-idempotency-key'], logging: isLogging(r.method(), pathname), step: this.o.stepIndex(), start: Date.now() });
   }
 
   private record(click: ChaosClick): void {
     this.clickCount++;
     if (click.outcome === 'skipped') this.skipped++;
     else this.strike();
+    if (click.outcome === 'clicked') this.pressed++;
     if (this.clicks.length < MAX_CHAOS_ITEMS) this.clicks.push(click);
   }
 
@@ -301,6 +315,8 @@ export class ChaosAttack {
     }
     const armed = await element.evaluateHandle(arm, config.intervalMs);
     const began = Date.now();
+    const page = target.page();
+    const url = page.url();
     const gone = (): Pushed => ({ outcome: 'navigated' });
     const first = armed.evaluate((a) => a.first).catch(() => undefined);
     const result = armed.evaluate((a) => a.result).catch(gone);
@@ -321,9 +337,19 @@ export class ChaosAttack {
       }
       const pushed = await raceTimeout(result, config.intervalMs + 3000, gone(), signal);
       const at = late ?? began;
+      if (pushed.outcome === 'clicked') await sleep(Math.max(0, at + config.windowMs - Date.now()), signal);
+      const moved = () => pushed.outcome === 'navigated' || page.url() !== url;
+      const changed = () => this.sent.some((s) => !s.logging);
+      // 화면을 먼저 옮기고 요청을 보내는 앱이 있어 조금 더 본다.
+      if (moved() && !changed()) await sleep(300, signal);
+      const interval = pushed.ms !== undefined ? { intervalMs: pushed.ms } : {};
+      // 링크처럼 화면만 옮기는 클릭은 막은 것이 아니라 중복될 것이 없는 클릭이다. 이동이 얼마나 빨랐는지에 따라 판정이 달라지면 안 된다.
+      const harmless = moved() && !changed();
       // 2차 클릭의 결과를 받기 전에 난 오류도 공격 뒤의 것이다.
-      this.startedAt ??= at;
-      this.record({ stepIndex, outcome: pushed.outcome, ...(pushed.ms !== undefined ? { intervalMs: pushed.ms } : {}) });
+      if (!harmless || pushed.outcome === 'clicked') this.startedAt ??= at;
+      if (harmless) this.strayed ||= pushed.outcome === 'clicked';
+      if (harmless) this.record({ stepIndex, outcome: 'skipped', ...interval, reason: '변경 요청 없이 화면만 옮기는 클릭이라 중복될 것이 없습니다.' });
+      else this.record({ stepIndex, outcome: pushed.outcome, ...interval });
       if (pushed.outcome !== 'clicked' && pushed.outcome !== 'navigated') return;
       await sleep(Math.max(0, at + config.windowMs - Date.now()), signal);
       this.findDuplicates({ first: at, second: pushed.at ?? at + config.intervalMs }, at + config.windowMs, stepIndex);
@@ -341,10 +367,16 @@ export class ChaosAttack {
       // 같은 멱등 키를 보냈으면 서버가 한 번만 처리할 수 있다.
       const keys = new Set(group.map((s) => s.idempotency));
       if ((keys.size === 1 && !keys.has(undefined)) || !causedByClicks(group, times)) continue;
+      if (group[0]!.logging) continue;
       this.duplicateCount++;
       const { request } = group[0]!;
       if (this.duplicates.length < MAX_CHAOS_ITEMS) this.duplicates.push({ stepIndex, method: request.method(), path: pathOf(request.url(), this.o.scrub), count: group.length, intervalMs: Math.round(times.second - times.first) });
     }
-    for (const group of groups('route')) if (new Set(group.map((s) => s.key)).size === group.length && causedByClicks(group, times)) this.similar++;
+    for (const group of groups('route')) {
+      if (group[0]!.logging) {
+        const { request } = group[0]!;
+        if (causedByClicks(group, times)) this.logs.add(`${request.method()} ${pathOf(request.url(), this.o.scrub)}`);
+      } else if (new Set(group.map((s) => s.key)).size === group.length && causedByClicks(group, times)) this.similar++;
+    }
   }
 }

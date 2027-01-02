@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { describeChaos, judgeChaos, parseChaosConfig, runCase, type ChaosConfig, type ChaosEvidence } from '../src/index.js';
-import { bodyHash, causedByClicks, isGraphqlRead } from '../src/chaosAttack.js';
+import { bodyHash, causedByClicks, isGraphqlRead, isLogging } from '../src/chaosAttack.js';
 import { PROBE, watchScreen } from '../src/chaosProbe.js';
 import { base, goto, kinds, see, show, sites } from './chaos-helpers.js';
 import { banned, passWith, text } from './cache-helpers.js';
@@ -27,7 +27,7 @@ describe('설정', () => {
 });
 
 describe('판정', () => {
-  const e = (o: Partial<ChaosEvidence>): ChaosEvidence => ({ config: { mode: 'api_delay', delayMs: 3000, target: 'all_api' }, status: 'passed', summary: '요약', failedStep: 2, byAi: false, applied: 1, skipped: 0, findings: [], ...o });
+  const e = (o: Partial<ChaosEvidence>): ChaosEvidence => ({ config: { mode: 'api_delay', delayMs: 3000, target: 'all_api' }, status: 'passed', summary: '요약', failedStep: 2, byAi: false, applied: 1, pressed: 1, skipped: 0, findings: [], ...o });
   const error = { mode: 'api_error', statusCode: 500, target: 'all_api' } as const;
   const dbl = { mode: 'double_click', intervalMs: 80, windowMs: 1500 } as const;
   it.each<[string, Partial<ChaosEvidence>, string, string]>([
@@ -47,6 +47,25 @@ describe('판정', () => {
     ['더블클릭 뒤 스텝 실패', { config: dbl, status: 'failed' }, 'inconclusive', 'blocked'],
   ])('%s', (_n, o, verdict, status) => { expect(judgeChaos(e(o))).toMatchObject({ verdict, status }); });
 });
+
+describe('더블클릭의 요약은 두 번 누른 수와 막은 수를 나눈다', () => {
+  const sum = (o: Partial<ChaosEvidence>) => judgeChaos({ config: { mode: 'double_click', intervalMs: 80, windowMs: 1500 }, status: 'passed', summary: '', failedStep: 0, byAi: false, applied: 0, pressed: 0, skipped: 0, findings: [], ...o });
+  it('모두 막았으면 눌렀다고 쓰지 않는다', () => {
+    expect(sum({ applied: 2 }).summary).toMatch(/^2차 클릭 2번을 화면이 모두 막았고 중복/);
+    expect(sum({ applied: 3, pressed: 2 }).summary).toMatch(/^클릭 2번을 연달아 눌렀고 1번은 화면이 2차 클릭을 막았지만 중복/);
+    expect(sum({ applied: 1, pressed: 1 }).summary).toMatch(/^클릭 1번을 연달아 눌렀지만 중복/);
+    expect(sum({ applied: 1, findings: [{ kind: 'pageerror', stepIndex: 1, message: 'x' }] }).summary).toMatch(/^2차 클릭 1번을 화면이 모두 막았지만 결함이/);
+  });
+  it('화면만 옮기는 클릭에서 난 결함은 공격한 수가 0이어도 남긴다', () => {
+    expect(sum({ skipped: 1 })).toMatchObject({ verdict: 'not_applied', status: 'blocked' });
+    expect(sum({ skipped: 1, findings: [{ kind: 'pageerror', stepIndex: 1, message: 'x' }] })).toMatchObject({ verdict: 'defect', summary: expect.stringMatching(/^화면을 옮기는 클릭을 연달아 눌렀더니/) });
+  });
+});
+
+it.each([
+  ['POST', '/api/log', true], ['POST', '/logs/', true], ['POST', '/v1/track', true], ['POST', '/g/collect', true], ['POST', '/rum/metrics', true],
+  ['POST', '/api/login', false], ['POST', '/api/blog', false], ['POST', '/events', false], ['POST', '/api/logs/1', false], ['POST', '/api/catalog', false], ['POST', '/api/log-book', false], ['DELETE', '/api/log', false], ['PUT', '/api/metrics', false],
+])('로그 수집으로 보는 경로: %s %s → %s', (method, path, expected) => { expect(isLogging(method, path)).toBe(expected); });
 
 describe('중복 요청을 가르는 규칙', () => {
   const t = { first: 1000, second: 1080 };

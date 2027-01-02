@@ -26,7 +26,9 @@ describe('더블클릭: 중복 요청', () => {
   ])('%s', async (_name, guard, outcome) => {
     show(order(guard));
     const r = await strike(dbl, [click('주문하기'), see('주문 완료')]);
-    expect(r).toMatchObject({ status: 'passed', chaos: { verdict: 'resilient', applied: 1, duplicateCount: 0, clicks: [{ stepIndex: 2, outcome }] } });
+    const pressed = outcome === 'clicked' ? 1 : 0;
+    expect(r.summary).toMatch(pressed ? /^클릭 1번을 연달아 눌렀지만/ : /^2차 클릭 1번을 화면이 모두 막았고/);
+    expect(r).toMatchObject({ status: 'passed', chaos: { verdict: 'resilient', applied: 1, pressed, duplicateCount: 0, clicks: [{ stepIndex: 2, outcome }] } });
     expect(posts().length).toBeLessThanOrEqual(1);
   });
   it('첫 요청이 끝나기를 기다렸다가 다시 보내도 중복이다', async () => {
@@ -115,9 +117,40 @@ describe('더블클릭: 그 밖의 판정', () => {
     expect(r).toMatchObject({ status: 'blocked', chaos: { verdict: 'unrelated', findings: [] } });
     expect(r.diagnostics.some((d) => d.kind === 'pageerror')).toBe(true);
   });
-  it('클릭하자마자 이동하면 막은 것으로 보고, 본문과 해시는 어디에도 남기지 않는다', async () => {
-    show('<a href="/next">다음 화면</a>', (req, res) => req.url === '/next' && (res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }), res.end('도착'), true));
-    expect(await strike(dbl, [click('다음 화면', 'link'), see('도착')])).toMatchObject({ status: 'passed', chaos: { clicks: [{ outcome: 'navigated' }] } });
+  const pageAt = (path: string, body: string, ms = 0): typeof app.api => (req, res) => req.url === path && (setTimeout(() => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(body); }, ms), true);
+  it.each([
+    ['바로 열리는 링크', '<a href="/next">다음</a>', 0],
+    ['늦게 열려 두 번 눌리는 링크', '<a href="/next">다음</a>', 500],
+    ['주소만 바꾸는 SPA 링크', `<a href="/next">다음</a><script>document.querySelector('a').onclick = (e) => { e.preventDefault(); history.pushState(0, '', '/next'); document.body.innerHTML = '도착'; };</script>`, 0],
+    ['조회 폼', '<form action="/next"><button>다음</button></form>', 0],
+    ['로그만 보내는 링크', `<a href="/next" onclick="fetch('/api/log', { method: 'POST', body: '{}', keepalive: true })">다음</a>`, 300],
+  ])('%s만 누르면 검증 불가로 끝내고 이유를 남긴다', async (name, page, ms) => {
+    show(page, (req, res, body) => (req.url === '/next?' ? pageAt('/next?', '도착')(req, res, body) : pageAt('/next', '도착', ms)(req, res, body)));
+    const r = await strike(dbl, [click('다음', name === '조회 폼' ? 'button' : 'link'), see('도착')]);
+    expect(r, r.summary).toMatchObject({ status: 'blocked', chaos: { verdict: 'not_applied', applied: 0, pressed: 0, clicks: [{ outcome: 'skipped' }] } });
+    expect(r.chaos.clicks[0]!.reason).toContain('화면만 옮기는');
+  });
+  it('변경 요청을 보내고 이동한 것은 막은 것이고, 옮겨 간 화면의 예외는 링크 클릭의 결함이 아니다', async () => {
+    show(`<button id="b">저장</button><script>b.onclick = async () => { b.style.pointerEvents = 'none'; b.disabled = true; await fetch('/api/save', { method: 'POST', body: '1' }); location.href = '/next'; };</script>`, pageAt('/next', '도착'));
+    expect(await strike(dbl, [click('저장'), see('도착')])).toMatchObject({ status: 'passed', chaos: { applied: 1, pressed: 0 } });
+    show('<form method="post" action="/next"><button>저장</button></form>', pageAt('/next', '도착'));
+    const form = await strike(dbl, [click('저장'), see('도착')]);
+    expect(form.chaos.clicks[0]!.outcome).not.toBe('skipped');
+    expect(form.chaos.applied).toBe(1);
+    show('<a href="/next">다음</a>', pageAt('/next', "도착<script>throw new Error('원래 나는 예외')</script>"));
+    expect(await strike(dbl, [click('다음', 'link'), see('도착')])).toMatchObject({ status: 'blocked', chaos: { verdict: 'not_applied', findings: [] } });
+  }, 60_000);
+  it('클릭마다 보내는 로그는 결함으로 세지 않고 알린다. 함께 나간 중복 주문은 센다', async () => {
+    const both = (guard: string) => `<button id="b">주문하기</button><p id="out"></p><script>b.onclick = async () => { fetch('/api/log', { method: 'POST', body: '{"event":"click"}' }); ${guard}; await fetch('/api/order', { method: 'POST', body: '1' }); out.textContent = '주문 완료'; };</script>`;
+    show(both('if (window.busy) return; window.busy = true'));
+    const ok = await strike(dbl, [click('주문하기'), see('주문 완료')]);
+    expect(ok).toMatchObject({ status: 'passed', chaos: { verdict: 'resilient', duplicateCount: 0 } });
+    expect(ok.chaos.notes.join()).toContain('POST /api/log');
+    expect(posts().map((s) => s.url).sort()).toEqual(['/api/log', '/api/log', '/api/order']);
+    show(both(''));
+    expect((await strike(dbl, [click('주문하기'), see('주문 완료')])).chaos.duplicates).toMatchObject([{ path: '/api/order' }]);
+  }, 60_000);
+  it('본문과 해시는 어디에도 남기지 않는다', async () => {
     show(order('', "{ method: 'POST', body: 'PRIVATE-BODY' }"));
     const text = JSON.stringify(await strike(dbl, [click('주문하기'), see('주문 완료')]));
     expect(text).not.toContain('PRIVATE-BODY');
