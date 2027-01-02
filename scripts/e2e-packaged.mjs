@@ -45,8 +45,8 @@ const check = (label, prepare) => {
     const info = await t.app.evaluate(({ app, BrowserWindow }) => ({ packaged: app.isPackaged, name: app.getName(), version: app.getVersion(), userData: app.getPath('userData'), session: app.getPath('sessionData'), path: app.getAppPath(), title: BrowserWindow.getAllWindows()[0].getTitle() }));
     assert.deepEqual([info.packaged, info.name, info.version, info.userData, info.session, info.title], [true, 'QA Pilot', version, dataDir, dataDir, 'QA Pilot']);
     assert.ok(info.path.endsWith('app.asar') && info.path.startsWith(root) === Boolean(place.dir), info.path);
-    assert.equal(t.db((d) => d.prepare('PRAGMA user_version').get().user_version), 7);
-    ok(`기동 ${(started / 1000).toFixed(1)}초, 타이틀바 v${version}, SQLite v7 생성, 데이터는 지정한 폴더`);
+    assert.equal(t.db((d) => d.prepare('PRAGMA user_version').get().user_version), 8);
+    ok(`기동 ${(started / 1000).toFixed(1)}초, 타이틀바 v${version}, SQLite v8 생성, 데이터는 지정한 폴더`);
 
     // 2. API 키 저장 → 스캔 → 실행
     await nav(/설정/);

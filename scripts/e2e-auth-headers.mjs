@@ -99,7 +99,7 @@ flows.push(e2e({ name: 'auth-headers', label: '실행', calm: true }, async (t) 
 
   // 1. 옮긴 DB와 비로그인
   await nav(/내 가게/);
-  assert.equal(t.db((d) => d.prepare('PRAGMA user_version').get().user_version), 7);
+  assert.equal(t.db((d) => d.prepare('PRAGMA user_version').get().user_version), 8);
   assert.equal(await qa(async () => (await window.qa.getResult({ resultId: 1 })).headerNames), null);
   const guest = await run([2]);
   assert.deepEqual(guest.results.map((r) => [r.status, r.headerNames]), [['failed', []]], '헤더가 없으면 401이라 실패해야 한다');
