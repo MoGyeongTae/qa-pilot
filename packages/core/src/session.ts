@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { AbortedError, abortReason, raceTimeout, sleep, withAbort } from './abort.js';
 import { HeaderGate, headerSecrets, replaceSecrets, type ExtraHeaders } from './authHeaders.js';
+import { judgeChaos, MAX_CHAOS_ITEMS, parseChaosConfig, type ChaosConfig, type ChaosFinding, type ChaosReport, type ResolvedChaos } from './chaos.js';
+import { ChaosAttack } from './chaosAttack.js';
+import { SCREEN_MESSAGES, screenState, watchScreen } from './chaosProbe.js';
 import { contextOptions, guardNavigation, launchBrowser, newContext, settle } from './browser.js';
 import { ErrorCollector, isHardError, type ErrorPolicy } from './errorCollector.js';
 import { describeRule } from './expectedErrors.js';
@@ -11,7 +14,7 @@ import type { LlmProvider, LlmRequest, LlmResponse } from './llm/index.js';
 import { textVisible } from './locator.js';
 import { MASK, redactUrl, truncate } from './redact.js';
 import type { StorageState } from './storageState.js';
-import type { CachedAction, CaseRunResult, ErrorVerdict, ExecutionMode, ExpectedErrorRule, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
+import type { CachedAction, CaseRunResult, Diagnostic, ErrorVerdict, ExecutionMode, ExpectedErrorRule, QaCase, StepAction, StepRecord, ViewportKind } from './types.js';
 import { hostKey, isAllowedUrl } from './url.js';
 
 /** 오류 판정 기준(failOn…)은 정하지 않으면 DEFAULT_ERROR_POLICY를 따른다. */
@@ -41,6 +44,9 @@ export interface SessionOptions extends Partial<ErrorPolicy> {
   /** 저장된 키처럼 기록과 캐시에 남으면 안 되는 값. */
   secrets?: string[];
   signal?: AbortSignal;
+  /** 엣지케이스 공격. 운영 환경이 아니라고 production: false로 밝힌 경우에만 실행한다. 오류 기준과 예상 오류 규칙은 쓰지 않는다. */
+  chaos?: ChaosConfig;
+  production?: boolean;
   onStep?: (step: StepRecord) => void;
 }
 
@@ -53,6 +59,8 @@ export interface Operation { action: CachedAction; value?: string; url?: string;
 export const ACTION_TIMEOUT = 8_000;
 export const START_TIMEOUT = 30_000;
 const MAX_SNAPSHOT = 16_000;
+/** 공격 뒤의 화면 검사와 대조 확인에 쓰도록 전체 제한 시간에 더하는 시간 */
+const CHAOS_CHECK = 60_000;
 /** 통과한 뒤 아직 나지 않은 필수 오류를 기다리는 시간. 응답을 기다리는 API가 있으면 뒤의 것까지 기다린다. */
 const REQUIRED_WAIT = [500, 3_000] as const;
 
@@ -81,17 +89,28 @@ export abstract class CaseSession<O extends SessionOptions> {
   private gate: HeaderGate | undefined;
   /** 인증 헤더에서 나온 비밀 값. secrets에도 들어 있다. */
   private readonly headerSecrets: string[];
+  protected readonly attack: ChaosAttack | undefined;
+  protected readonly chaos: ResolvedChaos | undefined;
+  /** 공격하는 동안 난 예외와 5xx. 처음 공격한 시각은 나중에 정해질 수 있어 시각을 함께 적는다. */
+  private readonly strikes: (ChaosFinding & { at: number })[] = [];
   private dialogPolicy: { accept: boolean; text?: string } = { accept: false };
 
   constructor(protected o: O) {
     this.allowed = [...new Set([hostKey(o.baseUrl), ...(o.allowedHosts ?? [])])];
-    this.collector = new ErrorCollector({ allowedHosts: this.allowed, policy: o, ...(o.slowApiMs ? { slowApiMs: o.slowApiMs } : {}), ...(o.expectedErrors ? { expectedErrors: o.expectedErrors } : {}), ...(o.extraHeaders ? { clean: (s: string) => this.scrub(s) } : {}) });
+    if (o.chaos) {
+      this.chaos = parseChaosConfig(o.chaos);
+      this.attack = new ChaosAttack({ config: this.chaos, baseUrl: o.baseUrl, allowedHosts: this.allowed, stepIndex: () => this.collector.stepIndex, signal: this.signal, scrub: (s) => this.scrub(s) });
+    }
+    const { attack } = this;
+    this.collector = new ErrorCollector({ ...(attack ? { chaos: { injected: (r) => attack.injected(r), heldFor: (r) => attack.heldFor(r) }, onEntry: (d) => this.noteStrike(d) } : {}), allowedHosts: this.allowed, policy: o, ...(o.slowApiMs ? { slowApiMs: o.slowApiMs } : {}), ...(o.expectedErrors && !attack ? { expectedErrors: o.expectedErrors } : {}), ...(o.extraHeaders ? { clean: (s: string) => this.scrub(s) } : {}) });
     this.headerSecrets = headerSecrets(Object.values(o.extraHeaders?.headers ?? {}));
     for (const s of this.headerSecrets) this.secrets.add(s);
     for (const s of o.secrets ?? []) if (s) this.secrets.add(s);
   }
 
   protected abstract drive(): Promise<Outcome>;
+  /** 실행할 수 있는 스텝의 최대 수 */
+  protected abstract readonly stepLimit: number;
   /** 최종 판정이 정해진 뒤 결과에 덧붙일 내용. */
   protected finish(result: CaseRunResult): CaseRunResult { return result; }
 
@@ -104,11 +123,13 @@ export abstract class CaseSession<O extends SessionOptions> {
     const onCancel = () => this.controller.abort(new AbortedError('cancelled'));
     if (o.signal?.aborted) onCancel();
     o.signal?.addEventListener('abort', onCancel, { once: true });
-    const timer = setTimeout(() => this.controller.abort(new AbortedError('timeout')), o.timeoutMs ?? 180_000);
-    // 헤더를 붙이는 처리는 브라우저 전체에 걸리므로 헤더가 없는 케이스와 브라우저를 함께 쓰지 않는다.
-    const shared = o.extraHeaders ? undefined : o.browser;
+    const timer = setTimeout(() => this.controller.abort(new AbortedError('timeout')), (o.timeoutMs ?? 180_000) + this.extraTime);
+    // 헤더를 붙이는 처리와 공격은 브라우저 전체에 걸리므로 다른 케이스와 브라우저를 함께 쓰지 않는다.
+    const shared = o.extraHeaders || o.chaos ? undefined : o.browser;
     let browser = shared;
     let outcome: Outcome;
+    let applied = 0;
+    let checked: Awaited<ReturnType<typeof this.examine>> | undefined;
     try {
       if (this.signal.aborted) throw abortReason(this.signal);
       await mkdir(o.artifactsDir, { recursive: true });
@@ -118,17 +139,21 @@ export abstract class CaseSession<O extends SessionOptions> {
         launching.then(async (b) => { if (this.signal.aborted) await b.close(); }).catch(() => {});
         browser = await withAbort(launching, this.signal);
         // 브라우저를 함께 쓰는 실행과 소요 시간을 비교할 수 있게, 따로 띄우는 데 든 시간은 빼고 잰다.
-        if (o.browser || o.extraHeaders) this.startedAt = Date.now();
+        if (o.browser || o.extraHeaders || o.chaos) this.startedAt = Date.now();
       }
       await this.open(browser);
       outcome = await this.drive();
-      if (outcome.status === 'passed') await this.awaitRequired();
+      applied = this.attack?.applied ?? 0;
+      if (this.attack) {
+        if (applied && !this.signal.aborted) checked = await this.examine();
+      } else if (outcome.status === 'passed') await this.awaitRequired();
     } catch (e) {
       const reason = this.signal.aborted ? abortReason(this.signal) : e;
       if (reason instanceof AbortedError) outcome = { status: reason.reason, summary: reason.message };
       else outcome = { status: 'error', summary: `실행 중 오류: ${this.lineOf(reason)}` };
     } finally {
       clearTimeout(timer);
+      this.attack?.stop();
       o.signal?.removeEventListener('abort', onCancel);
     }
     const apiCount = this.watching ? this.collector.apiCount : undefined;
@@ -137,10 +162,83 @@ export abstract class CaseSession<O extends SessionOptions> {
     if (!shared) await browser?.close().catch(() => {});
 
     // 오류 기준은 통과를 실패로 바꿀 때만 쓴다. 취소, 시간 초과, 검증 불가, 이미 난 실패의 이유는 덮지 않는다.
-    const errorVerdict = outcome.status === 'passed' ? this.errorVerdict() : null;
+    const errorVerdict = outcome.status === 'passed' && !this.attack ? this.errorVerdict() : null;
     if (errorVerdict) outcome = this.overturn(outcome, errorVerdict);
-    const result = this.finish({ ...outcome, ...(errorVerdict ? { errorVerdict } : {}), steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, ...(apiCount !== undefined ? { apiCount } : {}), executionMode: this.mode });
+    const chaos = this.chaosReport(outcome, applied || (this.attack?.applied ?? 0), checked);
+    if (chaos) outcome = chaos.outcome;
+    const result = this.finish({ ...outcome, ...(chaos ? { chaos: chaos.report, chaosConfig: this.chaos! } : {}), ...(errorVerdict ? { errorVerdict } : {}), steps: this.steps.map((s) => ({ ...this.scrubAll(s), action: this.scrubAll(s.action) })), diagnostics, durationMs: Date.now() - this.startedAt, usage: this.usage, ...(apiCount !== undefined ? { apiCount } : {}), executionMode: this.mode });
     return { ...result, summary: this.scrub(result.summary) };
+  }
+
+  // ── 엣지케이스 공격 ──
+  /** 늦춘 응답을 기다리는 만큼 늘린 한도. 이어진 API 세 건까지 기다린다. */
+  protected get patience(): number { return ACTION_TIMEOUT + this.delayMs * 3; }
+  protected get delayMs(): number { return this.attack?.delayMs ?? 0; }
+  /** 스텝마다 화면 안정화가 늦어지는 만큼과, 마지막에 실패하는 스텝이 더 기다리는 만큼 */
+  private get extraTime(): number {
+    const { chaos } = this;
+    if (!chaos) return 0;
+    return CHAOS_CHECK + this.delayMs * (this.stepLimit + 3) + (chaos.mode === 'double_click' ? chaos.windowMs * this.stepLimit : 0);
+  }
+
+  private noteStrike(d: Diagnostic): void {
+    if (!d.firstParty || d.exempt || this.strikes.length >= 1000) return;
+    const kind = d.kind === 'pageerror' ? 'pageerror' : d.kind === 'http' && d.status! >= 500 && this.chaos?.mode !== 'api_error' ? 'http_5xx' : null;
+    if (kind) this.strikes.push({ kind, at: Date.now(), stepIndex: d.stepIndex, message: truncate(d.message, 300) });
+  }
+
+  /** 공격 뒤의 화면을 지켜보고, 문제가 있으면 공격 없이 다시 열어 원래 그런 화면인지 확인한다. */
+  private async examine() {
+    const attack = this.attack!;
+    const notes: string[] = [];
+    const watch = () => watchScreen({
+      state: () => screenState(this.page, this.allowed, this.signal), loading: this.chaos!.mode !== 'double_click', pending: () => this.collector.apiPending,
+      lastAt: () => (this.chaos!.mode === 'double_click' ? 0 : attack.lastAt), delayMs: this.delayMs, sleep: (ms) => sleep(ms, this.signal),
+    });
+    let seen!: Awaited<ReturnType<typeof watch>>;
+    const step = await this.record('system', '공격 뒤 화면 확인', { type: 'screenshot' }, async () => { seen = await watch(); }, false);
+    if (step.error) throw new Error(step.error);
+    let finding: ChaosFinding | undefined;
+    if (seen.problem) {
+      attack.stop();
+      this.collector.muted = true;
+      const url = this.page.url();
+      // 같은 주소로 바로 이동하면 해시만 있는 주소는 다시 열리지 않는다. 폼을 다시 보내지 않도록 새로 고침 대신 GET으로 연다.
+      const opened = await withAbort(this.go(this.page, async () => { await this.page.goto('about:blank'); await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 }); }).then(() => true, () => false), this.signal);
+      const usual = opened ? (await watch()).problem : null;
+      if (!opened) notes.push(`${SCREEN_MESSAGES[seen.problem]} 공격 없이 다시 열지 못해 결함으로 세지 않았습니다.`);
+      else if (usual) notes.push(`${SCREEN_MESSAGES[seen.problem]} 공격 없이 다시 열어도 같아 결함으로 세지 않았습니다.`);
+      else {
+        finding = { kind: seen.problem, stepIndex: step.index, message: SCREEN_MESSAGES[seen.problem] };
+        step.status = 'error';
+        step.error = finding.message;
+      }
+    }
+    return { finding, notes, notice: seen.notice };
+  }
+
+  private chaosReport(outcome: Outcome, applied: number, checked?: { finding?: ChaosFinding | undefined; notes: string[]; notice: boolean }): { outcome: Outcome; report: ChaosReport } | undefined {
+    const { attack, chaos } = this;
+    if (!attack || !chaos) return undefined;
+    const since = attack.startedAt ?? Infinity;
+    const findings: ChaosFinding[] = [
+      ...attack.duplicates.map((d) => ({ kind: 'duplicate_mutation' as const, stepIndex: d.stepIndex, message: `${d.stepIndex}번 스텝에서 같은 변경 요청이 ${d.count}번 전송되었습니다: ${d.method} ${d.path}` })),
+      ...this.strikes.filter((s) => s.at >= since).map(({ at: _at, ...f }) => f),
+      ...(checked?.finding ? [checked.finding] : []),
+    ];
+    const last = this.steps.findLast((s) => s.status === 'error') ?? this.steps.at(-1);
+    const judged = judgeChaos({ config: chaos, status: outcome.status, summary: outcome.summary, failedStep: outcome.failedStep ?? last?.index ?? 0, byAi: this.mode === 'ai', applied, skipped: attack.skipped, findings });
+    const clean = (s: string) => truncate(this.scrub(s), 400);
+    const notes = [...(checked?.notes ?? []), ...(attack.similar ? [`같은 주소로 본문만 다른 변경 요청이 클릭마다 나간 것이 ${attack.similar}건 있습니다. 시각이나 요청마다 바뀌는 값이 들어 있으면 중복일 수 있으니 확인해 주세요.`] : [])];
+    return {
+      outcome: { ...outcome, status: judged.status, summary: judged.summary },
+      report: {
+        // 화면을 지켜보는 동안 다시 시도한 요청에 주입한 것까지 센다.
+        verdict: judged.verdict, applied: applied && attack.applied, findings: judged.findings.slice(0, MAX_CHAOS_ITEMS).map((f) => ({ ...f, message: clean(f.message) })), findingCount: judged.findings.length,
+        clicks: attack.clicks, clickCount: attack.clickCount, duplicates: attack.duplicates, duplicateCount: attack.duplicateCount, requests: attack.requests,
+        errorNoticeDetected: checked?.notice ?? false, notes: notes.map(clean),
+      },
+    };
   }
 
   /** 저장한 기록이 아니라 수집기가 받은 모든 오류로 판정한다. 기록은 한도에서 잘릴 수 있다. */
@@ -172,7 +270,9 @@ export abstract class CaseSession<O extends SessionOptions> {
     creating.then((c) => { if (this.signal.aborted) return c.close(); }).catch(() => {});
     this.context = await withAbort(creating, this.signal);
     this.signal.addEventListener('abort', () => void this.context.close().catch(() => {}), { once: true });
-    this.context.setDefaultTimeout(ACTION_TIMEOUT);
+    this.context.setDefaultTimeout(this.patience);
+    // 나중에 등록한 처리기부터 불리므로, 먼저 등록해 헤더와 이동 제한의 판단이 끝난 뒤에 공격한다.
+    await this.attack?.attach(browser, this.context);
     await this.gate?.attach(this.context);
     await guardNavigation(this.context, this.allowed, (url) => this.blockedUrls.push(url));
     this.collector.attach(this.context);
@@ -220,7 +320,7 @@ export abstract class CaseSession<O extends SessionOptions> {
         await this.go(page, () => page.goto(op.url!, { waitUntil: 'domcontentloaded', timeout: op.timeoutMs ?? 20_000 }));
         break;
       case 'click':
-        await target!.click();
+        await (this.attack ? this.attack.click(target!, this.patience) : target!.click());
         break;
       case 'fill':
         await target!.fill(value);
@@ -361,7 +461,7 @@ export abstract class CaseSession<O extends SessionOptions> {
     if (shouldSettle) {
       // 클릭 직후에는 이동·새 창 이벤트가 아직 도착하지 않았을 수 있다. 바로 settle하면 이전 상태를 보고 통과해 버린다.
       await sleep(150, this.signal);
-      await withAbort(settle(this.page, 2000), this.signal);
+      await withAbort(settle(this.page, 2000 + this.delayMs), this.signal);
       const outside = await withAbort(this.confine(), this.signal);
       if (outside) {
         this.leftSite = true;

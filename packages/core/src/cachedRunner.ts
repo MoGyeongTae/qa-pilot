@@ -9,7 +9,7 @@ import type { LlmProvider } from './llm/index.js';
 import { captureLocator, locatorMatchesNow, LocatorMissError, resolveLocator, textVisible } from './locator.js';
 import { describeLocator } from './locatorText.js';
 import { redactText, truncate } from './redact.js';
-import { ACTION_TIMEOUT, CaseSession, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
+import { CaseSession, START_TIMEOUT, type Outcome, type SessionOptions } from './session.js';
 import type { CachedStep, CaseCache, CaseRunResult, HealRecord, StepAction } from './types.js';
 import { isAllowedUrl } from './url.js';
 
@@ -33,6 +33,8 @@ export interface HealOptions extends SessionOptions {
 export class CachedRunner extends CaseSession<HealOptions> {
   protected readonly mode = 'cached';
   protected readonly passedBy = '캐시 스텝은 모두 통과했지만';
+
+  protected get stepLimit() { return this.cache.steps.length; }
 
   /** 화면을 처음 바꾸는 스텝과, 그 뒤에 확인할 통과 근거. */
   private readonly firstMutIdx: number;
@@ -87,11 +89,11 @@ export class CachedRunner extends CaseSession<HealOptions> {
       switch (step.action) {
         case 'assert_text_visible':
         case 'assert_text_hidden':
-          return this.expectText(step.value!, step.action === 'assert_text_visible', ACTION_TIMEOUT);
+          return this.expectText(step.value!, step.action === 'assert_text_visible', this.patience);
         case 'assert_url':
-          return this.expect(() => matchesUrl(this.page.url(), url!), ACTION_TIMEOUT, () => `주소가 다릅니다. 기대: ${this.urlOf(url!)}, 실제: ${this.urlOf(this.page.url())}`);
+          return this.expect(() => matchesUrl(this.page.url(), url!), this.patience, () => `주소가 다릅니다. 기대: ${this.urlOf(url!)}, 실제: ${this.urlOf(this.page.url())}`);
         case 'assert_visible':
-          await resolveLocator(this.page, step.locator!, ACTION_TIMEOUT, signal);
+          await resolveLocator(this.page, step.locator!, this.patience, signal);
           return;
         default: {
           const first = index === this.firstMutIdx && this.postAssertions.length > 0;
@@ -100,7 +102,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
           const missed = found instanceof LocatorMissError;
           if (first && !missed) await this.stopIfAlreadyTrue();
           // 목록 API가 늦으면 이전 데이터나 조작할 요소가 아직 안 보일 수 있다. 기다리는 동안 화면이 바뀌므로 요소도 다시 찾는다.
-          if ((first || missed) && (await this.waitForApi(API_WAIT))) {
+          if ((first || missed) && (await this.waitForApi(API_WAIT + this.delayMs))) {
             found = await this.find(step);
             if (first) await this.stopIfAlreadyTrue();
           } else if (first && missed) await this.stopIfAlreadyTrue();
@@ -123,7 +125,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
   private async find(step: CachedStep): Promise<Locator | LocatorMissError | null> {
     if (!step.locator) return null;
     try {
-      return await resolveLocator(this.page, step.locator, ACTION_TIMEOUT, this.signal);
+      return await resolveLocator(this.page, step.locator, this.patience, this.signal);
     } catch (e) {
       if (e instanceof LocatorMissError && this.o.selfHealingEnabled === true && this.o.provider) return e;
       throw e;
@@ -181,7 +183,7 @@ export class CachedRunner extends CaseSession<HealOptions> {
       const unsafe = storeProblem([{ ...step, locator: after }], this.secrets);
       if (unsafe) throw new Error(unsafe);
       // 다음 캐시 실행과 같은 방법으로 찾아서 조작한다.
-      const target = await resolveLocator(page, after, ACTION_TIMEOUT, signal);
+      const target = await resolveLocator(page, after, this.patience, signal);
       await this.shootTarget(target, heal);
       delete heal.error;
       heal.afterLocator = after;

@@ -13,6 +13,10 @@ export interface ErrorCollectorOptions {
   expectedErrors?: readonly ExpectedErrorRule[];
   /** 기록에 남기면 안 되는 값을 가린다. 길이를 줄이기 전의 글에 쓴다. 판정은 가리기 전의 글로 한다. */
   clean?: (text: string) => string;
+  /** 엣지케이스 공격이 만든 오류와 지연. 사이트의 것과 구분해 기록한다. */
+  chaos?: { injected(r: Request): boolean; heldFor(r: Request): number };
+  /** 가린 뒤의 기록을 하나씩 알린다. 기록 한도와 상관없다. */
+  onEntry?: (d: Diagnostic) => void;
 }
 
 /** 한 실행에서 남기는 진단의 최대 개수. */
@@ -99,6 +103,8 @@ export class ErrorCollector {
   readonly failedApiSteps: number[] = [];
   /** 등록 사이트로 보내기 시작한 fetch/xhr 수. 리다이렉트로 이어진 요청은 세지 않으며, 진단 개수 제한과 무관하다. */
   apiCount = 0;
+  /** 켜면 그 뒤의 요청과 오류를 세지도 기록하지도 않는다. */
+  muted = false;
   readonly judge: ErrorJudge;
   /** 기록 한도가 차도 지우지 않는 항목 */
   private evidence = new Set<Diagnostic>();
@@ -119,7 +125,7 @@ export class ErrorCollector {
     context.on('page', (p) => this.attachPage(p));
     context.on('request', (r) => {
       this.started.set(r, { at: Date.now(), step: this.stepIndex });
-      if (isApi(r) && !r.redirectedFrom() && this.firstParty(r.url())) this.apiCount++;
+      if (!this.muted && isApi(r) && !r.redirectedFrom() && this.firstParty(r.url())) this.apiCount++;
     });
     context.on('response', (response) => {
       const status = response.status();
@@ -136,7 +142,7 @@ export class ErrorCollector {
         status,
         ...(start ? { durationMs: Date.now() - start.at } : {}),
         firstParty: this.firstParty(request.url()),
-        ...(isAutoRequest(request) ? { exempt: 'auto_request' } : {}),
+        ...(this.options.chaos?.injected(request) ? { exempt: 'chaos_injected' } : isAutoRequest(request) ? { exempt: 'auto_request' } : {}),
       };
       const stored = this.add(entry, (c) => ({ message: c(failed(redactUrl(request.url(), c))), url: redactUrl(request.url(), c) }));
       if (!entry.expected && !entry.exempt) this.noteApiFailure(request, start?.step);
@@ -215,7 +221,8 @@ export class ErrorCollector {
   }
 
   private slow(request: Request, start: { at: number; step: number }, open: boolean): void {
-    const durationMs = Date.now() - start.at;
+    // 공격이 붙잡은 시간은 사이트의 지연이 아니다.
+    const durationMs = Date.now() - start.at - (this.options.chaos?.heldFor(request) ?? 0);
     if (!isApi(request) || durationMs < this.slowMs) return;
     const late = (url: string) => `[지연 ${(durationMs / 1000).toFixed(1)}초${open ? ' · 아직 응답 없음' : ''}] ${request.method()} ${url}`;
     this.add({
@@ -231,8 +238,10 @@ export class ErrorCollector {
 
   /** masked는 저장할 글을 가린 것으로 바꾼다. 가린 글로 판정하면 예상 오류 규칙과 맞는지가 달라질 수 있어 판정한 뒤에 바꾼다. */
   private add(entry: Diagnostic, masked: (clean: (text: string) => string) => Partial<Diagnostic>): boolean {
+    if (this.muted) return false;
     const needed = this.judge.add(entry);
     if (this.options.clean) Object.assign(entry, masked(this.options.clean));
+    this.options.onEntry?.(entry);
     if (this.entries.length >= this.max) {
       // 한도가 찼어도 실패의 원인과 필수 오류가 난 기록은 리포트에서 볼 수 있어야 한다.
       const spare = needed ? this.entries.findLastIndex((e) => !this.evidence.has(e)) : -1;

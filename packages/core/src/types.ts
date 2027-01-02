@@ -1,3 +1,5 @@
+import type { ChaosReport, ResolvedChaos } from './chaos.js';
+
 export type EnvKind = 'local' | 'staging' | 'prod';
 export type ViewportKind = 'pc' | 'mobile';
 
@@ -175,9 +177,10 @@ export interface Diagnostic {
   required?: true;
   /**
    * 기록만 하고 판정과 규칙에는 쓰지 않는 이유.
-   * browser_message: 앱이 아니라 브라우저가 남긴 콘솔 문구, auto_request: 브라우저가 스스로 보낸 /favicon.ico 요청
+   * browser_message: 앱이 아니라 브라우저가 남긴 콘솔 문구, auto_request: 브라우저가 스스로 보낸 /favicon.ico 요청,
+   * chaos_injected: 엣지케이스 공격이 서버 대신 돌려준 오류 응답
    */
-  exempt?: 'browser_message' | 'auto_request';
+  exempt?: 'browser_message' | 'auto_request' | 'chaos_injected';
 }
 
 /** 통과를 오류 기준으로 실패로 바꾼 이유. */
@@ -216,4 +219,7 @@ export interface CaseRunResult {
   heals?: HealRecord[];
   /** 복구한 로케이터를 넣은 캐시. 끝까지 통과했을 때만 있고, 사용자가 수락하기 전에는 쓰지 않는다. */
   proposedCache?: CaseCache;
+  /** 엣지케이스 공격으로 실행했을 때만 있다. 이때는 캐시와 자가복구 제안이 없다. */
+  chaos?: ChaosReport;
+  chaosConfig?: ResolvedChaos;
 }
