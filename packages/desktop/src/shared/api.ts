@@ -62,7 +62,7 @@ export interface EnvView {
   url: string;
   /** 실제 서비스인지. 켜져 있으면 AI에게 기존 데이터를 수정하거나 삭제하지 말라고 지시한다. */
   production: boolean;
-  /** 엣지케이스 공격을 해도 되는지. 같은 사이트의 다른 환경이 같은 주소를 운영으로 등록했어도 안 된다. */
+  /** 엣지케이스 공격을 해도 되는지. 같은 사이트의 다른 환경이 같은 호스트와 포트를 운영으로 등록했어도 안 된다. */
   chaosAllowed: boolean;
   /** 이 환경에서 고른 세션. GUEST이거나 프로필 키이며, 삭제된 프로필의 키일 수 있다. */
   sessionKey: string;
@@ -262,8 +262,10 @@ export interface ResultRow {
   /** 이 실행이 만든 복구 제안이 아직 검토를 기다리는지 */
   healPending: boolean;
   session: SessionTag;
-  /** 엣지케이스 공격에서 주입한 API나 2차 클릭의 수. 일반 실행이거나 읽을 수 없으면 null */
+  /** 엣지케이스 공격에서 주입한 API의 수나, 두 번 눌렀거나 화면이 막은 클릭의 수. 일반 실행이거나 읽을 수 없으면 null */
   chaosApplied: number | null;
+  /** 더블클릭 공격에서 실제로 두 번 누른 수 */
+  chaosPressed: number | null;
   /** 실행을 시작할 때 붙인 인증 헤더의 이름. 이 기능 전의 결과는 null */
   headerNames: string[] | null;
 }

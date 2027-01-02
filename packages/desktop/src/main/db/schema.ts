@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { CLI_PRESETS, DEFAULT_ERROR_POLICY, DEFAULT_MODELS, originKey, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
+import { CLI_PRESETS, DEFAULT_ERROR_POLICY, DEFAULT_MODELS, hostKey, type ExecutionMode, type ViewportKind } from '@qa-pilot/core';
 import { CONNECTIONS, DRAFT_MODES, OPENAI_APIS, PROVIDERS, SESSION_DAYS, VIEWPORT_KINDS, type ResultStatus, type RunView, type SessionTag, type Settings } from '../../shared/api';
 import type { DbClient } from './client';
 import { DEFAULT_PROFILE } from '../keys';
@@ -190,9 +190,9 @@ export interface Choices { readonly [key: string]: readonly string[] | Choices }
 export interface EnvRow { id: number; site_id: number; env_key: string; name: string; base_url: string; host: string; /** 0만 운영 환경이 아니다. 모르는 값은 운영 환경으로 본다. */ production: number; session_key: string; sort: number }
 export interface ProfileRow { site_id: number; profile_key: string; name: string; memo: string; sort: number }
 export const isProduction = (e: Pick<EnvRow, 'production'>): boolean => e.production !== 0;
-/** 엣지케이스 공격을 해도 되는 환경인지. 같은 사이트에서 주소가 같은 환경이 하나라도 운영이면 이것도 운영으로 보고, 읽을 수 없는 주소가 있으면 막는다. */
+/** 엣지케이스 공격을 해도 되는 환경인지. 같은 사이트에서 호스트와 포트가 같은 환경이 하나라도 운영이면 이것도 운영으로 보고(http는 https로 넘어갈 수 있어 스킴은 보지 않는다), 읽을 수 없는 주소가 있으면 막는다. */
 export function canAttack(env: EnvRow, siteEnvs: readonly EnvRow[]): boolean {
-  try { return !isProduction(env) && !siteEnvs.some((e) => isProduction(e) && originKey(e.base_url) === originKey(env.base_url)); } catch { return false; }
+  try { return !isProduction(env) && !siteEnvs.some((e) => isProduction(e) && hostKey(e.base_url) === hostKey(env.base_url)); } catch { return false; }
 }
 /** 저장된 케이스 가운데 실행과 캐시에 필요한 열 */
 export interface RunCaseRow { id: number; code: string; title: string; steps: string; expected: string; path: string; expected_errors_json: string; /** NULL이면 실행할 때 고른 세션 */ session_key: string | null; session_label: string | null }

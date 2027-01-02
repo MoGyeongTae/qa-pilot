@@ -90,7 +90,7 @@ export function readChaosReport(json: string | null): ChaosReport | null {
   const clicks = items<ChaosReport['clicks'][number]>(v.clicks, (i) => CLICK_OUTCOMES.includes(i.outcome as never) && num(i.intervalMs) && (i.reason === undefined || typeof i.reason === 'string'));
   const duplicates = items<ChaosReport['duplicates'][number]>(v.duplicates, (i) => call(i) && Number.isInteger(i.count) && Number.isFinite(i.intervalMs));
   return {
-    verdict: v.verdict as ChaosReport['verdict'], applied: count(v.applied), findings, findingCount: Math.max(count(v.findingCount), findings.length), clicks, clickCount: Math.max(count(v.clickCount), clicks.length),
+    verdict: v.verdict as ChaosReport['verdict'], applied: count(v.applied), pressed: count(v.pressed), findings, findingCount: Math.max(count(v.findingCount), findings.length), clicks, clickCount: Math.max(count(v.clickCount), clicks.length),
     duplicates, duplicateCount: Math.max(count(v.duplicateCount), duplicates.length), requests: items(v.requests, (i) => call(i) && num(i.status) && num(i.injectedMs) && num(i.durationMs)),
     errorNoticeDetected: v.errorNoticeDetected === true, notes: Array.isArray(v.notes) ? v.notes.filter((n): n is string => typeof n === 'string') : [],
   };

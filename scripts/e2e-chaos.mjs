@@ -115,7 +115,7 @@ const first = e2e({ name: 'chaos', label: '더블클릭' }, async (t) => {
 
   // 1. 운영 환경
   await openSite();
-  for (const [i, text] of [[1, `⚡ ${BLOCKED}.`], [2, `⚡ ${BLOCKED} (같은 주소가 이 사이트의 다른 환경에 운영으로 등록되어 있습니다).`]]) {
+  for (const [i, text] of [[1, `⚡ ${BLOCKED}.`], [2, `⚡ ${BLOCKED} (이 사이트의 다른 환경이 같은 호스트와 포트를 운영으로 등록했습니다).`]]) {
     await env(i);
     await p.getByText(text, { exact: true }).waitFor();
     assert.equal(await attack.getAttribute('aria-disabled'), 'true');
@@ -133,7 +133,7 @@ const first = e2e({ name: 'chaos', label: '더블클릭' }, async (t) => {
     assert.match(error ?? '', new RegExp(BLOCKED));
   }
   assert.equal(await latest(), base.runId, '막힌 공격은 실행 기록을 남기지 않아야 한다');
-  ok('운영 환경과 같은 주소를 쓰는 환경: 버튼이 막히고 이유가 보이며, IPC로 직접 불러도 거부');
+  ok('운영 환경과 같은 호스트를 쓰는 환경: 버튼이 막히고 이유가 보이며, IPC로 직접 불러도 거부');
 
   // 2. 키보드로 열고, 고르고, 닫는다
   await env(0);
@@ -163,13 +163,14 @@ const first = e2e({ name: 'chaos', label: '더블클릭' }, async (t) => {
   ok('팝오버: 키보드로 열고 고르고 닫기, 케이스 수·환경·AI 사용 안내, 940×640에서도 창 안에 표시');
 
   // 3. 더블클릭
+  await choose(1, 2, 5);
   const double = await launch('더블클릭 중복 요청');
-  assert.deepEqual(double.results.map(outcome), [['failed', 'defect', ['duplicate_mutation']], ['passed', 'resilient', []]]);
-  assert.deepEqual([double.seen.filter((x) => x === 'POST /api/save-bad').length, double.seen.filter((x) => x === 'POST /api/save-ok').length, double.llmCalls], [2, 1, 0]);
-  assert.deepEqual(double.results.map((r) => r.chaos.report.clicks.map((c) => c.outcome)), [['clicked'], ['disabled']]);
+  assert.deepEqual(double.results.map(outcome), [['failed', 'defect', ['duplicate_mutation']], ['passed', 'resilient', []], ['blocked', 'not_applied', []]], '링크만 누르는 케이스는 통과가 아니라 검증 불가여야 한다');
+  assert.deepEqual([double.seen.filter((x) => x === 'POST /api/save-bad').length, double.seen.filter((x) => x === 'POST /api/save-ok').length], [2, 1]);
+  assert.deepEqual(double.results.map((r) => r.chaos.report.clicks.map((c) => c.outcome)), [['clicked'], ['disabled'], ['skipped']]);
   await card.getByText('결함 발견').waitFor();
   await banner.getByText('⚡ 더블클릭 공격').waitFor();
-  await banner.getByText('2차 클릭 시도 2번').waitFor();
+  await banner.getByText('두 번 누름 1번 · 화면이 막음 1번').waitFor();
   await card.getByText(/POST \/api\/save-bad · 2번 전송 · 클릭 간격 \d+ms/).waitFor();
   assert.ok(!(await p.locator('main').innerText()).includes(TOKEN), '주소의 토큰이 보이지 않아야 한다');
   assert.equal(await p.getByRole('region', { name: '필터와 비교 기준' }).count(), 0);
@@ -177,7 +178,7 @@ const first = e2e({ name: 'chaos', label: '더블클릭' }, async (t) => {
   await noToast();
   await t.shot('12-chaos-double-click');
   await t.narrow('12-chaos-report-narrow');
-  ok('더블클릭: 막지 않은 화면은 중복 요청 2건으로 실패, 누르자마자 막은 화면은 통과, 서버가 받은 수도 같음');
+  ok('더블클릭: 막지 않은 화면은 중복 요청 2건으로 실패, 누르자마자 막은 화면은 통과, 링크만 누르는 케이스는 검증 불가, 서버가 받은 수도 같음');
 
   // 4. 공격할 대상이 없는 케이스
   await choose(5);

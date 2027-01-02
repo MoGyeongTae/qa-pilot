@@ -9,9 +9,10 @@ const describe = (c: ResolvedChaos): string => (c.mode === 'double_click' ? `2�
 /** 공격 실행의 리포트 맨 위에 보이는 요약 */
 export function ChaosBanner({ run, config }: { run: RunView; config: ResolvedChaos | null }) {
   const applied = run.results.reduce((n, r) => n + (r.chaosApplied ?? 0), 0);
+  const pressed = run.results.reduce((n, r) => n + (r.chaosPressed ?? 0), 0);
   return (
     <section aria-label="엣지케이스 공격 요약" className="card mb-3 border-warn px-3 py-2.5 text-xs break-words select-text">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><ChaosTag config={config} />{config && <span>{describe(config)}</span>}<span>{config?.mode === 'double_click' ? `2차 클릭 시도 ${applied}번` : `주입 ${applied}건`}</span></p>
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><ChaosTag config={config} />{config && <span>{describe(config)}</span>}<span>{config?.mode === 'double_click' ? `두 번 누름 ${pressed}번 · 화면이 막음 ${applied - pressed}번` : `주입 ${applied}건`}</span></p>
       <p className="mt-1.5 text-[11px]">일부러 나쁜 상황을 만든 실행이라 <b>회귀 비교 기준, 대시보드 집계, 확정 캐시에 반영하지 않습니다.</b> 케이스 목록의 최근 결과도 그대로입니다.</p>
     </section>
   );
@@ -22,7 +23,7 @@ const FINDING: Record<ChaosReport['findings'][number]['kind'], string> = {
   duplicate_mutation: '중복 변경 요청', pageerror: '미처리 예외', http_5xx: '5xx 응답', blank_screen: '빈 화면', render_crash: '렌더링 중단', stuck_loading: '무한 로딩', step_failed: '스텝 완료 불가', timeout: '시간 초과',
 };
 const CLICK: Record<ChaosReport['clicks'][number]['outcome'], string> = {
-  clicked: '한 번 더 눌렀습니다', disabled: '막음: 비활성화됨', removed: '막음: 버튼이 사라짐', covered: '막음: 가려졌거나 자리가 바뀜', dialog: '막음: 확인 창이 열림', navigated: '막음: 화면이 이동함', skipped: '건너뜀',
+  clicked: '한 번 더 눌렀습니다', disabled: '막음: 비활성화됨', removed: '막음: 버튼이 사라짐', covered: '막음: 가려졌거나 자리가 바뀜', dialog: '막음: 확인 창이 열림', navigated: '막음: 요청을 보내고 화면이 이동함', skipped: '공격으로 세지 않음',
 };
 const List = ({ title, total, shown, children }: { title: string; total: number; shown: number; children: ReactNode }) => (
   <div className="mt-2.5">

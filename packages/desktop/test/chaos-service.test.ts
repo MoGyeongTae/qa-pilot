@@ -46,10 +46,11 @@ const finished = (runId: number) => vi.waitFor(() => expect(service.store.getRun
 const expectNothingRan = () => { expect(service.store.listRuns()).toEqual([]); expect(runCase).not.toHaveBeenCalled(); expect(createProvider).not.toHaveBeenCalled(); };
 
 describe('운영 환경', () => {
-  it('운영, 모르는 운영 값, 같은 출처를 운영으로 등록한 환경을 모두 막고 아무것도 기록하지 않는다', async () => {
-    const s = site(1, 1, [{ name: 'Prod', url: 'https://a.test/', production: true }, { name: '별칭', url: 'https://www.a.test/qa', production: false }, { name: 'QA', url: 'http://qa.test/', production: false }]);
+  it('운영, 모르는 운영 값, 스킴만 다르거나 같은 호스트를 운영으로 등록한 환경을 모두 막고 아무것도 기록하지 않는다', async () => {
+    const s = site(1, 1, [{ name: 'Prod', url: 'https://a.test/', production: true }, { name: '별칭', url: 'https://www.a.test/qa', production: false }, { name: 'QA', url: 'http://qa.test/', production: false }, { name: 'http', url: 'http://a.test/', production: false }]);
     await expect(s.attack(0)).rejects.toThrow(BLOCKED);
     await expect(s.attack(1)).rejects.toThrow(BLOCKED);
+    await expect(s.attack(3)).rejects.toThrow(BLOCKED);
     raw("UPDATE site_environments SET production = 7 WHERE name = 'QA'");
     await expect(s.attack(2)).rejects.toThrow(BLOCKED);
     expectNothingRan();

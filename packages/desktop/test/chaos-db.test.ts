@@ -21,7 +21,7 @@ const version = () => raw((d) => d.pragma('user_version', { simple: true }));
 
 const ERROR: ResolvedChaos = { mode: 'api_error', statusCode: 500, target: 'all_api' };
 const report = (extra: Partial<ChaosReport> = {}): ChaosReport => ({
-  verdict: 'defect', applied: 2, findings: [{ kind: 'blank_screen', stepIndex: 1, message: '빈 화면' }], findingCount: 1, clicks: [], clickCount: 0, duplicates: [], duplicateCount: 0,
+  verdict: 'defect', applied: 2, pressed: 0, findings: [{ kind: 'blank_screen', stepIndex: 1, message: '빈 화면' }], findingCount: 1, clicks: [], clickCount: 0, duplicates: [], duplicateCount: 0,
   requests: [{ stepIndex: 1, method: 'GET', path: '/api/a', status: 500 }], errorNoticeDetected: true, notes: ['참고'], ...extra,
 });
 const crash: Diagnostic = { kind: 'pageerror', stepIndex: 1, message: 'x is not a function', url: 'http://a/', firstParty: true };
@@ -147,7 +147,7 @@ describe('공격 실행은 집계와 기준에 들어가지 않는다', () => {
     const s = site();
     play(s, ['passed', 'passed']);
     const { runId, ids } = play(s, ['failed', 'passed'], ERROR);
-    expect(store.listRuns()[0]).toMatchObject({ id: runId, chaos: { config: ERROR }, results: [{ chaosApplied: 2 }, { chaosApplied: 2 }] });
+    expect(store.listRuns()[0]).toMatchObject({ id: runId, chaos: { config: ERROR }, results: [{ chaosApplied: 2, chaosPressed: 0 }, { chaosApplied: 2, chaosPressed: 0 }] });
     expect(store.getResult(ids[0]!).chaos).toEqual({ config: ERROR, report: report() });
     expect(ids).toContain(store.latestResultId());
   });
@@ -183,8 +183,10 @@ describe('공격할 수 있는 환경', () => {
     const id = store.createSite('s', envs.map(([url, production], i) => ({ name: `E${i}`, url, production })));
     return store.getSite(id).envs.map((e) => e.chaosAllowed);
   };
-  it('운영이면 막고, 같은 사이트에 같은 출처를 운영으로 등록해 두었어도 막는다', () => {
-    expect(allowed([['http://a.test/', false], ['https://a.test/', true]])).toEqual([true, false]);
+  it('운영이면 막고, 같은 사이트에 같은 호스트와 포트를 운영으로 등록해 두었어도 막는다', () => {
+    // http는 https로 넘어갈 수 있으므로 스킴만 다르면 같은 곳이다. 포트가 다르면 다른 환경이다.
+    expect(allowed([['http://a.test/', false], ['https://a.test/', true]])).toEqual([false, false]);
+    expect(allowed([['http://www.c.test:80/', false], ['https://c.test:443/', true], ['http://c.test:3000/', false], ['http://qa.c.test/', false]])).toEqual([false, false, true, true]);
     expect(allowed([['https://b.test/qa', false], ['https://www.b.test/', true], ['https://b.test:8443/', false]])).toEqual([false, false, true]);
   });
   it.each([[1], [2], [-1], ['x']])('운영 표시가 %s이면 운영으로 본다', (value) => {

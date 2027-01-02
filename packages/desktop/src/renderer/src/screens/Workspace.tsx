@@ -142,7 +142,7 @@ export function Workspace({ site }: { site: SiteDetail }) {
           <ContextTags env={env.name} session={{ key: env.sessionKey, name: now.name, memo: now.memo }} headerNames={now.state?.headerNames} deleted={now.deleted} />
           {now.state && <SessionBadge state={now.state} />}
           {env.production && <Pill tone="warn">운영 환경 · 실제 데이터 주의</Pill>}
-          {!env.chaosAllowed && <span id="chaos-blocked" className="min-w-0 basis-full text-[11px] break-words">⚡ {CHAOS_BLOCKED}{!env.production && ' (같은 주소가 이 사이트의 다른 환경에 운영으로 등록되어 있습니다)'}.</span>}
+          {!env.chaosAllowed && <span id="chaos-blocked" className="min-w-0 basis-full text-[11px] break-words">⚡ {CHAOS_BLOCKED}{!env.production && ' (이 사이트의 다른 환경이 같은 호스트와 포트를 운영으로 등록했습니다)'}.</span>}
           <span aria-label="실행에 쓰는 세션" role="group" className="min-w-0 basis-full text-[11px] break-words">
             재스캔: {now.name} · 선택 실행: {plan.length === 0 ? '선택한 케이스 없음' : plan.map((p) => `${p.name} ${p.count}개${p.blocked ? ` (⚠ ${p.blocked})` : ''}`).join(', ')}
           </span>

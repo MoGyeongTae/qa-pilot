@@ -149,7 +149,8 @@ function toRun(r: NamedRun, results: ResultColumns[], reviewing: Set<number>): R
   };
 }
 function toRow(r: ResultColumns, healPending: boolean): ResultRow {
-  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending, session: tagOf(r), headerNames: readNames(r.header_names_json), chaosApplied: readChaosReport(r.chaos_report_json)?.applied ?? null };
+  const chaos = readChaosReport(r.chaos_report_json);
+  return { id: r.id, caseCode: r.case_code, caseTitle: r.case_title, viewport: r.viewport, status: r.status, durationMs: r.duration_ms, executionMode: r.execution_mode, llmCalls: r.llm_calls, healPending, session: tagOf(r), headerNames: readNames(r.header_names_json), chaosApplied: chaos?.applied ?? null, chaosPressed: chaos?.pressed ?? null };
 }
 
 function toComparable(r: ResultRecord & { base_url: string }): Comparable {
